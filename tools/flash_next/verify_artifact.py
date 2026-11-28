@@ -28,6 +28,11 @@ Parameters the recipe re-quantizes (``q8_g32_fp16``/``q4_g64_fp16``/``q2_g64_fp1
 recipes B and C's 8-bit classes) are listed per component, not compared. Recipe A passes with only
 the drafter re-quantized.
 
+A recipe that QUANTIZES the dense set (method ``fp8_group_maxabs``, format ``fp8_e4m3fn_g32_e8m0``
+from BF16 rows) IS compared, exactly: the expected codes and UE8M0 scales are the encoder's own over
+the checkpoint's rows, which checks the writer and the encoder together. The method comes from the
+conversion report beside the artifact, because the format tag is shared with the importing recipe.
+
 Source names and axes come from the converter's logical model, so this proves the writer, the
 recipe and the bindings; the model's semantics are proven by tools/flash_next/reference.py.
 """
@@ -53,6 +58,7 @@ from tools.artifact.layouts import fp8_expert_geometry
 from tools.artifact.reader import Artifact
 from tools.convert import qwen4_exp
 from tools.convert.methods import bf16_from_float64
+from tools.convert.quantization.mxfp8 import quantize as quantize_mxfp8
 from tools.convert.sources.modelopt import fp8_block_matrix_raw, nvfp4_matrix_words, nvfp4_packed_matrix_words
 from tools.convert.sources.safetensors import SafetensorsSource
 
@@ -66,6 +72,23 @@ _REQUANTIZED = {"q8_g32_fp16", "q4_g64_fp16", "q2_g64_fp16"}
 def _binding_formats(artifact: Artifact, binding: dict) -> set[str]:
     parts = binding["parts"] if "parts" in binding else [{"object": binding["object"]}]
     return {artifact.object(part["object"]).format for part in parts}
+
+
+def _quantized_objects(artifact_path: Path) -> set[str]:
+    """Objects the conversion WROTE with a quantizing method, from the report beside the artifact.
+
+    A format tag cannot tell the two MXFP8 recipes apart: FP4-Local imports MXFP8 words its
+    checkpoint already carries, the quantizing recipe encodes them from BF16 rows. The second has no
+    stored words to compare against, so the verifier needs the method per object to pick the encoder
+    as its reference.
+    """
+
+    report = Path(str(artifact_path) + ".conversion.json")
+    if not report.is_file():
+        return set()
+    methods = json.loads(report.read_text(encoding="utf-8"))["methods"]
+    return {entry["object"] for entry in methods
+            if entry.get("object") and entry.get("method") == "fp8_group_maxabs"}
 
 
 def _binding_values(artifact: Artifact, binding: dict) -> tuple[str, torch.Tensor]:
@@ -104,11 +127,18 @@ def verify_fp8_rows(artifact, store, binding, parameter) -> bool:
         torch.cat(scales).view(torch.int16), expected.scales.to(torch.bfloat16).view(torch.int16))
 
 
-def verify_fp8_groups(artifact, store, binding, parameter) -> bool:
-    """The bound rows' E4M3FN codes and UE8M0 group scales equal the source's encoded rows."""
+def verify_fp8_groups(artifact, store, binding, parameter, quantized: bool = False) -> bool:
+    """The bound rows' E4M3FN codes and UE8M0 group scales equal the source's encoded rows.
+
+    ``quantized`` is the recipe that QUANTIZES the dense set (method ``fp8_group_maxabs``): the
+    checkpoint stores BF16, so there are no stored words to import and the expected words are the
+    encoder's own over the checkpoint's rows. Equality is exact in both cases -- an exact transform
+    against an exact oracle -- and only the reference differs.
+    """
 
     n, k = parameter.shape
-    expected = parameter.source_factory(store, _FP8_GROUPS).read_encoded(0, n)
+    expected = (quantize_mxfp8(parameter.source.rows(0, n)) if quantized
+                else parameter.source_factory(store, _FP8_GROUPS).read_encoded(0, n))
     parts = binding["parts"] if "parts" in binding else [{"object": binding["object"]}]
     codes, scales = [], []
     for part in parts:
@@ -263,6 +293,7 @@ def main() -> int:
         bindings = {k: v for k, v in artifact.directory.bindings.items() if not k.startswith(("proposal/", "screen/"))}
         report["proposal_bindings"] = sum(1 for k in artifact.directory.bindings if k.startswith("proposal/"))
         report["screen_bindings"] = sum(1 for k in artifact.directory.bindings if k.startswith("screen/"))
+        quantized_objects = _quantized_objects(args.artifact)
         if set(model.parameters) != set(bindings):
             missing = sorted(set(model.parameters) - set(bindings))[:5]
             extra = sorted(set(bindings) - set(model.parameters))[:5]
@@ -291,7 +322,10 @@ def main() -> int:
                 continue
             if formats == {_FP8_GROUPS}:
                 report["tensors"] += 1
-                if not verify_fp8_groups(artifact, store, binding, parameter):
+                parts = binding["parts"] if "parts" in binding else [{"object": binding["object"]}]
+                quantized = any(part["object"] in quantized_objects for part in parts)
+                report["mxfp8_quantized"] = report.get("mxfp8_quantized", 0) + quantized
+                if not verify_fp8_groups(artifact, store, binding, parameter, quantized):
                     report["tensor_mismatches"].append(name)
                 continue
             if formats == {"nvfp4_mul"}:
