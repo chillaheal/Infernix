@@ -87,6 +87,13 @@ opens part 1. `--resource` stores the maintained Qwen3.8 template, as for Qwen3.
 [Chat template](#chat-template)); keep it in every recipe below.
 
 - **Recipe A.** Use `--recipe qwen3_8_flash_next_nvfp4` and the name without `-Dense8`.
+- **Recipe A with MXFP8 dense (`--recipe qwen3_8_flash_next_nvfp4_mxfp8`).** For a checkpoint that
+  ships its dense projections in BF16 (a ModelOpt experts-only NVFP4 export such as
+  Swift-1.5-Qwen3.8-Flash-Next-NVFP4): recipe A, with the GDN, QSA (indexer included) and
+  shared-expert projections quantized from those BF16 values to recipe D's
+  `fp8_e4m3fn_g32_e8m0` (`fp8_group_maxabs`, W8A16), so the decode step reads them as the FP4-Local
+  artifact does. Measured at 0-8k context with everything else identical: 123.9 tok/s median on the
+  FP4-Local artifact against 111.1 on recipe A's artifact of that checkpoint.
 - **Recipe C, weight-only exports.** `--recipe qwen3_8_flash_next_nvfp4_orcarouter` converts
   [orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-NVFP4)
   (published as `Qwen3.8-Flash-Next-Uncensored-NVFP4-Infernix`): its NVFP4 experts and FP8 dense

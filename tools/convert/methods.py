@@ -26,6 +26,7 @@ from tools.artifact.tensor_output import TensorOutput
 
 from .quantization.fp8_row import quantize_bf16_rows
 from .quantization.groupwise import quantize_matrix, quantize_matrix_mse, quantize_matrix_mse_norm
+from .quantization.mxfp8 import quantize as quantize_mxfp8
 from .quantization.nvfp4 import E2M1_MAX, quantize_nvfp4, quantize_nvfp4_mse, weight_divisor
 from .sources.logical import EncodedRows, LogicalSource
 
@@ -341,6 +342,31 @@ def fp8_row_maxabs(request: PrepareRequest) -> PreparedMethod:
     return request.job(produce=produce)
 
 
+def fp8_group_maxabs(request: PrepareRequest) -> PreparedMethod:
+    """Quantize the source's values to MXFP8: E4M3FN codes with the least UE8M0 power-of-two scale
+    per 32 values that clips nothing (``fp8_e4m3fn_g32_e8m0``, quantization/mxfp8.py).
+
+    The dense projections of a checkpoint that ships them in BF16: this is the format the MXFP8
+    artifacts store them in, so quantizing here gives the engine's MXFP8 tensor-core route over this
+    checkpoint's own weights. Every group's scale is chosen from that group alone, so chunking and
+    the fused parent's row order change nothing. Computed in binary64 on the host: a BF16, FP32 or
+    binary64 source is exact there, and dividing by a power of two stays exact."""
+    if request.target.format != "fp8_e4m3fn_g32_e8m0" or len(request.target.shape) != 2:
+        raise ValueError("fp8_group_maxabs requires the group-scaled FP8 matrix format")
+    _preflight(request)
+    n, k = request.target.shape
+    rows = max(16, request.rows_per_chunk // 16 * 16)  # whole 16-row scale tiles
+
+    def produce(output):
+        for begin in range(0, n, rows):
+            end = min(n, begin + rows)
+            values = request.values(begin * k, end * k).reshape(end - begin, k)
+            encoded = quantize_mxfp8(values)
+            output.write_codes(begin, encoded.codes, encoded.scales)
+
+    return request.job(produce=produce)
+
+
 _IMPORT_FORMATS = (
     "nvfp4", "nvfp4_mul", "fp8_e4m3fn_row_bf16", "fp8_e4m3fn_row_f32", "fp8_e4m3fn_g32_e8m0", "q8_g32_fp16",
 )
@@ -560,6 +586,7 @@ METHODS: dict[str, Method] = {
     "grouped_mse": grouped_mse,
     "grouped_mse_norm": grouped_mse_norm,
     "fp8_row_maxabs": fp8_row_maxabs,
+    "fp8_group_maxabs": fp8_group_maxabs,
     "import_encoded": import_encoded,
     "import_ggml_rows": import_ggml_rows,
     "nvfp4_absmax": nvfp4_absmax,

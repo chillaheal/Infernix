@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .methods import (
     cast_direct,
+    fp8_group_maxabs,
     fp8_row_maxabs,
     grouped_absmax,
     grouped_mse,
@@ -500,6 +501,32 @@ def _flash_next_dense8(model, recipe):
         _assign(recipe, name, Q8)
 
 
+def qwen3_8_flash_next_nvfp4_mxfp8(model, recipe, sources):
+    """Recipe A of a checkpoint that ships its dense projections in BF16 (the ModelOpt
+    experts-only NVFP4 export, e.g. Swift-1.5-Qwen3.8-Flash-Next-NVFP4), with those projections
+    quantized to ``fp8_e4m3fn_g32_e8m0`` (W8A16): the same projection set and the same format the
+    FP4-Local artifact stores, so the engine runs its MXFP8 tensor-core route on both.
+    ``fp8_group_maxabs`` quantizes this checkpoint's own BF16 values -- these projections all moved in
+    the fine-tune, so importing another checkpoint's words would replace them with the wrong ones.
+
+    Measured on this box at 0-8k context with every other setting identical: the FP4-Local artifact
+    (MXFP8 dense) decodes 123.9 tok/s median against 111.1 tok/s for recipe A's artifact of this
+    checkpoint (BF16 dense). The dense projections dominate the per-token weight reads of a decode
+    step, and BF16 reads twice the bytes of MXFP8.
+
+    Recipe A is the base, so the routed experts keep their NVFP4 words and multipliers as
+    ``nvfp4_mul`` banks in ``nvfp4_expert_rg16_v1`` with 4-bit activations permitted, and the
+    checkpoint's own n-gram table, vision tower and MTP drafter stay as recipe A has them. The dense
+    classes FP4-Local keeps in BF16 -- the hyper-connection mixers, the PLE projections, the final
+    mixer, ``lm_head``, GDN a/b, the router and the shared-expert gate -- stay BF16 here too, and so
+    does every norm, bias and FP32 tensor."""
+
+    qwen3_8_flash_next_nvfp4(model, recipe, sources)
+    for name in model.parameters:
+        if name.startswith("text/layers/") and name.endswith(_MXFP8_DENSE):
+            recipe.assign(name, format=MXFP8, method=fp8_group_maxabs, activation_policy="A16Only")
+
+
 def qwen3_8_flash_next_fp8(model, recipe, sources):
     """Qwen3.8-Flash-Next's official FP8 checkpoint (docs/maintainer/qwen3_8-flash-next-design.md §19.3.25): Qwen's official
     FP8 checkpoint bit-exact. The routed experts keep their E4M3FN codes and BF16 128 x 128 tile scales
@@ -589,6 +616,15 @@ def qwen3_8_flash_next_nvfp4_orcarouter(model, recipe, sources):
 
 MXFP8 = "fp8_e4m3fn_g32_e8m0"
 
+# The dense projection classes an MXFP8 artifact stores in that format (W8A16): the GDN q/k/v/z and
+# output, the QSA query/gate/key/value, indexer and output, and the shared-expert projections.
+_MXFP8_DENSE = (
+    "/gdn/query", "/gdn/key", "/gdn/value", "/gdn/z", "/gdn/output",
+    "/attention/query", "/attention/gate", "/attention/key", "/attention/value",
+    "/attention/index_query", "/attention/index_key", "/attention/output",
+    "/moe/shared/gate", "/moe/shared/up", "/moe/shared/down",
+)
+
 
 def qwen3_8_flash_next_fp4_local(model, recipe, sources):
     """nvidia/Qwen3.8-Flash-Next-FP4-Local (design §6.1.2): NVIDIA's quantization-aware-distilled
@@ -634,12 +670,6 @@ def qwen3_8_flash_next_fp4_local(model, recipe, sources):
     if model.config["ngram_table"]["format"] != "nvfp4":
         raise ValueError("the FP4-Local recipe binds the checkpoint's own NVFP4 n-gram table")
     base = sources["base"]
-    mxfp8 = (
-        "/gdn/query", "/gdn/key", "/gdn/value", "/gdn/z", "/gdn/output",
-        "/attention/query", "/attention/gate", "/attention/key", "/attention/value",
-        "/attention/index_query", "/attention/index_key", "/attention/output",
-        "/moe/shared/gate", "/moe/shared/up", "/moe/shared/down",
-    )
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/"):
             continue
@@ -652,7 +682,7 @@ def qwen3_8_flash_next_fp4_local(model, recipe, sources):
                 activation_policy="AllowA4",
             )
             recipe.group(name, shape=parameter.shape)
-        elif name.endswith(mxfp8):
+        elif name.endswith(_MXFP8_DENSE):
             recipe.assign(
                 name,
                 format=MXFP8,
@@ -758,6 +788,7 @@ RECIPES = {
     "qwen3_5_moe_nvfp4_modelopt": qwen3_5_moe_nvfp4_modelopt,
     "qwen3_8_flash_next_nvfp4": qwen3_8_flash_next_nvfp4,
     "qwen3_8_flash_next_nvfp4_dense8": qwen3_8_flash_next_nvfp4_dense8,
+    "qwen3_8_flash_next_nvfp4_mxfp8": qwen3_8_flash_next_nvfp4_mxfp8,
     "qwen3_8_flash_next_nvfp4_orcarouter": qwen3_8_flash_next_nvfp4_orcarouter,
     "qwen3_8_flash_next_fp8": qwen3_8_flash_next_fp8,
     "qwen3_8_flash_next_fp4_local": qwen3_8_flash_next_fp4_local,

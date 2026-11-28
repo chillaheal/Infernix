@@ -70,6 +70,7 @@ The built-in recipes are ordinary Python functions in
 | `qwen3_8_27b_nvfp4_orcarouter` | orcarouter GPTQ layout: imported NVFP4 MLP for layers 0–55, imported FP8 for the last eight layers' MLP and every attention/GDN projection, FP8 embedding and vocabulary weights from BF16 | `quantized` |
 | `qwen3_8_flash_next_nvfp4` | Qwen3.8-Flash-Next recipe A: every tensor as NVIDIA stores it (routed experts as exact `nvfp4_mul` banks, the FP8 n-gram table in its own volume); only the MTP drafter re-quantized (Q8 projections, Q4 experts) ([guide](qwen3_8-flash-next.md)) | None |
 | `qwen3_8_flash_next_nvfp4_dense8` | Recipe B (Dense8): recipe A plus Q8 for the dense projection classes that dominate per-token weight reads (GDN, QSA output, shared experts, hyper-connection mixers, PLE projections, `lm_head`) | None |
+| `qwen3_8_flash_next_nvfp4_mxfp8` | Recipe A of a checkpoint whose dense projections are BF16 (the ModelOpt experts-only NVFP4 export), with the MXFP8 dense classes quantized from its own BF16 values by `fp8_group_maxabs` (`fp8_e4m3fn_g32_e8m0`, W8A16) — the same projection set and format recipe D imports from NVIDIA ([guide](qwen3_8-flash-next.md)) | None |
 | `qwen3_8_flash_next_fp4_local` | NVIDIA's QAD Qwen3.8-Flash-Next-FP4-Local, bit-exact: `nvfp4_mul` expert banks (NVFP4-CSF scales restored) with their calibrated activation scales, run W4A16 by default and W4A4 with `--expert-a4-activations`, MXFP8 GDN/QSA/shared-expert projections as `fp8_e4m3fn_g32_e8m0`, the NVFP4 vision MLPs and merger as dense `nvfp4_mul` in `nvfp4_rg16_v1`, FP32 norms kept, the NVFP4 n-gram table in its own volume; only the drafter re-quantized ([guide](qwen3_8-flash-next.md#nvidia-fp4-local-checkpoint)) | None |
 
 These names select conversion choices. Runtime execution is selected from the architecture,
@@ -215,19 +216,24 @@ The converter currently writes these formats:
 | `bf16`, `fp32`, `int32` | `cast_direct` | Direct words through the source reader |
 | `q4_g64_fp16`, `q5_g64_fp16`, `q6_g64_fp16`, `q8_g32_fp16` | `grouped_absmax` | Supply a custom method/source if needed |
 | `fp8_e4m3fn_row_bf16` | `fp8_row_maxabs` | `import_encoded` |
-| `fp8_e4m3fn_g32_e8m0` (MXFP8) | None | `import_encoded` (ModelOpt MXFP8 sources) |
+| `fp8_e4m3fn_g32_e8m0` (MXFP8) | `fp8_group_maxabs` | `import_encoded` (ModelOpt MXFP8 sources) |
 | `nvfp4` | `nvfp4_absmax`, `nvfp4_mse` | `import_encoded` |
 
 `grouped_absmax` stores one FP16 scale per group and signed integer codes. `fp8_row_maxabs` first
 rounds input values to BF16, then produces E4M3FN codes and one BF16 multiplier per row.
+`fp8_group_maxabs` gives each 32-value group the least UE8M0 power-of-two scale that clips nothing
+(clamped to the words the format admits) and rounds each value divided by that scale to the nearest
+E4M3FN code, ties to even.
 `nvfp4_absmax` maps each 16-value group's largest magnitude to the largest E2M1 code (6) through
 an E4M3FN group scale, with one FP32 divisor for the whole parent; `nvfp4_mse` evaluates every
 positive finite E4M3FN group scale and keeps the one with the least squared reconstruction error
 (ModelOpt's NVFP4 weight-MSE scale sweep), so it is never worse, group by group, than any fixed
 max-magnitude target at the same divisor. Both round codes to nearest with ties to even. They quantize weights only: an `AllowA4` use still needs its activation
 divisor supplied through `recipe.use`, so for an uncalibrated parent use `A16Only`.
-`import_encoded` preserves compatible code and scale words, including NVFP4's matrix weight divisor.
-It does not dequantize and requantize them. `cast_direct` rounds exact binary64 source values (an
+`fp8_group_maxabs` gives each 32-value group the least UE8M0 power-of-two scale that clips nothing
+(clamped to the words the format admits, [3, 246]) and rounds each value divided by that scale to
+the nearest E4M3FN code, ties to even. `import_encoded` preserves compatible code and scale words,
+including NVFP4's matrix weight divisor. It does not dequantize and requantize them. `cast_direct` rounds exact binary64 source values (an
 MXFP8 or weight-only NVFP4 matrix's) to BF16 once, to nearest even.
 
 The exact numeric and packing rules are in [numeric formats](maintainer/tensor-formats.md) and

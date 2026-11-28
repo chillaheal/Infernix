@@ -7,13 +7,14 @@ from __future__ import annotations
 import pytest
 import torch
 
-from tools.convert.methods import cast_direct, grouped_absmax, grouped_mse, import_encoded
+from tools.convert.methods import cast_direct, fp8_group_maxabs, grouped_absmax, grouped_mse, import_encoded
 from tools.convert.model import Model, Parameter
 from tools.convert.official_recipes import (
     qwen3_8_flash_next_dflash2,
     qwen3_8_flash_next_fp8,
     qwen3_8_flash_next_nvfp4,
     qwen3_8_flash_next_nvfp4_dense8,
+    qwen3_8_flash_next_nvfp4_mxfp8,
     qwen3_8_flash_next_nvfp4_orcarouter,
 )
 from tools.convert.expert_banks import ExpertBankSource, import_expert_bank
@@ -34,6 +35,13 @@ DENSE8 = (
     f"{LAYER}/moe/shared/gate", f"{LAYER}/moe/shared/up", f"{LAYER}/moe/shared/down",
     f"{LAYER}/ple/key_projection", f"{LAYER}/ple/value_projection",
     "text/final_mixer/down", "text/final_mixer/up", "text/output_head",
+)
+# The dense projection classes FP4-Local stores in fp8_e4m3fn_g32_e8m0 (its mxfp8 tuple).
+MXFP8_DENSE = (
+    f"{LAYER}/gdn/query", f"{LAYER}/gdn/key", f"{LAYER}/gdn/value", f"{LAYER}/gdn/z", f"{LAYER}/gdn/output",
+    f"{LAYER}/attention/query", f"{LAYER}/attention/gate", f"{LAYER}/attention/key", f"{LAYER}/attention/value",
+    f"{LAYER}/attention/index_query", f"{LAYER}/attention/index_key", f"{LAYER}/attention/output",
+    f"{LAYER}/moe/shared/gate", f"{LAYER}/moe/shared/up", f"{LAYER}/moe/shared/down",
 )
 # Kept as NVIDIA stores them in both recipes.
 KEPT = (
@@ -73,7 +81,7 @@ def _only(selections, name):
     return chosen[0]
 
 
-def _check_common(selections) -> None:
+def _check_common(selections, kept=KEPT) -> None:
     bank = _only(selections, BANK)
     assert (bank.format, bank.layout, bank.method) == ("nvfp4_mul", "nvfp4_expert_rg16_v1", import_expert_bank)
     for name in DRAFTER_EXPERTS:
@@ -82,7 +90,7 @@ def _check_common(selections) -> None:
     for name in DRAFTER_Q8:
         chosen = _only(selections, name)
         assert (chosen.format, chosen.method) == (Q8, grouped_absmax), name
-    for name in (*KEPT, *DRAFTER_KEPT):
+    for name in (*kept, *DRAFTER_KEPT):
         chosen = _only(selections, name)
         assert (chosen.format, chosen.method) == ("bf16", cast_direct), f"{name} must keep NVIDIA's representation"
 
@@ -101,6 +109,58 @@ def test_recipe_b_adds_q8_for_the_dense_classes_only() -> None:
     for name in DENSE8:
         chosen = _only(selections, name)
         assert (chosen.format, chosen.method) == (Q8, grouped_absmax), name
+
+
+def test_mxfp8_dense_recipe_quantizes_the_dense_classes_from_the_checkpoint() -> None:
+    """The Swift-1.5 route: recipe A, plus the dense classes FP4-Local stores in
+    ``fp8_e4m3fn_g32_e8m0`` quantized from the checkpoint's own BF16 values by ``fp8_group_maxabs``
+    (no source override: nothing is imported from another checkpoint), run with 16-bit activations.
+    The experts keep recipe A's words and 4-bit permission, the drafter is recipe A's, and every
+    other dense class (the HC mixers, the PLE projections, the final mixer and ``lm_head``) stays
+    BF16 as stored, as do the embedding, GDN a/b, the router and the shared-expert gate."""
+
+    model = _model()
+    for name in (f"{LAYER}/attention/gate", f"{LAYER}/attention/index_key"):
+        model.add(Parameter(name, (4, 64), array_source(torch.ones((4, 64), dtype=torch.bfloat16), name),
+                            inputs=("input",)))
+    recipe = Recipe(model)
+    qwen3_8_flash_next_nvfp4_mxfp8(model, recipe, {})
+    _check_common(recipe.selections, kept=tuple(n for n in KEPT if n not in MXFP8_DENSE))
+    for name in MXFP8_DENSE:
+        chosen = _only(recipe.selections, name)
+        assert (chosen.format, chosen.method) == ("fp8_e4m3fn_g32_e8m0", fp8_group_maxabs), name
+        assert chosen.source is model.parameters[name].source, f"{name} must use the checkpoint's own source"
+        assert all(recipe.policies[(name, use)] == "A16Only" for use in model.parameters[name].inputs), name
+    for name in (*DENSE8, *KEPT):
+        if name not in MXFP8_DENSE:
+            chosen = _only(recipe.selections, name)
+            assert (chosen.format, chosen.method) == ("bf16", cast_direct), name
+
+
+def test_mxfp8_dense_recipe_prepares_the_builders_parents_from_bf16_values() -> None:
+    """The recipe path at unit level, over real BF16 values: with the builder's packing groups (the
+    QSA query/gate/key/value and indexer set is one projection, the shared expert's gate and up are
+    one), the MXFP8 members fuse into one parent each, every parent passes the method's preflight,
+    and each job is the quantizing method's in the 16-row tiled layout."""
+
+    generator = torch.Generator().manual_seed(2)
+    model = Model({"text": {"config": {"architectures": ["Qwen4ExpForCausalLM"]}}})
+    for name in (*MXFP8_DENSE, f"{LAYER}/gdn/a_projection", f"{LAYER}/moe/router"):
+        values = (torch.randn((16, 64), generator=generator, dtype=torch.float64) * 0.02).to(torch.bfloat16)
+        model.add(Parameter(name, (16, 64), array_source(values, name), inputs=("input",)))
+    qsa = tuple(n for n in MXFP8_DENSE if "/attention/" in n and not n.endswith("/output"))
+    model.packing_groups.extend((qsa, (f"{LAYER}/moe/shared/gate", f"{LAYER}/moe/shared/up")))
+    recipe = Recipe(model)
+    qwen3_8_flash_next_nvfp4_mxfp8(model, recipe, {})
+    prepared = recipe.prepare(device="cpu", rows_per_chunk=16)
+    jobs = [job for job in prepared.weights if job.spec.format == "fp8_e4m3fn_g32_e8m0"]
+    assert [tuple(job.spec.shape) for job in jobs] == [(96, 64), (32, 64)] + [(16, 64)] * 7
+    assert all(job.method_name == "fp8_group_maxabs" for job in jobs)
+    assert all(job.spec.layout == "g32_scale_rows16_v1" for job in jobs)
+    assert jobs[0].parameters == qsa and jobs[1].parameters == (f"{LAYER}/moe/shared/gate", f"{LAYER}/moe/shared/up")
+    assert all(recipe.policies[(name, "input")] == "A16Only" for name in MXFP8_DENSE)
+    kept = [job for job in prepared.weights if job.spec.format == "bf16"]
+    assert all(job.method_name == "cast_direct" for job in kept)
 
 
 def _weight_only_model() -> Model:
