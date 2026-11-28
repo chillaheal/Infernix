@@ -93,6 +93,32 @@ EDIT_SAMPLING = {
     "max_new_tokens": 24000,
 }
 
+# The two ids generate() has to stop on, named rather than read: this checkpoint's
+# generation_config.json stops on 248044, which tokenizer.json calls <|endoftext|>, while the
+# token apply_chat_template closes the assistant turn with is <|im_end|> at 248046. Neither is
+# reachable through tokenizer.eos_token_id here -- tokenizer_config.json carries no eos_token
+# key, and a None there left generate() with no stop token, so the required thinking block ran
+# to max_new_tokens. Enumerating both costs nothing per step and does not depend on which
+# value a given transformers answers with.
+STOP_TOKENS = ("<|im_end|>", "<|endoftext|>")
+
+
+def _stop_token_ids(processor) -> list:
+    """Every id generate() must stop on, derived from the token names."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if tokenizer is None:
+        raise ValueError("the processor carries no tokenizer to name the stop tokens in")
+    ids = []
+    for token in STOP_TOKENS:
+        value = tokenizer.convert_tokens_to_ids(token)
+        if isinstance(value, int) and value > 0 and value not in ids:
+            ids.append(value)
+    if not ids:
+        # No stop token is the defect this exists to prevent: the rewrite would spend the whole
+        # budget instead of ending at the answer, and parse the thinking block as the answer.
+        raise ValueError("the tokenizer resolves neither stop token")
+    return ids
+
 log = logging.getLogger("pe_worker")
 
 
@@ -634,7 +660,7 @@ class Enhancer:
             model.device, torch.bfloat16)
         torch.manual_seed(seed)
         kwargs = dict(EDIT_SAMPLING)
-        kwargs["eos_token_id"] = [processor.tokenizer.eos_token_id]
+        kwargs["eos_token_id"] = _stop_token_ids(processor)
         if logits_to_keep_last:
             # The whole prompt goes through lm_head otherwise: this vocabulary is 248320 rows wide,
             # so a two-thousand-token prefill materialises about 1.2 GiB of logits that generate()
