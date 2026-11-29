@@ -293,6 +293,7 @@ def _from_pretrained(cls, model_dir: str, load_kwargs: dict):
 
 MANIFEST_NAME = "quant_manifest.json"
 QUANT_WEIGHTS_FILE = "quant.safetensors"
+_INT8_LINEAR = None          # the cached class int8_linear_class() builds, once torch is in the process
 
 
 def quantize_linear_weight(weight):
@@ -318,7 +319,12 @@ def int8_linear_class():
 
     A factory and not a class statement at module scope for the same reason the worker imports torch
     lazily: the module must import (and /health must answer) on a machine where the model is not up.
+    Built once and kept: a caller that asks twice has to get the same class back, or an isinstance
+    check on a loaded module (the test's, and nothing else's) depends on how often it asked.
     """
+    global _INT8_LINEAR
+    if _INT8_LINEAR is not None:
+        return _INT8_LINEAR
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -343,10 +349,53 @@ def int8_linear_class():
                       * self.weight_scale.to(torch.float32)).to(x.dtype)
             return F.linear(x, weight, self.bias)
 
+    _INT8_LINEAR = Int8Linear
     return Int8Linear
 
 
-def _load_prequantized(model_dir: str, attn: str, log):
+def _restore_computed_buffers(model, device: str, log):
+    """Give back the buffers a module computes in its own __init__, which meta init leaves undefined.
+
+    RoPE is what bites: inv_freq comes from the config's rope_parameters and is in no checkpoint, so the
+    assignment pass leaves it an uninitialized meta tensor. Reading one raises, which is the good
+    outcome -- the frequencies are the one tensor whose wrong values would not crash a forward, they
+    would sample a plausible picture that ignores the prompt's layout. Every such module in this
+    checkpoint keeps the arguments its __init__ took on self, so a fresh CPU instance computes the
+    tensor and it is copied to the device. Then nothing meta is left: the check is the last thing
+    standing between a half-loaded model and a rewrite that answers 200.
+    """
+    import inspect
+
+    for name, module in model.named_modules():
+        signature = None
+        for attr, buffer in list(module.named_buffers(recurse=False)):
+            if not getattr(buffer, "is_meta", False):
+                continue
+            if signature is None:
+                signature = inspect.signature(type(module).__init__)
+            args = []
+            for parameter in list(signature.parameters)[1:]:
+                if hasattr(module, parameter):
+                    args.append(getattr(module, parameter))
+                elif signature.parameters[parameter].default is inspect.Parameter.empty:
+                    raise RuntimeError("cannot rebuild %s.%s: %s.__init__ needs %s, which the module "
+                                       "does not keep on self"
+                                       % (name, attr, type(module).__name__, parameter))
+                else:
+                    break
+            fresh = type(module)(*args)                        # on the CPU; these tensors are tiny
+            rebuilt = fresh.get_buffer(attr).to(device=device, dtype=buffer.dtype)
+            module.register_buffer(attr, rebuilt, persistent=False)
+            log.info("pre-quantized: rebuilt %s.%s %s on %s", name, attr, tuple(rebuilt.shape), device)
+
+    for label, items in (("buffer", model.named_buffers()), ("parameter", model.named_parameters())):
+        left = [n for n, t in items if getattr(t, "is_meta", False)]
+        if left:
+            raise RuntimeError("%d %ss are still on meta after the load: %s"
+                               % (len(left), label, ", ".join(left[:6])))
+
+
+def _load_prequantized(model_dir: str, attn: str, log, device: str = "cuda"):
     """Build the enhancer from the directory build_quantized.py wrote; return the CUDA model.
 
     Why the weights arrive pre-quantized, measured 2026-11-29 on the RTX 5090 with the chat model
@@ -367,24 +416,30 @@ def _load_prequantized(model_dir: str, attn: str, log):
     """
     import torch
     from safetensors import safe_open
-    from transformers import AutoModelForImageTextToText
+    from transformers import AutoConfig, AutoModelForImageTextToText
 
     Int8Linear = int8_linear_class()
     with open(os.path.join(model_dir, MANIFEST_NAME), encoding="utf-8") as handle:
         manifest = json.load(handle)
     layers = list(manifest["int8_layers"])
 
-    # meta, not cpu: a CPU init of this config would stage the whole BF16 model in host RAM, which is
-    # the exact allocation the resident chat model has no room for. Every tensor is assigned below, so
-    # nothing is ever read out of a meta tensor.
-    init = {"dtype": torch.bfloat16, "device_map": "meta", "state_dict": {}}
+    # The module tree is built from the config on meta and filled by hand below. from_pretrained is not
+    # available for this: transformers 5 refuses a state_dict passed with a model name ("`state_dict`
+    # cannot be passed together with a model name"), and the route without one is the materialize path
+    # that dies on this box under a host-RAM shortage. meta, not cpu: a CPU init of this config would
+    # stage the whole BF16 model in host RAM, which is the exact allocation the resident chat model has
+    # no room for. Every tensor is assigned below, so nothing is ever read out of a meta tensor.
+    config = AutoConfig.from_pretrained(model_dir)
+    cls = AutoModelForImageTextToText._model_mapping[type(config)]
+    init = {"dtype": torch.bfloat16}
     if attn:
         init["attn_implementation"] = attn
-    model = _from_pretrained(AutoModelForImageTextToText, model_dir, init)
+    with torch.device("meta"):
+        model = cls._from_config(config, **init)
 
     weights = os.path.join(model_dir, manifest["weights_file"])
     uploaded = {}
-    with safe_open(weights, framework="pt", device="cuda") as handle:
+    with safe_open(weights, framework="pt", device=device) as handle:
         for key in handle.keys():
             uploaded[key] = handle.get_tensor(key)   # one tensor at a time, straight to the card
 
@@ -402,6 +457,7 @@ def _load_prequantized(model_dir: str, attn: str, log):
         parent, attr = owner(name)
         bias = uploaded.get(name + ".bias")
         setattr(parent, attr, Int8Linear(uploaded[name + ".w8"], uploaded[name + ".ws"], bias))
+    _restore_computed_buffers(model, device, log)
     log.info("pre-quantized: %d Linear layers int8, %d tensors uploaded, %s from manifest",
              len(layers), len(uploaded), manifest["weights_file"])
     return model
@@ -644,6 +700,13 @@ class Enhancer:
                         "allocated_mib": -1, "was_loaded": False}
             before = self.free_mib()
             was_loaded = self._model is not None
+            # The number serve's admission gate (kEnhancerReserveBytes) is actually made of, taken by the
+            # only process that can know it: the peak since load()'s reset_peak_memory_stats(), so the
+            # reservation of ONE real rewrite on top of the weights, on the path the worker really uses.
+            # /health answers it too, but only until serve's /unload -- and the release below respawns
+            # the process, after which the counter is gone; the launcher starts this worker with a console
+            # nobody reads. So it is written down here, at the moment of the release, on every run.
+            peak_reserved, peak_allocated = self.peak_mib(), self.peak_allocated_mib()
 
             model, processor = self._model, self._processor
             self._model, self._processor, self._system_prompt = None, None, None
@@ -716,9 +779,10 @@ class Enhancer:
             freed = self.free_mib() - before
             reserved = self.reserved_mib()
             allocated = self.allocated_mib()
-            log.info("released %s: free %d -> %d MiB, reserved %d MiB, allocated %d MiB",
+            log.info("released %s: free %d -> %d MiB, reserved %d MiB, allocated %d MiB, "
+                     "peak since the last load %d MiB reserved / %d MiB allocated",
                      "the weights" if was_loaded else "a stranded reservation",
-                     before, before + freed, reserved, allocated)
+                     before, before + freed, reserved, allocated, peak_reserved, peak_allocated)
             return {"ok": True, "loaded": False, "was_loaded": was_loaded, "freed_mib": freed,
                     "reserved_mib": reserved, "allocated_mib": allocated}
 
@@ -1130,10 +1194,27 @@ def serve(argv: list) -> int:
     parser.add_argument("--once", action="store_true",
                         help="load, rewrite one request from --input, print it, exit (smoke test)")
     parser.add_argument("--input", default="", help="one JSONL line for --once")
+    parser.add_argument("--log-file", default="",
+                        help="also append the log to this file. The release is the measurement the "
+                             "enhancer gate is made of, and watch_parent()'s respawn gives the "
+                             "successor a NEW console (CREATE_NEW_CONSOLE), so a worker restarted that "
+                             "way otherwise loses every line after the respawn -- which is where the "
+                             "numbers are. The file outlives the process image, and the respawned child "
+                             "reopens it by path because the flag rides in sys.argv.")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s PE %(levelname)s %(message)s")
+    if args.log_file:
+        try:
+            # Append, and flush per record: a process that dies the way this one does (os._exit after a
+            # respawn) does not get to flush a buffer, and the lines it died holding are the evidence.
+            handle = logging.FileHandler(args.log_file, mode="a", encoding="utf-8")
+            handle.setFormatter(logging.Formatter("%(asctime)s PE %(levelname)s %(message)s"))
+            logging.getLogger().addHandler(handle)
+            log.info("logging to %s as well", args.log_file)
+        except OSError as exc:
+            log.error("--log-file %s cannot be opened (%s); continuing on stderr", args.log_file, exc)
     enhancer = Enhancer(args.model_dir)
 
     if args.once:

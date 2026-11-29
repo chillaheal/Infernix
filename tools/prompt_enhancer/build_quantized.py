@@ -25,7 +25,10 @@ else that touches the card, then
 
 The last lines are the numbers that go into kEnhancerReserveBytes: the resident set the load needs and
 the peak one rewrite reaches. The build finishes by loading the directory it just wrote through the
-runtime path, so what it prints is measured, not calculated.
+runtime path, so what it prints is measured, not calculated -- and it is measured in a process that
+held the source, so confirm it against the live sidecar's GET /health (peak_reserved_mib after one
+/rewrite), which never did. A number that disagrees with the size of the checkpoint is a reference the
+converter still holds, not a bigger model.
 """
 
 from __future__ import annotations
@@ -121,15 +124,23 @@ def main() -> int:
     log.info("pre-quantized checkpoint in %s", dst)
 
     # The measurement the gate constant is made of, taken through the path the worker will really use.
-    del model
+    # EVERY reference to the source has to go first: model.state_dict() hands back the model's own
+    # tensors, so `del model` alone left the non-quantized CUDA weights (embed_tokens, lm_head, the
+    # vision tower, the LayerNorms) live -- measured 2026-11-29, this printed 17964 MiB reserved for a
+    # checkpoint whose tensors are 11354 MiB, a number that would have raised the gate above what the
+    # card can ever yield. The sidecar's own /health is the authoritative figure; this one has to be
+    # taken with the converter's own allocations gone, so the process is empty before the load.
+    del model, state, by_name, out
     import gc
     gc.collect()
     torch.cuda.empty_cache()
+    print("card held by the converter before the load: %d MiB allocated (must be 0)"
+          % int(torch.cuda.memory_allocated() // (1024 * 1024)))
     enhancer = pe_worker.Enhancer(dst)
     stats = enhancer.load()
-    print("resident after load : %s MiB (param %s, buffer %s)" % (
-        stats["resident"]["reserved_mib"], stats["resident"]["param_mib"],
-        stats["resident"]["buffer_mib"]))
+    print("resident after load : %s MiB allocated / %s MiB reserved (param %s, buffer %s)" % (
+        stats["resident"]["allocated_mib"], stats["resident"]["reserved_mib"],
+        stats["resident"]["param_mib"], stats["resident"]["buffer_mib"]))
     print("quantized layers    : %d" % len(targets))
     if args.rewrite_check:
         ref = os.environ.get("PROBE_REF", "").strip()
@@ -141,9 +152,12 @@ def main() -> int:
         answer = enhancer.rewrite(
             "make the colors brighter and warmer, add soft golden hour lighting", [picture], 42)
         peak = enhancer.peak_mib()
-        print("one rewrite         : new_tokens=%s parse_ok=%s peak_reserved=%s MiB" % (
-            answer.get("new_tokens"), answer.get("parse_ok"), peak))
+        print("one rewrite         : new_tokens=%s parse_ok=%s peak_reserved=%s MiB "
+              "(peak_allocated=%s MiB)" % (answer.get("new_tokens"), answer.get("parse_ok"), peak,
+                                           enhancer.peak_allocated_mib()))
         print("kEnhancerReserveBytes should be >= %s MiB (peak) + the margin the gate adds" % peak)
+        print("measured in this process, which just held the BF16 source: confirm it against the "
+              "sidecar's own GET /health peak_reserved_mib on a running worker")
         with open(os.path.join(dst, "rewrite_sample.json"), "w", encoding="utf-8") as handle:
             json.dump(answer, handle, ensure_ascii=False, indent=1)
     print("build took %.1fs" % (time.time() - started))
