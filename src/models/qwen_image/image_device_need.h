@@ -89,6 +89,52 @@ inline constexpr std::uint32_t kVaeEncoderMidChannels = 768;  // mid_block: two 
 inline constexpr std::uint32_t kVaeEncoderQuantRows   = 128;  // [mean | logvar]: twice the plane sampled
                                                                 // (kEncoderLatentRows, image_pipeline.cu:1315)
 
+// The window one ResidualDownBlock occupies at its own area -- the three instants the block reaches its
+// widest, each the sum of the buffers that are LIVE at that instant (VaeGraph::dresnet :237-280, its norm
+// through drms :222-234; drms allocates pm (:224) and po (:226) together, retires pm at :229 and allocates
+// chan (:230), so two of its three planes stand with the input, never three).
+//   (1) resnets.0's norm1 (:258), with the shortcut already built: the block input -- which IS this
+//       resnet's own x_dev, the caller's block_in at :1372 and the dresnet argument at :1373 naming ONE
+//       device pointer -- at ci, drms' pm + po at ci each, and short_dev (:252, live to the retire at
+//       :277) at co: 3*ci + co planes. When ci == co the shortcut is never built (has_sc is `ci != co` at
+//       :1373) and the instant is co planes narrower, so this arm is an upper bound there.
+//   (2) a resnet's norm2 (:266), over its conv1 output: the caller's block_in at ci (live to :1394, the
+//       avg_shortcut reads it at :1386), the resnet's own input at its Cin (resnets.0 shares the block_in
+//       plane; resnets.1 at :1374 holds its own co-wide r beside it, retired inside dresnet at :278),
+//       conv1's t1 (:261) at Cout and drms' pm + po at Cout: Cin + 4*Cout, which is ci + 4*co on both
+//       resnets of the level. tfin (:270) is allocated only AFTER norm2 returns and n2 retires at :276, so
+//       at most one of that pair stands with the transposes: four planes at Cout, not five.
+//   (3) the resample tail (has_resample, :1375-1394), the only instant with two widths up at once: r at co
+//       (retired at :1383, after the stride-2 conv at :1379-1381 is enqueued) and the block_in at ci, both
+//       at the FULL level area, plus cs (:1377), av (:1384) and x2 (:1388) at the quartered area (:1376
+//       halves the side). Those three are never up with r, so the instant is ci + co + 0.25*co and this
+//       arm is 0.5*co planes over it -- kept over, because it is the arm that prices the tail on a
+//       narrower resnet. With no downsampler (b4, whose add at :1400-1402 holds r at co, block_in at ci
+//       and x2 at co = ci + 2*co) the add sits under arm (2) and needs no arm of its own.
+//
+// A RESERVATION, NOT A MEASUREMENT: every arm is an upper bound on the instant it names, and the checked
+// direction is never under the site. The function is public and used by image_device_need() below for
+// exactly one reason -- so tests/test_image_device_need.cpp can price this FORM against the kernel's
+// instants, summed there from the same named buffers, at every (ci, co) pair the encoder table has and at
+// pairs it does not. That cross-check is what the retired `3*ci + 2*co` window lacked: it mirrored no
+// instant, it never won the max on this table, and nothing in the tree compared the pair, so a drift in
+// the arm that did win the max would have been invisible.
+[[nodiscard]] constexpr std::uint64_t vae_encoder_level_window_bytes(std::uint32_t ci_in,
+                                                                     std::uint32_t co_in,
+                                                                     std::uint64_t level_area,
+                                                                     bool has_resample) noexcept {
+    const std::uint64_t ci = ci_in, co = co_in;
+    const std::uint64_t norm1_sc = (3ULL * ci + co) * level_area * kImageElementBytes;
+    const std::uint64_t norm2    = (ci + 4ULL * co) * level_area * kImageElementBytes;
+    std::uint64_t window = norm1_sc > norm2 ? norm1_sc : norm2;
+    if (has_resample) {
+        const std::uint64_t resample = (ci + co) * level_area * kImageElementBytes +
+                                       3ULL * co * (level_area / 4ULL) * kImageElementBytes;
+        if (resample > window) { window = resample; }
+    }
+    return window;
+}
+
 // The decoder chain this ledger prices is NOT a table kept here: its channels, its latent width, its
 // final conv_out width and its resident calibration are the artifact's own declaration, read by
 // read_vae_topology into the VaeTopology (models/qwen_image/artifact_constants.h) that the family's
@@ -354,6 +400,20 @@ struct ImageDeviceNeed {
     // allocates no layout array at all, so the negative set is billed on a route that carries a reference
     // AND a negative -- exactly the two flags, with no new caller argument, and no way for a site to
     // declare a reference the admission did not bill these for.
+    //
+    // The site's length is the layout's own: n = layout_neg.expanded_len (image_pipeline.cu:722, with
+    // S_neg = :585), built by build_joint_layout from the negative prompt's pad mask (:562-565). The
+    // ledger's s_neg models that length from the request's SINGLE vision_tokens field -- the positive
+    // prompt's pad rows -- as (negative_tokens - vision_tokens) + ref_tokens + target, which is exact on
+    // the shipped route because the serving layer renders the negative prompt through the SAME template
+    // with the SAME reference blocks as the positive (src/serve/image_generation_service.cpp:1365-1366
+    // renders both with one lambda; :499-504 conditions the negative through the same `vision` data), so
+    // the negative carries the same pad rows and the same expanded length. A caller that hands a negative
+    // prompt with FEWER pad rows than the positive's is over-billed here (its own s_neg is shorter), and
+    // one with MORE is under-billed by 13 bytes a row -- the same single-field model every other
+    // s_neg-shaped term of this ledger uses (the ImageDeviceNeedRequest::vision_tokens field's own
+    // comment above says what the field models), stated here so the layout set is not read as a term
+    // with a model of its own.
     const bool edit_route = req.ref_tokens != 0;
     const std::uint64_t layout_bytes =
         (edit_route ? 13ULL * s_pos : 0ULL) +
@@ -399,8 +459,16 @@ struct ImageDeviceNeed {
         10ULL * text_max * tower_hidden * kImageElementBytes +
         3ULL * text_max * tower_hidden * kImageElementBytes +
         3ULL * text_max * tower_mlp * kImageElementBytes +
-        3ULL * text_max * 4ULL +                       // dpos: the M-RoPE table
-        vision * 4ULL +                                // drows: one int per pad row
+        // dpos: the site is dpos.alloc(pos.size() * sizeof(int)) (text_tower.cu:206) over a vector sized
+        // `mrope ? 3 * S : S` (:200) -- three ints a row on the conditioned M-RoPE entry, ONE int a row on
+        // the text-only entry, which is the route the certified row runs. The ledger bills the widest of
+        // the two entries on every route, so the text-only route is over-billed by 2 * text_max * 4 bytes
+        // (768 bytes at the certified row's 32 rows). Over-billed on purpose: the request says nothing
+        // about which entry the tower will be handed, and the direction that is safe to be wrong in is
+        // this one. Disclosed here, priced by the same figure in the test's restater, and never quoted as
+        // the site's exact number.
+        3ULL * text_max * 4ULL +
+        vision * 4ULL +                                // drows: one int per pad row (:225)
         vision * tower_hidden * kImageElementBytes * 3ULL + // the three deepstack taps
         1024ULL;                                       // dinv: ops::PreparedRope::inverse
     // The canvas the decode is handed: the final latent, de-normalised on the host and uploaded as
@@ -500,15 +568,26 @@ struct ImageDeviceNeed {
     // pixels before the DiT ever sees a latent, and until now the ledger had no term for it at all: the
     // admission priced the ViT lane that reads the same reference, the latent block it produces, and the
     // decoder that paints the canvas, and reserved nothing for the ~1 GiB the encode of a square 1024^2
-    // reference holds on the card. Its live set is dominated by the FIRST down block -- conv_in takes the
-    // [4,H,W] pixels to 96 channels at the reference's full side, and a resnet over that plane
-    // (VaeGraph::dresnet, :237-280, through drms at :222-234) holds the caller's block input, its own
-    // input (live to the end: conv2 adds the residual from it) and drms' three planes at once. The rest of
-    // the chain is the same shape at a quarter the area per downsampler, then the mid block's attention
-    // (att, :283-324: x_dev plus the 3C qkv_tok and the 3C qkv that outlives it), then norm_out, conv_out
-    // to 128 and the quant_conv pair. vg.alloc takes a fresh buffer per plane and vg.retire frees it as
-    // soon as its last consumer is enqueued, so the cost is the widest simultaneous set, level by level,
-    // with the mid and the quant tail sequential after it -- summed, not maxed.
+    // reference holds on the card.
+    //
+    // What the encode allocates, in the order it allocates it (image_pipeline.cu:1351-1444): the reference
+    // pixels d_img, 4 channels at the full side, retired at :1364 the moment conv_in's output exists;
+    // conv_in to 96 channels at the full side (:1359); the five ResidualDownBlocks on the channel table
+    // above (:1369-1408); the mid block's resnet / attention / resnet (:1410-1414); norm_out + silu +
+    // conv_out to 128 (:1417-1426); the token-major quant_conv pair (:1432-1438). vg.alloc takes a fresh
+    // device buffer per plane and vg.retire frees it as soon as its last consumer is enqueued, so the cost
+    // is the widest SIMULTANEOUS set of planes. The stages run one after another, so the five levels are
+    // MAXED (one level's planes are retired before the next is allocated) and the mid block and the quant
+    // tail, which follow the last level, are SUMMED onto it.
+    //
+    // The figure is a reservation, not a measurement: every arm below is an UPPER bound on the planes live
+    // at the instant it names -- the checked direction is never under the site. Where an arm is above the
+    // true window it says so, plane by plane, and tests/test_image_device_need.cpp re-derives each moment
+    // from the same named buffers and refuses the ledger the moment its term falls under any of them, at
+    // any level. That check is what the shortcut arm used to defeat: it billed `3*ci + 2*co`, which is not
+    // the window of any instant in dresnet (it is above resnets.0's norm1 window and below its norm2 one),
+    // it never won the max on this table, and no test cross-checked the pair. It is gone; the arms below
+    // are the instants.
     //
     // The reference's pixels come from what the serve already hands admission: reference_patches is the
     // reference's own latent token count (one 16x16 tile per token, src/serve prices it the same way), and
@@ -524,25 +603,41 @@ struct ImageDeviceNeed {
         for (int b = 0; b < 5; ++b) {
             const std::uint64_t level_area = area / divisor;
             const std::uint64_t ci = kVaeEncoderDownIn[b], co = kVaeEncoderDownOut[b];
-            std::uint64_t window = (ci + 4ULL * co) * level_area * kImageElementBytes; // the plain resnet
-            const std::uint64_t shortcut = (3ULL * ci + 2ULL * co) * level_area * kImageElementBytes;
-            if (shortcut > window) { window = shortcut; }                   // the has_sc resnet's window
-            if (b < kVaeEncoderDownsamples) {                                // resample, avg, add
-                const std::uint64_t resample = (ci + co) * level_area * kImageElementBytes +
-                                               3ULL * co * (level_area / 4ULL) * kImageElementBytes;
-                if (resample > window) { window = resample; }
-            }
+            // The block's widest instant, plane by plane, in vae_encoder_level_window_bytes (beside the
+            // channel table above): the norm1 window with the shortcut built (3*ci + co), the norm2 window
+            // over conv1's t1 (ci + 4*co), and the resample tail ((ci + co) at the level + 3*co at the
+            // quarter). The levels run one after another, so the encode's high-water is the WIDEST of the
+            // five, never their sum. The function is shared with the suite that prices the FORM against the
+            // kernel's instants, which is the check that retires the old unchecked shortcut arm.
+            const std::uint64_t window = vae_encoder_level_window_bytes(
+                ci, co, level_area, b < kVaeEncoderDownsamples);
             if (window > widest_level) { widest_level = window; }
             divisor *= 4ULL;
         }
         std::uint64_t final_divisor = 1ULL;
         for (int h = 0; h < kVaeEncoderDownsamples; ++h) { final_divisor *= 4ULL; }
         const std::uint64_t final_area = area / final_divisor;
+        // The two stages that follow the last level, in the same sum (they run after it, so their own
+        // widest sets add to the level's rather than competing with it):
+        //   * the mid block's attention (att :283-324) at 7 planes of C = 768: the caller's x_dev (:285,
+        //     retired at :322 by the residual add), the 3C qkv_tok (:290) and the 3C qkv (:295) that is
+        //     allocated while qkv_tok is still live (:297) -- the block's high-water, and every later
+        //     plane pair there (att_buf :302 with qkv, ot_tok :307, prj_tok :310, prj :315, xn :318) sits
+        //     under 7C. Its two resnets (:1410, :1414) are the level shape at Cin = Cout = 768, whose
+        //     norm2 window is 5 planes of C, under this one.
+        //   * norm_out's drms (:1417, through :222-234) at 4 planes of C: the input x (live to the retire
+        //     at :1418), pm (:224), po (:226) and chan (:230). The instant is 3 planes (chan is allocated
+        //     after pm is retired at :229), so this arm is one plane of C over the true window, and it is
+        //     kept over: it is the tail's whole cost, and a norm that gains a plane is the change this
+        //     term must survive.
+        //   * the quant head at 2 planes of the 128 rows: conv_out's z (:1422) with quant_conv's token
+        //     transpose qt (:1432) -- z retires at :1434 -- and qt with qo (:1435), which retires at
+        //     :1438. Two 128-wide planes live at a time, exactly.
         need.reference_encode_peak =
             widest_level +
             7ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // att: x + qkv_tok + qkv
-            4ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // norm_out's drms, input live
-            2ULL * kVaeEncoderQuantRows * final_area * kImageElementBytes;    // z, then the qt/qo pair
+            4ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // norm_out: x, pm, po, chan
+            2ULL * kVaeEncoderQuantRows * final_area * kImageElementBytes;    // z with qt, qt with qo
     }
 
     // The resident term is the artifact's inventory plus the resident block slots: every byte the binder
