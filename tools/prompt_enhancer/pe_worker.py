@@ -47,6 +47,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -272,6 +273,140 @@ def _referrer_name(ref) -> str:
     return kind
 
 
+def _from_pretrained(cls, model_dir: str, load_kwargs: dict):
+    """from_pretrained, tolerant of the transformers 4 -> 5 dtype/torch_dtype rename.
+
+    The single reason this is a function and not inline: the pre-quantized meta-init and the BF16
+    load build different load_kwargs, and both have to survive the same rename. Duplicating the
+    try/except invites them to drift on the fallback, which is the one branch a card shortage forces.
+    """
+    try:
+        return cls.from_pretrained(model_dir, **load_kwargs)
+    except TypeError as exc:                                 # transformers < 5 used torch_dtype
+        if "dtype" not in str(exc):
+            raise
+        swapped = dict(load_kwargs)
+        if "dtype" in swapped:
+            swapped["torch_dtype"] = swapped.pop("dtype")
+        return cls.from_pretrained(model_dir, **swapped)
+
+
+MANIFEST_NAME = "quant_manifest.json"
+QUANT_WEIGHTS_FILE = "quant.safetensors"
+
+
+def quantize_linear_weight(weight):
+    """Symmetric per-output-channel int8 of one nn.Linear weight: returns (code, scale).
+
+    One scale per output row (dim 0 of a [out, in] weight), so a row dominated by one outlier does not
+    flatten the rest of its own row -- the per-tensor variant is what makes int8 weight-only visibly
+    damage a long chain of thought. The 1e-8 floor is for an all-zero row, whose scale would otherwise
+    be 0 and whose division would put NaN in the weights. The code is kept |q| <= 127, which is exact in
+    bf16, so Int8Linear's dequantization adds no rounding of its own: the only loss is the grid step,
+    scale/2 per element, which is what tests/prompt_enhancer/test_pe_worker_int8.py pins.
+    """
+    import torch
+
+    source = weight.to(torch.float32)
+    scale = source.abs().amax(dim=1, keepdim=True).clamp(min=1e-8) / 127.0
+    code = torch.round(source / scale).clamp_(-127, 127).to(torch.int8)
+    return code, scale
+
+
+def int8_linear_class():
+    """The module class _load_prequantized swaps in, built once torch is in the process.
+
+    A factory and not a class statement at module scope for the same reason the worker imports torch
+    lazily: the module must import (and /health must answer) on a machine where the model is not up.
+    """
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    class Int8Linear(nn.Module):
+        """nn.Linear with int8 weights and a per-output-channel scale, dequantized per call.
+
+        The dequantized copy is the module's only transient: the largest weight in this checkpoint is
+        12288x4096, which costs 192 MiB of fp32 plus 96 MiB of bf16 for one layer, and is freed when
+        the layer's matmul retires. The int8 values are exact in bf16 (|q| <= 127, eight mantissa bits
+        cover it), so the only rounding is the scale's own, which is why the scale stays fp32.
+        """
+
+        def __init__(self, weight, scale, bias):
+            super().__init__()
+            self.register_buffer("weight_q8", weight)
+            self.register_buffer("weight_scale", scale)
+            self.bias = bias
+
+        def forward(self, x):
+            weight = (self.weight_q8.to(torch.float32)
+                      * self.weight_scale.to(torch.float32)).to(x.dtype)
+            return F.linear(x, weight, self.bias)
+
+    return Int8Linear
+
+
+def _load_prequantized(model_dir: str, attn: str, log):
+    """Build the enhancer from the directory build_quantized.py wrote; return the CUDA model.
+
+    Why the weights arrive pre-quantized, measured 2026-11-29 on the RTX 5090 with the chat model
+    resident: the image interlude's yield leaves at most 18549 MiB of driver-free memory on the card,
+    and the BF16 sidecar's weights are 17947 MiB before a single activation -- so no canvas and no
+    expert-cache release makes the gate true. Quantizing the language tower's nn.Linear weights to
+    int8 (symmetric, per output channel) takes 13196 MiB of those weights down to 6604 MiB and leaves
+    lm_head, embed_tokens and the vision tower exact.
+
+    Why the quantizer does not run here: every load-time quantizer measured on this box dies under the
+    memory the resident chat model leaves. bitsandbytes' quantize kernel segfaults at sm_120, and
+    transformers' own materialize path (core_model_loading._materialize_copy) segfaults inside
+    torch.storage.__getitem__ once the host cannot stage the BF16 shards -- which is exactly what
+    --expert-ram-mib auto does, it keeps the routed experts in host RAM (3.9 GiB free with serve up).
+    build_quantized.py runs where the card AND the host are free. This function only uploads, one
+    tensor at a time, so its host cost is the largest single tensor instead of the 17.5 GiB checkpoint,
+    and it never asks a quantize kernel to run.
+    """
+    import torch
+    from safetensors import safe_open
+    from transformers import AutoModelForImageTextToText
+
+    Int8Linear = int8_linear_class()
+    with open(os.path.join(model_dir, MANIFEST_NAME), encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    layers = list(manifest["int8_layers"])
+
+    # meta, not cpu: a CPU init of this config would stage the whole BF16 model in host RAM, which is
+    # the exact allocation the resident chat model has no room for. Every tensor is assigned below, so
+    # nothing is ever read out of a meta tensor.
+    init = {"dtype": torch.bfloat16, "device_map": "meta", "state_dict": {}}
+    if attn:
+        init["attn_implementation"] = attn
+    model = _from_pretrained(AutoModelForImageTextToText, model_dir, init)
+
+    weights = os.path.join(model_dir, manifest["weights_file"])
+    uploaded = {}
+    with safe_open(weights, framework="pt", device="cuda") as handle:
+        for key in handle.keys():
+            uploaded[key] = handle.get_tensor(key)   # one tensor at a time, straight to the card
+
+    plain = {k: v for k, v in uploaded.items() if not k.endswith((".w8", ".ws"))}
+    model.load_state_dict(plain, strict=False, assign=True)
+
+    def owner(name):
+        parts = name.split(".")
+        node = model
+        for part in parts[:-1]:
+            node = getattr(node, part)
+        return node, parts[-1]
+
+    for name in layers:
+        parent, attr = owner(name)
+        bias = uploaded.get(name + ".bias")
+        setattr(parent, attr, Int8Linear(uploaded[name + ".w8"], uploaded[name + ".ws"], bias))
+    log.info("pre-quantized: %d Linear layers int8, %d tensors uploaded, %s from manifest",
+             len(layers), len(uploaded), manifest["weights_file"])
+    return model
+
+
 class Enhancer:
     """Holds the checkpoint in GPU memory, or holds nothing at all."""
 
@@ -420,24 +555,32 @@ class Enhancer:
 
             started = time.time()
             log.info("loading %s", self.model_dir)
-            load_kwargs = {"dtype": torch.bfloat16, "device_map": "cuda:0"}
-            # Everything in this process that is not the weights measured 5.7 GiB of peak
-            # (_p10_squeeze.json: 23659 MiB on a 666 MiB idle card, 17964 MiB of it the safetensors).
-            # That turned out to be the eight full-attention layers falling through to the math
-            # backend -- fp32 score blocks of 5118*5118*16*4 = 1600 MiB each -- which is what
-            # _fused_full_attention around generate() exists to prevent; the same job now costs
-            # 19564 MiB (_p10_resident.json). Which kernel from_pretrained settles on is not visible
-            # from the outside, so the environment still names it when asked to.
             attn = os.environ.get("PE_ATTN_IMPLEMENTATION", "").strip()
-            if attn:
-                load_kwargs["attn_implementation"] = attn
-            try:
-                model = AutoModelForImageTextToText.from_pretrained(
-                    self.model_dir, **load_kwargs)
-            except TypeError:                                 # transformers < 5 used torch_dtype
-                load_kwargs["torch_dtype"] = load_kwargs.pop("dtype")
-                model = AutoModelForImageTextToText.from_pretrained(
-                    self.model_dir, **load_kwargs)
+            # The card never holds the resident LLM, this sidecar and the DiT at once, and the
+            # RTX 5090 cannot fit the BF16 sidecar beside the resident chat model: the 17947 MiB of
+            # BF16 weights alone put the gate floor (17947 + 512 margin + 256 headroom = 18715)
+            # above the 18549 MiB the card has free at the yield (measured 2026-11-29, chat resident:
+            # the interlude unmaps 17984 MiB of expert cache and KV and lands there), so /load OOMs
+            # before the 18840 MiB rewrite peak is ever reached. The expert-cache interlude is fully
+            # spent, so weight bytes are the only lever left, and they are why a directory carrying
+            # quant_manifest.json (build_quantized.py) loads instead: int8 language-tower weights bring
+            # the resident set to 11356 MiB, which the yield does cover. lm_head, embed_tokens and the
+            # vision tower stay BF16, so the 248320-wide sampling logits stay exact.
+            if os.path.isfile(os.path.join(self.model_dir, MANIFEST_NAME)):
+                log.info("loading pre-quantized %s", self.model_dir)
+                model = _load_prequantized(self.model_dir, attn, log)
+            else:
+                load_kwargs = {"dtype": torch.bfloat16, "device_map": "cuda:0"}
+                # Everything in this process that is not the weights measured 5.7 GiB of peak
+                # (_p10_squeeze.json: 23659 MiB on a 666 MiB idle card, 17964 MiB of it the safetensors).
+                # That turned out to be the eight full-attention layers falling through to the math
+                # backend -- fp32 score blocks of 5118*5118*16*4 = 1600 MiB each -- which is what
+                # _fused_full_attention around generate() exists to prevent; the same job now costs
+                # 19564 MiB (_p10_resident.json). Which kernel from_pretrained settles on is not visible
+                # from the outside, so the environment still names it when asked to.
+                if attn:
+                    load_kwargs["attn_implementation"] = attn
+                model = _from_pretrained(AutoModelForImageTextToText, self.model_dir, load_kwargs)
             model.eval()
             self._logits_stats, self._undo_logits = _single_position_logits(model)
             processor = AutoProcessor.from_pretrained(self.model_dir)
