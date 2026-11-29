@@ -86,6 +86,7 @@ public:
     // Generous by default so the guard every existing case walks through stays satisfied: the
     // admission compares these against its own computed need plus the margin.
     static constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    static constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
     std::uint64_t freed      = 24ULL * kGiB;
     // The OTHER half of what the interlude reports, and the half that made the live engine refuse a
     // drawable picture: the free bytes on the card at the instant its own pools moved. The probe's
@@ -917,10 +918,11 @@ int main() {
             // this split keeps the OTHER half honest -- the picture, which runs in-process and can be
             // handed the engine's own pools, must still be given its 24 GiB or it would be the request
             // that fails rather than the rewrite. The picture's own need is far smaller than the
-            // rewriter's whole reserve (19042 MiB, image_generation_service.cpp:67), so the bound between
-            // the two is what separates the asks. It was 20 GiB while the reserve was 20 GiB, and the
-            // reserve dropped under it the day it became the measured peak instead of a second slack.
-            return target_bytes >= 16ULL * FakeRunner::kGiB ? 8ULL * FakeRunner::kGiB
+            // rewriter's whole reserve (12800 MiB, image_generation_service.cpp:67, and its measured
+            // ledger peak was 10351 MiB on a 2048x2048 draw), so the bound between the two is what
+            // separates the asks. It sat at 16 GiB while the reserve was 19042 MiB; the bound follows
+            // the reserve, and it has to stay above the picture's need and below the rewriter's.
+            return target_bytes >= 11ULL * FakeRunner::kGiB ? 8ULL * FakeRunner::kGiB
                                                             : 24ULL * FakeRunner::kGiB;
         };
         const std::string reference = base64_encode_bytes(
@@ -1023,6 +1025,68 @@ int main() {
         check(paid && paid->request.at("prompt_enhance_outcome") == "applied",
               "the record says the rewrite was applied when it was");
 
+        // THE CEILING THE CARD ACTUALLY HAS, in the one currency the sidecar can spend. Measured
+        // 2026-11-29 on the RTX 5090 with the chat model resident: the interlude unmaps 17984 MiB and
+        // the driver is left with 18549 MiB (serve's own gate log: ctx_free 18547/18549/18551 at
+        // ctx_freed 17984). Every canvas shares this ceiling -- the rewriter's reserve does not shrink
+        // with the picture, and the pre-probe reports freed_bytes_expected = 0, so neither the canvas
+        // nor a bigger release adds to it. The 24 GiB the control above hands over is the engine's own
+        // pools, which a foreign process cannot touch; this is the number a real request meets.
+        //
+        // This case FAILS on the tree before the int8 sidecar, and that failure is the bug: the reserve
+        // was 19042 MiB, so the floor was 19042 + 512 = 19554 MiB against 18549 MiB of free memory, and
+        // the rewrite was refused on the card's best day. That is the 503 image_vram_insufficient every
+        // prompt_enhance: true request answered with from 256x256 to 1792x1792, and the auto skip beside
+        // it. It passes with the reserve at the quantized sidecar's measured footprint (12800 MiB: floor
+        // 13312 MiB), which is the whole point of quantizing the language tower.
+        constexpr std::uint64_t kYieldedDeviceFree = 18549ULL * FakeRunner::kMiB;
+        {
+            auto card_runner   = std::make_unique<FakeRunner>();
+            card_runner->device_free = kYieldedDeviceFree;
+            auto card_enhancer = std::make_shared<FakeEnhancer>();
+            ImageGenerationService card(std::move(card_runner), store, fixed_renderer(),
+                                        fixed_provider(), fixed_dims(), note, fixed_vision(),
+                                        fixed_reference_renderer(), card_enhancer, fixed_vae_topology());
+            OpenAIImagesRequest on_card = asked;
+            on_card.prompt_enhance      = PromptEnhanceMode::On;
+            const auto card_outcome = attempt([&] { return card.generate(on_card, 1106); });
+            check(!card_outcome.threw && card_enhancer->loads == 1 && card_enhancer->rewrites == 1 &&
+                      card_enhancer->unloads == 1 && rewritten_seen == "REWRITTEN: " + on_card.prompt,
+                  "the rewrite is admitted at the free bytes the card really reaches at the yield");
+            const auto on_card_record = store.get("img-1106-1");
+            check(on_card_record &&
+                      on_card_record->request.at("prompt_enhance_outcome") == "applied",
+                  "and the record says applied, which is the promise a true request is owed");
+            check(card_enhancer->unloads == 1,
+                  "the sidecar handed the card back after the rewrite on the card's best day");
+
+            // The floor is a comparison, not a constant that always passes: one MiB under it is the
+            // documented refusal again, with the same fail-closed shape (the sidecar is never asked).
+            auto tight_runner   = std::make_unique<FakeRunner>();
+            // One MiB under the floor the gate forms, read from the ask the service itself makes rather
+            // than restated here: the net compares device_free against target + margin (+ the probe's
+            // headroom, 0 for this fake), so the callback is handed exactly the terms of that sum at
+            // the moment run() asks what the yield delivered. Restating the constant would let this
+            // case go quietly green the day the reserve moves again.
+            FakeRunner* tight_eyes = tight_runner.get();
+            tight_runner->freed_for = [tight_eyes](std::uint64_t target_bytes) {
+                tight_eyes->device_free = target_bytes + tight_eyes->run_margin - 1ULL;
+                return 24ULL * FakeRunner::kGiB;
+            };
+            auto tight_enhancer = std::make_shared<FakeEnhancer>();
+            ImageGenerationService tight(std::move(tight_runner), store, fixed_renderer(),
+                                         fixed_provider(), fixed_dims(), note, fixed_vision(),
+                                         fixed_reference_renderer(), tight_enhancer,
+                                         fixed_vae_topology());
+            OpenAIImagesRequest tight_ask = asked;
+            tight_ask.prompt_enhance      = PromptEnhanceMode::On;
+            const auto tight_outcome = attempt([&] { return tight.generate(tight_ask, 1107); });
+            check(tight_outcome.threw && tight_outcome.status == 503 &&
+                      tight_outcome.code == "image_vram_insufficient" &&
+                      tight_enhancer->loads == 0 && tight_enhancer->rewrites == 0,
+                  "one MiB below the floor is still the 503, and the sidecar is never loaded for it");
+        }
+
         // The third way the rewriter can be impossible, and the only one no case covered: the sidecar
         // is healthy on /health and then DIES on the load the interlude asks of it -- what the card has
         // no room for, the host has no room to stage either. It reaches the service as the unavailable
@@ -1086,11 +1150,12 @@ int main() {
         // so the answer told the client "no rewrite was asked for" when the truth was "the card cannot
         // hold one" -- the reader cannot tell a rewriter worth waiting for from one that never comes.
         {
-            // The rewriter asks for its whole 19042 MiB reserve (image_generation_service.cpp:67) and
-            // the picture for its own, far smaller need: refuse only the first, so the request that
-            // survives is the picture and nothing else can be the reason for a refusal.
+            // The rewriter asks for its whole 12800 MiB reserve (image_generation_service.cpp:67) and
+            // the picture for its own, far smaller need (a 2048x2048 draw's ledger peak was
+            // 10351 MiB): refuse only the first, so the request that survives is the picture and
+            // nothing else can be the reason for a refusal. The bound sits between the two.
             const auto nofit_for_rewriter = [](std::uint64_t target_bytes) {
-                if (target_bytes >= 16ULL * FakeRunner::kGiB) { return ImageInterludeRunner::Fit{}; }
+                if (target_bytes >= 11ULL * FakeRunner::kGiB) { return ImageInterludeRunner::Fit{}; }
                 return ImageInterludeRunner::Fit{.fits = true,
                                                  .freed_bytes_expected = 24ULL * FakeRunner::kGiB,
                                                  .device_free_bytes  = 4ULL * FakeRunner::kGiB};

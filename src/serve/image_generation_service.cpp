@@ -64,7 +64,28 @@ constexpr std::uint64_t kInterludeMarginBytes = 512ULL * kMiB;
 // an under-reserved one allocates inside its own process while the resident LLM is quiesced and the
 // shortage is discovered by whatever touches the card next -- but the promise is now the measurement
 // plus the margin, not the measurement plus a second slack nobody re-measured.
-constexpr std::uint64_t kEnhancerReserveBytes = 19042ULL * kMiB;
+// The enhancer is a SEPARATE process (tools/prompt_enhancer/pe_worker.py) whose weights are its own
+// cudaMalloc, so the only currency it can spend is what the driver itself has free at the yield:
+// measured 2026-11-29 on the RTX 5090 with the chat model resident, the interlude unmaps 17984 MiB and
+// lands at 18549 MiB of driver-free memory. The BF16 checkpoint cannot live in that: its weights are
+// 17947 MiB (reserved 17962) before a single activation and one rewrite peaks at 18840 MiB, so the
+// floor formed below was unreachable at every canvas -- prompt_enhance:true answered 503 from 256x256
+// to 1792x1792, and auto skipped, exactly as the pre-probe's freed_bytes_expected = 0 promised.
+// int8 weight-only on the language tower is what makes the promise keepable
+// (tools/prompt_enhancer/build_quantized.py, pe_worker._load_prequantized), component by component from
+// those same measurements: 11356 MiB of weights (13196 MiB of language-tower Linears at one byte each,
+// with lm_head 1940 + embed_tokens 1940 + vision 870 + norms and buffers 8 staying exact), the
+// allocator's 15 MiB of reservation over its parameters, the widest activation delta any rewrite was
+// seen to cost over its weights (19042 - 17962 = 1080 MiB, the high-water mark above; a 3430-token
+// rewrite cost 878 MiB and the budget is 24000 tokens, so the wider one is the promise), and 288 MiB
+// for the dequantized copy of the largest Linear (12288x4096 in fp32 plus bf16) that a layer's matmul
+// lives on. 12800 MiB is that sum rounded up, and the floor it forms -- 12800 + 512 + 256 = 13568 --
+// sits 4.9 GiB under the 18549 MiB the card hands over. That is arithmetic on measured parts, not a
+// live reading of the quantized worker:
+// build_quantized.py prints the worker's own peak when the build runs, and over-reserving is the safe
+// direction -- the gate then refuses, which is a skip for auto and a 503 naming the numbers for true,
+// while the worker is never asked to allocate what the card does not have.
+constexpr std::uint64_t kEnhancerReserveBytes = 12800ULL * kMiB;
 
 // Whether `prompt_enhance: "auto"` should spend an enhancer interlude on this request. The rule is
 // the two facts that decide whether the edit rewriter can do anything at all -- not a judgement about
@@ -1143,8 +1164,9 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
             } catch (const ApiException& exception) {
                 // The two ways the rewriter can be impossible were both written down as a skip for
                 // auto, but only one of them was ever checked: `healthy()` is a GET on a port that
-                // answers, and the load that follows it is the ~19 GB that may not be there beside the
-                // resident LLM. A sidecar that dies under that load is the same impossibility as a
+                // answers, and the load that follows it is the sidecar's whole weight set -- 12.5 GiB
+                // quantized, 17.5 GiB BF16 -- that may not be there beside the resident LLM. A sidecar
+                // that dies under that load is the same impossibility as a
                 // refused connection -- the rewrite did not happen, and the client that delegated the
                 // judgement gets its own words drawn rather than an error it can do nothing with. A
                 // client that named prompt_enhance: true believed its words were rewritten, and keeps
