@@ -116,7 +116,19 @@ qi::DiTDims certified_dims() {
 // 3072 MiB inventory the constant asserted. The figure below is the one the ledger suite prints, and the
 // two suites build the resident inventory from one builder (qt::shipped_resident_ledger), so they cannot
 // drift apart.
-constexpr std::uint64_t kCertifiedShippedTotal = 5195863040ULL; // the ledger suite's own pin
+// (4) Task 2 ("bill every device buffer the image lane allocates") moved it by +6,211,968 bytes, and the
+// two suites moved TOGETHER because they price this row from one builder: the diff is the activation side
+// the ledger had never reserved, and its per-term form is in the comment beside kGoldenT2I768Bytes in
+// tests/test_image_device_need.cpp (the same file whose report line printed both figures). Read here in the
+// terms this suite owns: vae_peak did NOT move -- the widest simultaneous decode stage is still the
+// certified 972 MiB the gates below compute from the topology's own stages, which is why they pass
+// unchanged -- because the final latent upload the task added (d_vae.alloc(Cin*Hl*Wl*2),
+// image_pipeline.cu:1191-1196) is a latent and is billed in latent_and_velocity with the lane's other
+// latents. The rest of the diff is the time embedder's seven buffers (:800-807, 148,480 bytes) and the
+// prompt text tower's nineteen device buffers (text_tower.cu:196-242, 5,768,576 bytes at the certified
+// row's 32 kept prompt rows). Nothing this suite certifies about the decoder moved: a reviewer who wants
+// 5195863040 back has to stop billing buffers the pipeline allocates, not re-price a stage.
+constexpr std::uint64_t kCertifiedShippedTotal = 5202075008ULL; // the ledger suite's own pin
 
 // The certified canvas, priced against the topology the caller names AND the resident inventory the caller
 // owns. Both are references: the request refers to them, so the ledger is not a temporary this function

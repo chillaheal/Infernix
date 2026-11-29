@@ -21,6 +21,7 @@
 #include "serve/openai_images.h"            // srv::snap_to_32
 #include "serve/reference_image.h"          // srv::prepare_reference_planes
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -214,7 +215,34 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // apart from the scale planes -- a reviewer who wants the old number back has to remove the scale planes
 // again, which is the under-billing this closes. The cert that re-prices the resident term against the card
 // is task 5's free-card window, and the four cert rows were not touched here.
-constexpr std::uint64_t kGoldenT2I768Bytes = 5195863040ULL; // this test's own report line, in bytes
+//
+// It moved a second time on 2026-11-29, by +6,211,968 bytes, when the ledger started billing every device
+// buffer the lane allocates (the activation-side under-billings). The per-term diff, each product read off
+// the allocation site it mirrors -- the terms are the named locals of image_device_need(), so every figure
+// below is traceable to the line that bills it:
+//   dit_activations       +148,480  the time embedder's seven buffers (image_pipeline.cu:800-807, the
+//                                   ledger's `time_embedder_bytes`): d_tproj 2*256*2 = 1,024, the five
+//                                   buffers at s2 = 2*hidden, 5*2*4096*2 = 81,920, d_mod 4*4096*2*2 =
+//                                   65,536. Sum 148,480.
+//   latent_and_velocity +6,063,488  the prompt text tower's live set, 5,768,576 (text_tower.cu:196-242, the
+//                                   ledger's `text_tower_activations`, at text_max = 32 rows: ten sD planes
+//                                   10*32*4096*2 = 2,621,440; three KV planes at the hidden, 786,432; three
+//                                   MLP planes at 12288, 2,359,296; dpos 3*32*4 = 384; the rope inverse
+//                                   1,024), plus the final latent upload, 294,912 (image_pipeline.cu:
+//                                   1191-1196, the ledger's `latent_upload`: 64*48*48*2).
+//   vae_peak                     0  the decoder's stage planes, untouched: the latent the decode is handed
+//                                   is a latent, so it is billed with the lane's other latents and the
+//                                   stage checks in tests/models/qwen_image/test_image_vae_topology.cpp
+//                                   keep pricing vae_peak alone.
+//   rope_and_tables              0  untouched: it was already numerically exact.
+//   resident_weights             0  Task 1's inventory and slots; no weight is re-billed here.
+//   vision_peak                  0  no lane on this row.
+//   reference_encode_peak        0  no reference on this row: the encoder bills nothing a job does not run.
+// Sum of the diff: 148,480 + 6,063,488 = 6,211,968, and every byte of it is a buffer the pipeline allocates
+// and no term reserved. Nothing was padded: a reviewer who wants the old number back has to stop billing
+// the time embedder's buffers, the prompt tower's nineteen Bufs and the latent the decode is handed -- which
+// is the under-billing this closes. The four cert rows (predicted >= measured peak) are re-pinned in task 5.
+constexpr std::uint64_t kGoldenT2I768Bytes = 5202075008ULL; // this test's own report line, in bytes
 
 // The device holds each RowScale FP8 role as [codes][scales] with one BF16 scale per row
 // (image_device_util.h:355-359 and the gate at :386-389). The ledger billed codes only, so a
@@ -369,6 +397,372 @@ std::string cited_source(const char* relative) {
 #endif
 }
 
+// ---- the encoder's own channel table, for the reference-encode price below ----
+// The five down blocks' (channels_in, channels_out) pair in the order the encoder runs them: copied from
+// the table the binder binds these very roles from (vae_encoder_operands, image_weights.cpp:678-680,
+// under its RETAINED COMPILED LITERAL marker at :657), and mirrored by the encode route's own kCin/kCout
+// at image_pipeline.cu:1368. They are compiled literals, NOT artifact-owned -- the published VaeTopology
+// describes the DECODER -- and this suite states them independently of the ledger on purpose: the test
+// below is the account that catches a ledger that stopped matching the encoder, and it cannot do that job
+// by reading the ledger's own table.
+constexpr std::uint32_t kEncCin[5]  = {96, 96, 192, 384, 768};
+constexpr std::uint32_t kEncCout[5] = {96, 192, 384, 768, 768};
+constexpr int kEncDown = 4;               // the four downsamplers (dcfg's four true `down` flags)
+constexpr std::uint32_t kEncMidChannels = 768; // mid_block: two resnets and one attention
+constexpr std::uint32_t kEncQuantRows = 128;   // conv_out/quant_conv: [mean | logvar], kEncoderLatentRows
+                                                // at image_pipeline.cu:1315, twice the plane sampled
+
+// The reference VAE encode's live set, computed HERE from the allocation sites.
+//
+// encode_reference_image (image_pipeline.cu:1300-1474) runs the encoder over the reference's OWN pixels:
+// conv_in 4 -> 96 channels at the full side; five down blocks on the table above, each resnet through
+// VaeGraph::dresnet and each of the first four followed by a stride-2 resample conv, an avg_shortcut and
+// their add at the halved side; the mid block's resnet / single-head attention / resnet; then norm_out,
+// conv_out to 128, the token-major transpose and quant_conv. `vg.alloc` takes a fresh device buffer per
+// plane and `vg.retire` frees it as soon as its last consumer is enqueued, so the cost is the widest
+// simultaneous set, which the levels reach one after another.
+//
+// The three windows, each read off its own lines:
+//   * a resnet (dresnet :237-280, has_sc == false): the caller's block input, the resnet's own input x
+//     (still live: conv2 adds the residual from it), and the drms(:222-234) window over its t1 -- three
+//     planes at Cout (pm, po, chan) with t1 -- is six planes at the level's side;
+//   * the shortcut resnet (has_sc == true, :244-257) adds xin_tok at Cin, short_tok and short_dev at Cout
+//     while the block input is live and drms runs on it: three planes at Cin plus two at Cout;
+//   * the resample tail (:1375-1397) holds the block input and r at the level's side plus cs, av and x2 at
+//     the halved side.
+// The mid block's attention (att :283-324) is the widest window at the final side: x_dev plus the 3C
+// qkv_tok and the 3C qkv that outlives it. The tail (drms of norm_out, conv_out's z, the qt/qo pair)
+// follows the mid sequentially, so its own widest set is added, not maxed.
+[[nodiscard]] std::uint64_t reference_encode_live(std::uint32_t patches, std::uint32_t downscale) {
+    if (patches == 0 || downscale == 0) { return 0; }
+    const std::uint64_t area = static_cast<std::uint64_t>(patches) * downscale * downscale;
+    const std::uint64_t e    = qi::kImageElementBytes;
+    std::uint64_t peak = 0;
+    for (int b = 0; b < 5; ++b) {
+        std::uint64_t level_area = area;
+        for (int h = 0; h < b; ++h) { level_area /= 4ULL; }
+        const std::uint64_t cin  = kEncCin[b];
+        const std::uint64_t cout = kEncCout[b];
+        std::uint64_t widest = (cin + 4ULL * cout) * level_area * e;              // the plain resnet
+        widest = std::max(widest, (3ULL * cin + 2ULL * cout) * level_area * e);   // the shortcut resnet
+        if (b < kEncDown) {                                                       // the resample tail
+            widest = std::max(widest,
+                              (cin + cout) * level_area * e +
+                                  3ULL * cout * (level_area / 4ULL) * e);
+        }
+        if (widest > peak) { peak = widest; }
+    }
+    const std::uint64_t final_area = area / (1ULL << (2ULL * kEncDown)); // after the four halvings
+    const std::uint64_t mid   = 7ULL * kEncMidChannels * final_area * e; // att: x + qkv_tok + qkv
+    const std::uint64_t tail  = 4ULL * kEncMidChannels * final_area * e; // norm_out's drms, input live
+    const std::uint64_t quant = 2ULL * kEncQuantRows * final_area * e;   // z, then the qt/qo pair
+    return peak + mid + tail + quant;
+}
+
+// The prompt text tower's live device set, computed HERE from the allocation sites.
+//
+// tower_forward (text_tower.cu:180-259) sizes every one of its 19 Bufs from S = sD/D, the rows the tower
+// was handed: x, dpos, dinv, drows (:196-236) and the fifteen layer planes dh, dq, dk, dv, dqn, dkn,
+// dk32, dv32, dattn, dop, dh2, dgate, dup, dhidden, ddown (:238-242), allocated ONCE outside the layer
+// loop at :246 and reused by every layer. Ten of them are sD*2 wide (the 9 of :238-242 -- dh, dq, dqn,
+// dk32, dv32, dattn, dop, dh2, ddown -- plus x), three are sKV*2 (dk, dv, dkn) and three sI*2 (dgate,
+// dup, dhidden). The tower's WEIGHTS are Task 1's text_tower_bytes; this is its activations.
+//
+// The request carries no TextTowerDims, so the widths here are the widest account the fields it does
+// carry allow: the tower's hidden is the merger's out width (the DiT's context_in on the text-only
+// route, the width bind_dit demands txt_in_in at, image_weights.cpp:422); a GQA tower's KV width
+// kv_heads*head_dim cannot exceed that hidden, so the three sKV planes are billed at the hidden; the
+// tower's MLP width is not on the request at all, so the three sI planes are billed at the DiT's
+// intermediate, which the shipped artifact declares to be the tower's own 12288 (the width
+// tests/models/qwen_image/test_image_resident_ledger.cpp reads off the bound tower). Each is an UPPER
+// bound, never a shortfall: the direction this ledger is allowed to err in.
+[[nodiscard]] std::uint64_t text_tower_live(std::uint32_t rows, std::uint64_t hidden, std::uint64_t mlp,
+                                            std::uint64_t vision_rows) {
+    const std::uint64_t s   = rows;
+    const std::uint64_t e   = qi::kImageElementBytes;
+    const std::uint64_t mlp_width = std::max(mlp, hidden);
+    const std::uint64_t planes = 10ULL * s * hidden * e +     // x + the nine sD-wide layer planes
+                                 3ULL * s * hidden * e +      // dk, dv, dkn at KVW <= hidden
+                                 3ULL * s * mlp_width * e;    // dgate, dup, dhidden
+    const std::uint64_t indexes =
+        3ULL * s * 4ULL +                     // dpos: the M-RoPE table, 3 ints per row (:200-207)
+        vision_rows * 4ULL +                  // drows: one int per pad row (:224-227)
+        vision_rows * hidden * e * 3ULL +     // the three deepstack taps (:228-236)
+        1024ULL;                              // dinv: ops::PreparedRope::inverse, 128 doubles
+    return planes + indexes;
+}
+
+// The DiT's time-embedder front end (image_pipeline.cu:800-807), once for the whole loop:
+// d_tproj at 2*td elements, d_temb_a, d_temb_a_silu, d_temb, d_temb_silu and d_nlin at s2 = 2*D elements
+// each, d_mod at 4*D*2 elements. td is the artifact's time_embed/linear_1 input width (kTimeEmbedInputDim).
+[[nodiscard]] std::uint64_t time_embedder_live(std::uint64_t hidden, std::uint64_t td) {
+    const std::uint64_t e = qi::kImageElementBytes;
+    return 2ULL * td * e +            // d_tproj.alloc(2 * td * 2)
+           5ULL * (2ULL * hidden) * e + // d_temb_a, _a_silu, d_temb, _silu, d_nlin at s2
+           4ULL * hidden * 2ULL * e;  // d_mod.alloc(4 * D * 2 * 2)
+}
+
+// The final latent the decode is handed (image_pipeline.cu:1191-1196): d_vae.alloc(Cin*Hl*Wl*2), live
+// across the whole decode because the Buf is declared in the job's scope, before the VaeGraph.
+[[nodiscard]] std::uint64_t latent_upload_bytes(std::uint32_t side, std::uint32_t latent_channels) {
+    const auto geo = qi::ImageGeometry::derive(side, side);
+    return static_cast<std::uint64_t>(latent_channels) * geo.hl * geo.wl * qi::kImageElementBytes;
+}
+
+// The eight edit-route layout arrays (image_pipeline.cu:718-761): upload_layout takes target_token_mask at
+// one byte per joint position and image_block_ids, scatter_row and text_index at four each, so one pass
+// costs 13 bytes per joint row, and the negative pass carries its own four (_neg twins, :757-760).
+[[nodiscard]] constexpr std::uint64_t edit_layout_bytes(std::uint64_t joint_rows) {
+    return 13ULL * joint_rows;
+}
+
+// ---- the six activation-side under-billings ----
+//
+// Each test below states what the ALLOCATION SITE hands the device, from the site's own line numbers, and
+// asserts the ledger's term against that figure. The production change that would break each one is named
+// in its own comment: what the ledger promises is that it reserves every byte the lane allocates, and a
+// term that stops matching its site is the defect these lines exist to catch.
+//
+// (1) The CFG-negative text stages. latent_and_velocity bills the three text stages of ONE pass
+// (d_txt, d_txt2, d_pe at text_max), but the negative pass allocates d_pe_neg(tp_neg*D*2) and
+// d_txt_neg(tp_neg*D*2) (image_pipeline.cu:816-818) and both live to the function's end, so with a
+// negative prompt the true figure is 3*text_max*d*2 + 2*tp_neg*d*2. Both passes are pinned to the same
+// length below, which is what makes the assertion absolute: text_max and s_max do not move with the
+// negative pass, so the bytes the CFG row adds are the two negative buffers plus the negative rope table
+// the rope term already bills, and nothing else. Breaking change: a pipeline that frees d_pe_neg/d_txt_neg
+// after the txt_in front end, or an admission that stops reserving them.
+static void test_cfg_negative_text_stages_are_billed() {
+    const qi::DiTDims dims = shipped_dims();
+    const std::uint64_t d = dims.hidden;
+    constexpr std::uint32_t kSide = 768, kTp = 512;
+    const auto no_cfg = need_struct(kSide, kTp, 0, 0, 0, false);
+    const auto cfg    = need_struct(kSide, kTp, kTp, 0, 0, false);
+    const std::uint64_t want_negative_buffers = 2ULL * kTp * d * qi::kImageElementBytes;
+    const std::uint64_t got_buffers = cfg.latent_and_velocity - no_cfg.latent_and_velocity;
+    check(got_buffers == want_negative_buffers,
+          "true CFG bills the two negative text stages d_pe_neg + d_txt_neg (image_pipeline.cu:816-818)",
+          "latent_and_velocity rose by " + std::to_string(got_buffers) + " bytes, want " +
+              std::to_string(want_negative_buffers) + " = 2 * " + std::to_string(kTp) + " * " +
+              std::to_string(d) + " * 2 (the negative pass's two [tp_neg,D] BF16 planes)");
+    // The whole CFG row's difference, stated independently. A text-to-image job with no negative already
+    // carries a rope table for its (empty) negative pass, so the CFG row's rope term grows by exactly the
+    // tp_neg rows the second table adds; the joint terms do not move (s_max is already tp + target on
+    // both rows), no layout array exists off the edit route, and the tower runs on the same text_max.
+    // Anything the ledger forgets to reserve shows up here as a smaller difference.
+    const std::uint64_t want_total_delta =
+        want_negative_buffers +
+        static_cast<std::uint64_t>(kTp) * 64ULL * 2ULL * qi::kImageElementBytes;
+    const std::uint64_t got_total_delta = cfg.total() - no_cfg.total();
+    check(got_total_delta == want_total_delta,
+          "the CFG row's WHOLE difference is the two negative buffers plus its own rope table",
+          "total rose by " + std::to_string(got_total_delta) + ", want " +
+              std::to_string(want_total_delta) + " = the buffers (" +
+              std::to_string(want_negative_buffers) + ") plus the negative rope table's " +
+              std::to_string(kTp) + " rows");
+}
+
+// (2) The eight edit-route layout arrays. upload_layout takes target_token_mask at n bytes (U8) and
+// image_block_ids, scatter_row and text_index at n*4 each (image_pipeline.cu:750-753), and the negative
+// pass carries its own four _neg twins (:757-760) -- eight arrays, 13 bytes per joint row, unbilled while
+// every other joint-shaped buffer is. n is the layout's expanded length, which is the request's own
+// s_pos/s_neg (the pad rows expand to four each, and ref_tokens already counts 4 * vision_tokens).
+// Breaking change: a layout array added to upload_layout, or the _neg twins dropped from the ledger.
+static void test_edit_route_layout_arrays_are_billed() {
+    constexpr std::uint32_t kSide = 768, kRef = 4096U, kVis = 1024U, kNonPad = 32U;
+    const std::uint64_t target = qi::ImageGeometry::derive(kSide, kSide).tokens;
+    const std::uint64_t s_pos = kNonPad + kRef + target;
+    // The same joint sequence with no reference and no vision lane: text alone, at the length that puts
+    // s_max on the edit row's 6432 (the target's tokens are in all_img for both). Every s_max-shaped
+    // buffer of dit_activations is then identical, and no layout array is allocated, so the difference IS
+    // the term.
+    const auto joint_only =
+        need_struct(kSide, static_cast<std::uint32_t>(s_pos - target), 0, 0, 0, false);
+    const auto pos = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
+    const std::uint64_t got_pos = pos.dit_activations - joint_only.dit_activations;
+    check(got_pos == edit_layout_bytes(s_pos),
+          "an edit bills the four layout arrays of its positive pass (image_pipeline.cu:750-753)",
+          "the reference raised dit_activations by " + std::to_string(got_pos) + " bytes, want " +
+              std::to_string(edit_layout_bytes(s_pos)) + " = 13 * s_pos (" + std::to_string(s_pos) +
+              " joint rows: 1 byte for target_token_mask, 4 each for image_ids, scatter_row, text_index)");
+    // The negative edit pass: same references, its own prompt rows, its own four arrays.
+    const auto both = need_struct(kSide, kNonPad + kVis, kNonPad + kVis, kRef, kVis, true);
+    const std::uint64_t s_neg = kNonPad + kRef + target;
+    const std::uint64_t got_neg = both.dit_activations - pos.dit_activations;
+    check(got_neg == edit_layout_bytes(s_neg),
+          "a CFG edit bills the four _neg layout arrays too (image_pipeline.cu:757-760)",
+          "the negative pass raised dit_activations by " + std::to_string(got_neg) + " bytes, want " +
+              std::to_string(edit_layout_bytes(s_neg)) + " = 13 * s_neg (" + std::to_string(s_neg) + ")");
+}
+
+// (3) The time-embedder front end. Every step's d_tproj(2*td*2), the five buffers at s2 = 2*D (d_temb_a,
+// d_temb_a_silu, d_temb, d_temb_silu, d_nlin) and d_mod(4*D*2*2) are allocated once for the whole loop
+// (image_pipeline.cu:800-807) and live beside the joint sequence's buffers the entire time. Breaking
+// change: a seventh s2-wide buffer in the time embedder, or d_mod widened.
+static void test_time_embedder_front_end_is_billed() {
+    const qi::DiTDims dims = shipped_dims();
+    const std::uint64_t d = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
+    constexpr std::uint32_t kSide = 512, kText = 200;
+    const std::uint64_t s = qi::ImageGeometry::derive(kSide, kSide).tokens + kText;
+    const std::uint64_t want =
+        (13ULL + 4ULL) * s * d * qi::kImageElementBytes +   // the 13 block + 4 step buffers at sD
+        3ULL * s * mlp * qi::kImageElementBytes +           // the three at sMlp
+        s * cin * qi::kImageElementBytes +                  // d_sample at [s_max, Cin]
+        time_embedder_live(d, qi::kTimeEmbedInputDim);      // d_tproj, the five s2 buffers, d_mod
+    const auto plain = need_struct(kSide, kText, 0, 0, 0, false);
+    check(plain.dit_activations == want,
+          "dit_activations is the joint buffers PLUS the time embedder's seven buffers (:786-819)",
+          "got " + std::to_string(plain.dit_activations) + " want " + std::to_string(want) + "; the "
+          "time embedder's own share is " +
+              std::to_string(time_embedder_live(d, qi::kTimeEmbedInputDim)) + " bytes (d_tproj 2*256*2, "
+              "five at 2*hidden*2, d_mod 4*hidden*2*2)");
+}
+
+// (4) The final latent upload. The canvas the decode is fed is de-normalised on the host and uploaded as
+// d_vae.alloc(Cin*Hl*Wl*2) (image_pipeline.cu:1191-1196); the Buf is declared in the job's scope, one line
+// before the VaeGraph that decodes from it (:1200), so it stays live across the whole decode, beside every
+// plane vae_peak prices. The ledger priced the planes the upload FEEDS and not the upload. It is a latent,
+// so it is billed with the lane's other latents; vae_peak stays the decoder's stage planes alone, which is
+// what tests/models/qwen_image/test_image_vae_topology.cpp pins it to, stage by stage. Breaking change: a
+// decode that frees d_vae before the graph runs (the term would then have to follow it), or a stage plane
+// added to VaeGraph.
+static void test_final_latent_upload_is_billed() {
+    const qi::DiTDims dims = shipped_dims();
+    const qi::VaeTopology& topo = shipped_topology();
+    constexpr std::uint32_t kSide = 768, kText = 200;
+    const auto geo = qi::ImageGeometry::derive(kSide, kSide);
+    std::uint64_t hl = geo.hl, wl = geo.wl;
+    const auto planes = [](const qi::VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
+        return static_cast<std::uint64_t>(stage.planes) * stage.channels_out * sh * sw *
+               qi::kImageElementBytes;
+    };
+    std::uint64_t decode = planes(topo.mid_stage, hl, wl);
+    for (const auto& stage : topo.up_stages) {
+        if (stage.doubles_side) { hl *= 2; wl *= 2; }
+        decode = std::max(decode, planes(stage, hl, wl));
+    }
+    decode = std::max(decode, static_cast<std::uint64_t>(topo.final_channels) * geo.height *
+                                  geo.width * qi::kImageElementBytes);
+    const std::uint64_t upload = latent_upload_bytes(kSide, dims.image_in);
+    const auto need = need_struct(kSide, kText, 0, 0, 0, false);
+    check(need.vae_peak == decode,
+          "vae_peak is the decoder's widest simultaneous stage, from its own declared stages",
+          "got " + std::to_string(need.vae_peak) + " want " + std::to_string(decode));
+    const std::uint64_t want =
+        geo.tokens * dims.image_in * qi::kImageElementBytes +
+        geo.tokens * dims.hidden * qi::kImageElementBytes +
+        3ULL * kText * dims.hidden * qi::kImageElementBytes +
+        text_tower_live(kText, dims.context_in, dims.intermediate, 0) + upload;
+    check(need.latent_and_velocity == want,
+          "the lane bills the [Cin,Hl,Wl] latent the decode is handed (:1191-1196)",
+          "got " + std::to_string(need.latent_and_velocity) + " want " + std::to_string(want) +
+              "; the upload alone is " + std::to_string(upload) + " = " + std::to_string(dims.image_in) +
+              " * " + std::to_string(geo.hl) + " * " + std::to_string(geo.wl) + " * 2, live across the "
+              "decode beside the " + std::to_string(decode) + " bytes of planes it feeds");
+}
+
+// (5) The prompt text tower. tower_forward (text_tower.cu:196-242) sizes 19 device buffers from the rows
+// it is handed and runs inside the SAME interlude the admission prices -- 10 planes at sD*2, three at
+// sKV*2, three at sI*2, the position table, the pad-row indexes, the three deepstack taps and the rope
+// inverse. Its weights are Task 1's text_tower_bytes; its activations were nobody's. Breaking change: a
+// plane added to the tower's live set, or the tower moved out of the interlude.
+static void test_prompt_text_tower_activations_are_billed() {
+    const qi::DiTDims dims = shipped_dims();
+    const std::uint64_t d = dims.hidden, cin = dims.image_in;
+    constexpr std::uint32_t kSide = 512, kText = 200;
+    const std::uint64_t target = qi::ImageGeometry::derive(kSide, kSide).tokens;
+    const std::uint64_t want =
+        target * cin * qi::kImageElementBytes + target * d * qi::kImageElementBytes +
+        3ULL * kText * d * qi::kImageElementBytes +
+        text_tower_live(kText, dims.context_in, dims.intermediate, 0) +
+        latent_upload_bytes(kSide, dims.image_in);
+    const auto plain = need_struct(kSide, kText, 0, 0, 0, false);
+    check(plain.latent_and_velocity == want,
+          "latent_and_velocity carries the prompt tower's 19 device buffers (text_tower.cu:196-242)",
+          "got " + std::to_string(plain.latent_and_velocity) + " want " + std::to_string(want) +
+              "; the tower's own share at " + std::to_string(kText) + " rows is " +
+              std::to_string(text_tower_live(kText, dims.context_in, dims.intermediate, 0)) + " bytes");
+
+    // The edit route's tower runs the CONDITIONED entry: the M-RoPE position table (3 ints per row), the
+    // pad-row indexes and the three deepstack taps, at the tower's own out_hidden (the merger width).
+    constexpr std::uint32_t kRef = 4096U, kVis = 1024U, kNonPad = 32U;
+    const std::uint64_t all_img = kRef + target;
+    const std::uint64_t rows    = kNonPad + kVis;
+    const std::uint64_t want_edit =
+        all_img * cin * qi::kImageElementBytes + all_img * d * qi::kImageElementBytes +
+        3ULL * rows * d * qi::kImageElementBytes +
+        text_tower_live(rows, test_vision().out_hidden, dims.intermediate, kVis) +
+        latent_upload_bytes(kSide, dims.image_in);
+    const auto edit = need_struct(kSide, rows, 0, kRef, kVis, true);
+    check(edit.latent_and_velocity == want_edit,
+          "the conditioned tower's position table, pad indexes and deepstack taps are billed (:200-236)",
+          "got " + std::to_string(edit.latent_and_velocity) + " want " + std::to_string(want_edit) +
+              "; the tower's own share is " +
+              std::to_string(text_tower_live(rows, test_vision().out_hidden, dims.intermediate, kVis)) +
+              " bytes");
+}
+
+// (6) The reference VAE encode. encode_reference_image (image_pipeline.cu:1300-1474) had no ledger term at
+// all: the #75 encode of the reference runs its own VaeGraph over the reference's pixels, and its
+// high-water -- the first down block's resnet at 96 channels across the whole plane, five live planes of
+// 96*H*W*2 -- was reserved by nobody. Breaking change: a plane added to the encoder's dresnet/att window,
+// an encoder that keeps the input pixels alive, or a reference geometry the admission did not price.
+static void test_reference_vae_encode_is_billed() {
+    const qi::VaeTopology& topo = shipped_topology();
+    constexpr std::uint32_t kSide = 768, kRef = 4096U, kVis = 1024U, kNonPad = 32U;
+    const auto edit = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
+    const std::uint64_t want = reference_encode_live(kRef, topo.spatial_downscale);
+    check(edit.reference_encode_peak == want,
+          "the edit route bills the reference encode's own live set (image_pipeline.cu:1300-1474)",
+          "reference_encode_peak is " + std::to_string(edit.reference_encode_peak) + ", want " +
+              std::to_string(want) + " (the widest resnet window at 96 channels over " +
+              std::to_string(static_cast<std::uint64_t>(kRef) * topo.spatial_downscale *
+                              topo.spatial_downscale) +
+              " reference pixels, plus the mid block and the quant tail)");
+    const auto plain = need_struct(kSide, kNonPad, 0, 0, 0, false);
+    check(plain.reference_encode_peak == 0,
+          "no reference, no encode, not one byte of the encoder billed");
+}
+
+// The three monotonicities the missing terms made possible: the direction a client (and the serving
+// layer's canvas walk) is owed. A route that adds work must never be priced below the bytes that work
+// allocates, read straight off the sites above.
+static void test_the_ledger_is_monotone_in_the_work_it_adds() {
+    const qi::DiTDims dims = shipped_dims();
+    const std::uint64_t d = dims.hidden;
+    const qi::VaeTopology& topo = shipped_topology();
+    constexpr std::uint32_t kSide = 768, kRef = 4096U, kVis = 1024U, kNonPad = 32U;
+    const std::uint64_t target = qi::ImageGeometry::derive(kSide, kSide).tokens;
+    const std::uint64_t s_pos  = kNonPad + kRef + target;
+
+    // A reference raises the need by at least the reference encode's peak.
+    const auto plain = need_struct(kSide, kNonPad, 0, 0, 0, false);
+    const auto edit  = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
+    check(edit.reference_encode_peak == reference_encode_live(kRef, topo.spatial_downscale) &&
+              edit.total() - plain.total() >= edit.reference_encode_peak,
+          "a reference raises the need by at least the reference-encode peak",
+          "the reference raised the total by " + std::to_string(edit.total() - plain.total()) +
+              " bytes, the encode alone is " + std::to_string(edit.reference_encode_peak));
+
+    // True CFG raises it by at least the two negative text buffers.
+    constexpr std::uint32_t kTp = 512;
+    const auto no_cfg = need_struct(kSide, kTp, 0, 0, 0, false);
+    const auto cfg    = need_struct(kSide, kTp, kTp, 0, 0, false);
+    check(cfg.total() - no_cfg.total() >= 2ULL * kTp * d * qi::kImageElementBytes,
+          "true CFG raises the need by at least the two negative text buffers",
+          "CFG raised the total by " + std::to_string(cfg.total() - no_cfg.total()) + " bytes, want at least " +
+              std::to_string(2ULL * kTp * d * qi::kImageElementBytes));
+
+    // An edit raises it by at least 13 * s_pos, the eight layout arrays. The comparison row carries the
+    // same s_max (text alone, at the length that puts it on the edit's 6432) and allocates no layout.
+    const auto joint_only =
+        need_struct(kSide, static_cast<std::uint32_t>(s_pos - target), 0, 0, 0, false);
+    const std::uint64_t layout_raised = edit.dit_activations - joint_only.dit_activations;
+    check(layout_raised >= edit_layout_bytes(s_pos),
+          "an edit raises the need by at least 13 bytes per joint row of layout arrays",
+          "the reference raised dit_activations by " + std::to_string(layout_raised) +
+              " bytes, want at least " + std::to_string(edit_layout_bytes(s_pos)));
+}
+
 // Every file the lane is made of, for the "is this name gone" sweep. Bounded on purpose: the constant
 // this change retired was defined in the image lane and read by the serve and the image tests, and a
 // walk of those directories is the whole of its reachable surface.
@@ -472,13 +866,46 @@ int main() {
     test_resident_ledger_is_additive();
     test_resident_term_is_the_inventory_plus_the_slots();
     test_resident_ledger_citations_resolve_and_the_constant_is_gone();
+    // The six activation-side under-billings, one per allocation site, then the monotonicities they make
+    // possible. Each states its site's own arithmetic, so a ledger that stops matching the pipeline fails
+    // HERE with the two figures on the line.
+    test_cfg_negative_text_stages_are_billed();
+    test_edit_route_layout_arrays_are_billed();
+    test_time_embedder_front_end_is_billed();
+    test_final_latent_upload_is_billed();
+    test_prompt_text_tower_activations_are_billed();
+    test_reference_vae_encode_is_billed();
+    test_the_ledger_is_monotone_in_the_work_it_adds();
 
     // The review's failure case: the same target size with a reference must cost more than without.
     check(need_of(768, 200, 0, 0) < need_of(768, 200, 0, 4096), "a reference raises the need");
     // True CFG sizes every sequence buffer by the longer joint sequence.
     check(need_of(768, 200, 0, 0) < need_of(768, 200, 512, 0), "true CFG raises the need");
-    // Whichever pass is longer drives s_max, so the need does not depend on which one is negative.
-    check(need_of(512, 64, 4096, 0) == need_of(512, 4096, 64, 0), "s_max is the longer joint sequence");
+    // Whichever pass is longer drives s_max, so the JOINT-shaped terms cannot care which one is the
+    // negative: the two rows below share s_max (4096 + target) and share the rope total (both tables are
+    // summed, s_pos + s_neg). What they do not share is the negative PASS: d_pe_neg and d_txt_neg are sized
+    // by the negative prompt's own length (image_pipeline.cu:816-818), so a run whose negative prompt is the
+    // long one holds two [4096, D] planes more than a run whose positive is. The blanket equality this check
+    // used to assert was the symmetry the missing term manufactured -- with the negative pass billed as
+    // nothing, the two rows priced identically, and the asymmetry the pipeline has was invisible to the
+    // admission that reserves for it. The honest form says which terms are symmetric and prices the one
+    // that is not.
+    {
+        const auto long_neg = need_struct(512, 64, 4096, 0, 0, false);
+        const auto long_pos = need_struct(512, 4096, 64, 0, 0, false);
+        check(long_neg.dit_activations == long_pos.dit_activations &&
+                  long_neg.rope_and_tables == long_pos.rope_and_tables &&
+                  long_neg.vae_peak == long_pos.vae_peak,
+              "s_max is the longer joint sequence: the joint-shaped terms do not care which pass is");
+        const std::uint64_t want =
+            2ULL * (4096ULL - 64ULL) * shipped_dims().hidden * qi::kImageElementBytes;
+        check(long_neg.total() > long_pos.total() &&
+                  long_neg.total() - long_pos.total() == want &&
+                  long_neg.latent_and_velocity - long_pos.latent_and_velocity == want,
+              "the negative pass's own two stages follow the NEGATIVE's length",
+              "the rows differ by " + std::to_string(long_neg.total() - long_pos.total()) +
+                  " bytes, want " + std::to_string(want) + " = 2 * (4096 - 64) * hidden * 2");
+    }
     // Area dominates: 2048^2 is far past 768^2, and past the same size plus one reference.
     check(need_of(768, 200, 0, 0) < need_of(2048, 200, 0, 0), "area raises the need");
     check(need_of(1024, 200, 0, 4096) < need_of(2048, 200, 0, 0), "area beats one reference");
@@ -514,9 +941,19 @@ int main() {
     };
     const auto need = qi::image_device_need(req);
     check(need.total() == need.dit_activations + need.latent_and_velocity + need.resident_weights +
-                              need.vae_peak + need.rope_and_tables + need.vision_peak,
-          "total is the sum of its terms");
+                              need.vae_peak + need.rope_and_tables + need.vision_peak +
+                              need.reference_encode_peak,
+          "total is the sum of its seven terms");
     check(need.vae_peak > 0 && need.dit_activations > 0 && need.resident_weights > 0, "every term is set");
+    // The same invariant over a row that exercises all seven: an edit, whose reference encode is the
+    // seventh. A term added to the struct and quietly left out of total() fails here and not on the
+    // text-to-image row, where it is zero.
+    const auto seven = need_struct(768, 32U + 1024U, 0, 4096U, 1024U, true);
+    check(seven.total() == seven.dit_activations + seven.latent_and_velocity + seven.resident_weights +
+                               seven.vae_peak + seven.rope_and_tables + seven.vision_peak +
+                               seven.reference_encode_peak &&
+              seven.reference_encode_peak > 0,
+          "an edit row sums all seven terms, and its reference encode is one of them");
 
     // ---- the edit route's ledger (M7) ----
     // The certified text-to-image route must not move a byte when the edit fields are absent.
@@ -537,9 +974,21 @@ int main() {
                   declared.rope_and_tables == honest.rope_and_tables,
               "the image pad rows are counted once, in ref_tokens");
         // The tower's output really does carry the pad rows, so the text-side stages must still be
-        // sized by the full kept length. Only the JOINT sequence deduplicates them.
-        check(declared.latent_and_velocity == undecl.latent_and_velocity,
-              "the text stages keep the full kept length");
+        // sized by the FULL kept length. Only the JOINT sequence deduplicates them. The declared row's
+        // tower is the conditioned entry, which additionally holds the pad-row indexes and the three
+        // deepstack taps the picture is added from (text_tower.cu:224-236) -- so the two rows differ by
+        // exactly those image-row planes, and by nothing on the text side.
+        const std::uint64_t tower_image_rows =
+            text_tower_live(kNonPad + kVis, test_vision().out_hidden, shipped_dims().intermediate, kVis) -
+            text_tower_live(kNonPad + kVis, test_vision().out_hidden, shipped_dims().intermediate, 0);
+        check(declared.latent_and_velocity - undecl.latent_and_velocity == tower_image_rows &&
+                  tower_image_rows > 0,
+              "the text stages keep the full kept length; only the tower's image-row planes follow the "
+              "declared vision tokens",
+              "the two rows differ by " +
+                  std::to_string(declared.latent_and_velocity - undecl.latent_and_velocity) +
+                  " bytes, want the pad indexes and the three taps (" +
+                  std::to_string(tower_image_rows) + ")");
         check(need_struct(768, kNonPad, 0, 0, 0, false).vision_peak == 0,
               "no vision lane, no vision bytes");
         // The bracket is this job's OWN plane, read off vision_tower.cu's live set: eleven
@@ -553,13 +1002,24 @@ int main() {
         check(declared.vision_peak >= eleven_at_ref && declared.vision_peak < 2ULL * eleven_at_ref,
               "the ViT lane reserves its live set over the reference plane this job declares");
         // The vision term is purely additive: the same request with NO lane, with the two joint-shaped
-        // terms shrunk by exactly what declaring the pad rows saved, plus the vision term, reproduces
-        // total() byte for byte. Nothing else in the ledger moved.
+        // terms shrunk by exactly what declaring the pad rows saved, plus the vision term, the tower's
+        // image-row planes (the pad indexes and the three deepstack taps the conditioned entry holds,
+        // which a request that declares no vision tokens does not) and the reference encode the lane's
+        // row is the only one of the two to hand the encoder (its reference_patches is the plane; a row
+        // that declares no lane has no picture to encode, so the term is summed, never maxed, exactly
+        // like the lane's own), reproduces total() byte for byte. Nothing else in the ledger moved.
         const auto nolid = need_struct(768, kNonPad + kVis, 0, kRef, 0, false);
         check(declared.total() ==
                   nolid.total() - (nolid.dit_activations - declared.dit_activations) -
-                      (nolid.rope_and_tables - declared.rope_and_tables) + declared.vision_peak,
-              "the vision term is summed like vae_peak, never maxed");
+                      (nolid.rope_and_tables - declared.rope_and_tables) + declared.vision_peak +
+                      tower_image_rows + declared.reference_encode_peak,
+              "the vision term is summed like vae_peak, never maxed",
+              "the lane's row is " + std::to_string(declared.total()) +
+                  ", the sum of the no-lane row with its own terms is " +
+                  std::to_string(nolid.total() - (nolid.dit_activations - declared.dit_activations) -
+                                 (nolid.rope_and_tables - declared.rope_and_tables) +
+                                 declared.vision_peak + tower_image_rows +
+                                 declared.reference_encode_peak));
         // The row the plan asks for in MiB: the same 768^2 target as the certified route plus a
         // reference and the ViT lane. The 4096 extra latent tokens at ~0.2 MiB per joint row plus the
         // ~178 MiB the lane is charged for THAT reference's plane -- this is the row whose predicted

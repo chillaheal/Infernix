@@ -66,6 +66,29 @@ inline constexpr std::uint32_t kImageResidentBlocks = 2;
     return codes + scales + norms;
 }
 
+// The ENCODER chain the #75 reference route runs is the one geometry this ledger prices that the artifact
+// does not declare. The channel widths below (96/192/384/768, the mid block's 768, the 128-wide
+// conv_out/quant_conv) are RETAINED COMPILED LITERALS, not artifact-owned, and they are stated here with
+// the same disclosure the binding's own copy carries: vae_encoder_operands (image_weights.cpp:678-680)
+// sits under that file's "RETAINED COMPILED LITERAL" marker at :657, which says plainly that the published
+// VaeTopology describes the DECODER -- the one geometry the CUDA decode graph and the ledger share -- and
+// that the encoder's geometry is not a claim the checkpoint's document answers for. What Task 1 changed is
+// the number of copies of the list (the binder binds it, compute_resident_ledger bills its bytes, and
+// image_pipeline.cu:1368 runs kCin/kCout over it); nothing in it became artifact-owned, and the reference
+// encode chain the serve runs and the admission that pays for it are one table, not two guesses. Retiring
+// these literals means publishing the encoder as a second artifact-owned topology the binder reads and
+// verifies the way vae_decoder_operands does -- a task of its own, not a comment's job.
+//
+// The one figure in the term below that IS the artifact's is the side the reference's plane is priced at:
+// VaeTopology::spatial_downscale, the pixels per latent row, turns the request's reference_patches into the
+// pixels the encoder convolves.
+inline constexpr std::uint32_t kVaeEncoderDownIn[5]   = {96, 96, 192, 384, 768};
+inline constexpr std::uint32_t kVaeEncoderDownOut[5]  = {96, 192, 384, 768, 768};
+inline constexpr int           kVaeEncoderDownsamples = 4;    // four stride-2 downsamplers, b4 has none
+inline constexpr std::uint32_t kVaeEncoderMidChannels = 768;  // mid_block: two resnets + one attention
+inline constexpr std::uint32_t kVaeEncoderQuantRows   = 128;  // [mean | logvar]: twice the plane sampled
+                                                                // (kEncoderLatentRows, image_pipeline.cu:1315)
+
 // The decoder chain this ledger prices is NOT a table kept here: its channels, its latent width, its
 // final conv_out width and its resident calibration are the artifact's own declaration, read by
 // read_vae_topology into the VaeTopology (models/qwen_image/artifact_constants.h) that the family's
@@ -276,10 +299,11 @@ struct ImageDeviceNeed {
     std::uint64_t vae_peak            = 0; // the widest simultaneous set of decode planes
     std::uint64_t rope_and_tables     = 0; // both rope tables and the shared constants
     std::uint64_t vision_peak         = 0; // the ViT lane: one streamed block + its live set
+    std::uint64_t reference_encode_peak = 0; // #75: the reference VAE encode's own live set
 
     [[nodiscard]] std::uint64_t total() const noexcept {
         return dit_activations + latent_and_velocity + resident_weights + vae_peak + rope_and_tables +
-               vision_peak;
+               vision_peak + reference_encode_peak;
     }
 };
 
@@ -309,17 +333,90 @@ struct ImageDeviceNeed {
                                                                         : req.text_tokens);
 
     ImageDeviceNeed need;
+    // The time-embedder's front end, allocated once for the whole loop and live beside every joint buffer
+    // the whole time (image_pipeline.cu:800-807): d_tproj at 2*td elements (td is the artifact's
+    // time_embed/linear_1 input width, kTimeEmbedInputDim), then d_temb_a, d_temb_a_silu, d_temb,
+    // d_temb_silu and d_nlin at s2 = 2*D elements each, and d_mod at 4*D*2 elements. Seven buffers, every
+    // one of them derivable from the bound hidden width and td, and none of them billed by the term that
+    // priced the sD/sMlp scratch.
+    const std::uint64_t time_embedder_bytes =
+        2ULL * kTimeEmbedInputDim * kImageElementBytes +      // d_tproj.alloc(2 * td * 2)
+        5ULL * (2ULL * d) * kImageElementBytes +              // the five buffers at s2 = 2*D
+        4ULL * d * 2ULL * kImageElementBytes;                 // d_mod.alloc(4 * D * 2 * 2)
+    // The edit route's per-token layout arrays, uploaded ONCE before the loop and live for all of it
+    // (image_pipeline.cu:718-761): upload_layout takes target_token_mask at n bytes (a U8 [S,1,1,1] mask)
+    // and image_block_ids, scatter_row and text_index at n*4 each (three I32 [S,1,1,1] selectors), so one
+    // pass is 13 bytes per joint row. n is the layout's expanded length, which is this request's own
+    // s_pos: the pad rows expand to four positions each and ref_tokens already counts 4 * vision_tokens.
+    // A CFG run's negative pass carries its own four (_neg twins, :757-760) at its own length s_neg, and
+    // upload_layout is reached ONLY under the pipeline's `edit_route` flag, with the _neg set under
+    // `neg_edit = edit_route && use_cfg` (:554-566, :755-761): a text-to-image job with a negative prompt
+    // allocates no layout array at all, so the negative set is billed on a route that carries a reference
+    // AND a negative -- exactly the two flags, with no new caller argument, and no way for a site to
+    // declare a reference the admission did not bill these for.
+    const bool edit_route = req.ref_tokens != 0;
+    const std::uint64_t layout_bytes =
+        (edit_route ? 13ULL * s_pos : 0ULL) +
+        (edit_route && req.negative_tokens != 0 ? 13ULL * s_neg : 0ULL);
     // The per-block scratch is allocated once for the whole loop: thirteen buffers at sD and three at
     // sMlp (image_pipeline.cu:412-420). The per-step buffers add the joint sequence, its ping-pong
     // partner and the two norm stages at sD, and the velocity output at [s_max,Cin] (:434-446).
     need.dit_activations = (13ULL + 4ULL) * s_max * d * kImageElementBytes +
                            3ULL * s_max * mlp * kImageElementBytes +
-                           s_max * cin * kImageElementBytes;
-    // The [ref+target] latent the loop evolves, its projected image hidden, and both text passes'
-    // embed/front-end stages at the longer text length (:426-433, :448-455).
+                           s_max * cin * kImageElementBytes +
+                           time_embedder_bytes + layout_bytes;
+    // True CFG's second text pass allocates d_pe_neg(tp_neg*D*2) and d_txt_neg(tp_neg*D*2)
+    // (image_pipeline.cu:814-819) and both live to the function's end, where the loop reads them every
+    // step: two more [tp_neg, D] BF16 planes beside the three stages the term below already bills at
+    // text_max. With a negative prompt the true figure is 3*text_max*d*2 + 2*tp_neg*d*2.
+    const std::uint64_t negative_text_stages =
+        req.negative_tokens != 0 ? 2ULL * req.negative_tokens * d * kImageElementBytes : 0ULL;
+    // The prompt text tower's OWN activations, which the interlude holds while it runs: tower_forward
+    // (text_tower.cu:196-242) sizes nineteen device buffers from S = the rows it is handed and frees them
+    // only on return, and the tower runs inside the same interlude the DiT loop and the decode do. Ten are
+    // sD*2 wide (x, and the nine of :238-242 dh, dq, dqn, dk32, dv32, dattn, dop, dh2, ddown), three are
+    // sKV*2 (dk, dv, dkn), three are sI*2 (dgate, dup, dhidden); the rest are the position table (3 ints a
+    // row in the M-RoPE entry, :200-207), the pad-row indexes (:224-227), the three deepstack taps the
+    // image rows are added from (:228-236) and the 128-double rope inverse (:210-216). The tower's
+    // WEIGHTS are Task 1's text_tower_bytes; this is the half that was nobody's.
+    //
+    // The request carries no TextTowerDims, and it must not grow one: a field serve does not fill is an
+    // activation the admission stops reserving, which is the defect this closes. So every width here is
+    // the WIDEST the fields the request does carry allow -- the tower's hidden is the merger's out width
+    // (VisionLaneDims::out_hidden, documented as "== the text tower's hidden"; on the text-only route it
+    // is the DiT's context_in, the width bind_dit demands txt_in_in at, image_weights.cpp:422); a GQA
+    // tower's kv_heads*head_dim cannot exceed that hidden, so the three sKV planes are billed at the
+    // hidden; the tower's MLP width is not on the request at all, so the three sI planes are billed at the
+    // DiT's intermediate, which the shipped artifact declares to be the tower's own (12288 for both, the
+    // figure tests/models/qwen_image/test_image_resident_ledger.cpp reads off the bound tower). Each is an
+    // upper bound on the shipped family, never a shortfall, and the row that prices the tower against the
+    // bound tower's real dims is the resident-ledger suite's, where the artifact's own geometry is on hand.
+    const std::uint64_t tower_hidden =
+        req.vision.out_hidden != 0 ? static_cast<std::uint64_t>(req.vision.out_hidden)
+                                   : static_cast<std::uint64_t>(req.dims.context_in);
+    const std::uint64_t tower_mlp = mlp > tower_hidden ? mlp : tower_hidden;
+    const std::uint64_t text_tower_activations =
+        10ULL * text_max * tower_hidden * kImageElementBytes +
+        3ULL * text_max * tower_hidden * kImageElementBytes +
+        3ULL * text_max * tower_mlp * kImageElementBytes +
+        3ULL * text_max * 4ULL +                       // dpos: the M-RoPE table
+        vision * 4ULL +                                // drows: one int per pad row
+        vision * tower_hidden * kImageElementBytes * 3ULL + // the three deepstack taps
+        1024ULL;                                       // dinv: ops::PreparedRope::inverse
+    // The canvas the decode is handed: the final latent, de-normalised on the host and uploaded as
+    // d_vae.alloc(Cin*Hl*Wl*2) (image_pipeline.cu:1191-1196). The Buf is declared in the job's scope, one
+    // line before the VaeGraph that decodes from it (:1200), so it is live across the entire decode,
+    // beside every plane vae_peak prices -- a latent the lane allocates and no term reserved. It is billed
+    // with the lane's other latents, which is also where the velocity output's [s_max,Cin] buffer lives.
+    const std::uint64_t latent_upload =
+        cin * static_cast<std::uint64_t>(req.geometry.hl) * req.geometry.wl * kImageElementBytes;
+    // The [ref+target] latent the loop evolves, its projected image hidden, both text passes'
+    // embed/front-end stages at the longer text length (:426-433, :448-455), the negative pass's two
+    // stages, the prompt tower that produced the embeds, and the latent the decode is handed.
     need.latent_and_velocity =
         all_img * cin * kImageElementBytes + all_img * d * kImageElementBytes +
-        3ULL * text_max * d * kImageElementBytes;
+        3ULL * text_max * d * kImageElementBytes + negative_text_stages + text_tower_activations +
+        latent_upload;
     // The interleaved rope tables are S * 64 * 2 floats per pass, held as BF16 on device (:379-397),
     // plus the shared ones/zeros/tnorm constants (:366-376).
     need.rope_and_tables =
@@ -396,6 +493,56 @@ struct ImageDeviceNeed {
                 kImageElementBytes +                                           // d_out, the merger rows
             (4ULL * vh * vh + 3ULL * vmlp * vh +
              2ULL * req.vision.head_dim * kImageElementBytes);                 // one block's roles
+    }
+
+    // ---- the #75 reference VAE encode, at the reference's own geometry ----
+    // encode_reference_image (image_pipeline.cu:1300-1474) runs the VAE's ENCODER over the reference's
+    // pixels before the DiT ever sees a latent, and until now the ledger had no term for it at all: the
+    // admission priced the ViT lane that reads the same reference, the latent block it produces, and the
+    // decoder that paints the canvas, and reserved nothing for the ~1 GiB the encode of a square 1024^2
+    // reference holds on the card. Its live set is dominated by the FIRST down block -- conv_in takes the
+    // [4,H,W] pixels to 96 channels at the reference's full side, and a resnet over that plane
+    // (VaeGraph::dresnet, :237-280, through drms at :222-234) holds the caller's block input, its own
+    // input (live to the end: conv2 adds the residual from it) and drms' three planes at once. The rest of
+    // the chain is the same shape at a quarter the area per downsampler, then the mid block's attention
+    // (att, :283-324: x_dev plus the 3C qkv_tok and the 3C qkv that outlives it), then norm_out, conv_out
+    // to 128 and the quant_conv pair. vg.alloc takes a fresh buffer per plane and vg.retire frees it as
+    // soon as its last consumer is enqueued, so the cost is the widest simultaneous set, level by level,
+    // with the mid and the quant tail sequential after it -- summed, not maxed.
+    //
+    // The reference's pixels come from what the serve already hands admission: reference_patches is the
+    // reference's own latent token count (one 16x16 tile per token, src/serve prices it the same way), and
+    // VaeTopology::spatial_downscale is the artifact's pixels per latent row, so the area the encoder
+    // convolves is patches * downscale^2 -- an aspect-independent product, which is why a wide reference
+    // is priced by its area and not by a side. The channel widths it is priced AT are the retained
+    // compiled literals disclosed beside their table above, not artifact-owned.
+    if (req.reference_patches != 0 && req.vae.spatial_downscale != 0) {
+        const std::uint64_t ds = req.vae.spatial_downscale;
+        const std::uint64_t area = static_cast<std::uint64_t>(req.reference_patches) * ds * ds;
+        std::uint64_t divisor = 1ULL; // 4^b: each downsampler takes the side to a half, the area to a fourth
+        std::uint64_t widest_level = 0ULL;
+        for (int b = 0; b < 5; ++b) {
+            const std::uint64_t level_area = area / divisor;
+            const std::uint64_t ci = kVaeEncoderDownIn[b], co = kVaeEncoderDownOut[b];
+            std::uint64_t window = (ci + 4ULL * co) * level_area * kImageElementBytes; // the plain resnet
+            const std::uint64_t shortcut = (3ULL * ci + 2ULL * co) * level_area * kImageElementBytes;
+            if (shortcut > window) { window = shortcut; }                   // the has_sc resnet's window
+            if (b < kVaeEncoderDownsamples) {                                // resample, avg, add
+                const std::uint64_t resample = (ci + co) * level_area * kImageElementBytes +
+                                               3ULL * co * (level_area / 4ULL) * kImageElementBytes;
+                if (resample > window) { window = resample; }
+            }
+            if (window > widest_level) { widest_level = window; }
+            divisor *= 4ULL;
+        }
+        std::uint64_t final_divisor = 1ULL;
+        for (int h = 0; h < kVaeEncoderDownsamples; ++h) { final_divisor *= 4ULL; }
+        const std::uint64_t final_area = area / final_divisor;
+        need.reference_encode_peak =
+            widest_level +
+            7ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // att: x + qkv_tok + qkv
+            4ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // norm_out's drms, input live
+            2ULL * kVaeEncoderQuantRows * final_area * kImageElementBytes;    // z, then the qt/qo pair
     }
 
     // The resident term is the artifact's inventory plus the resident block slots: every byte the binder

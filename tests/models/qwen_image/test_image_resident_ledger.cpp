@@ -243,6 +243,72 @@ int main() {
         report("resident_weights (2 slots)", resident_term);
         report("kImageResidentUnmodeledBytes", kImageResidentUnmodeledBytes);
 
+        // (i) The prompt tower's ACTIVATIONS, against the bound tower's own geometry.
+        //
+        // The ledger bills the tower's nineteen device buffers (text_tower.cu:196-242) -- ten sD-wide
+        // planes, three at the KV width, three at the MLP width, plus the position table, the pad indexes,
+        // the deepstack taps and the rope inverse -- inside ImageDeviceNeed::latent_and_velocity. The
+        // request carries no TextTowerDims and must not grow one: a field the serving layer does not fill
+        // is an activation the admission stops reserving, which is the exact class of hole this ledger
+        // exists to close. So the ledger prices those planes at the widest widths its fields allow -- the
+        // DiT's context_in for the tower's hidden, the same context_in for the KV planes (a GQA tower's
+        // kv_heads*head_dim cannot exceed its hidden), the DiT's intermediate for the MLP planes -- and its
+        // comment claims each is an upper bound, never a shortfall.
+        //
+        // That claim is about the ARTIFACT, and only this suite can read the artifact: the host suites have
+        // no container, which is why they take the tower's resident bytes on trust from the fixture and this
+        // file pays for that trust. A tower whose hidden, KV width or MLP width outgrows the width the
+        // ledger bills is a tower whose activations the admission reserves less than it allocates, and it
+        // fails HERE on the bound geometry, naming all six numbers.
+        const std::uint64_t t_hidden = tower.dims.hidden;
+        const std::uint64_t t_kv     = static_cast<std::uint64_t>(tower.dims.kv_heads) * tower.dims.head_dim;
+        const std::uint64_t t_mlp    = tower.dims.intermediate;
+        const std::uint64_t billed_hidden = dit.dims.context_in;
+        const std::uint64_t billed_mlp =
+            dit.dims.intermediate > billed_hidden ? dit.dims.intermediate : billed_hidden;
+        require_eq(t_hidden, billed_hidden,
+                   "the width the ledger bills the tower's ten sD planes at IS the bound tower's hidden "
+                   "(the DiT's context_in, the width bind_dit demands txt_in_in at)");
+        require(t_kv <= billed_hidden,
+                "the ledger bills the tower's three sKV planes at the hidden; a tower whose "
+                "kv_heads*head_dim exceeds it is under-reserved: kv width " + std::to_string(t_kv) +
+                    " bytes/row, billed width " + std::to_string(billed_hidden));
+        require(t_mlp <= billed_mlp,
+                "the ledger bills the tower's three sI planes at the wider of the DiT's intermediate and "
+                "the hidden; a tower with a wider MLP is under-reserved: tower intermediate " +
+                    std::to_string(t_mlp) + " columns, billed width " + std::to_string(billed_mlp));
+        {
+            // The same contract in one figure: what the tower really allocates for the certified row, and
+            // what the term that bills it reserves. base is the part of latent_and_velocity that is not the
+            // tower -- the [ref+target] latent, its projected hidden, the three text stages, the latent the
+            // decode is handed -- all read off the bound dims, so what is left is the tower's share.
+            constexpr std::uint64_t kRows = 32; // the certified 768x768 text32 row
+            const std::uint64_t true_live =
+                10ULL * kRows * t_hidden * 2ULL + 3ULL * kRows * t_kv * 2ULL +
+                3ULL * kRows * t_mlp * 2ULL + 3ULL * kRows * 4ULL + 1024ULL;
+            const std::uint64_t target = 48ULL * 48ULL; // ImageGeometry::derive(768, 768).tokens
+            const std::uint64_t base =
+                target * dit.dims.image_in * 2ULL + target * dit.dims.hidden * 2ULL +
+                3ULL * kRows * dit.dims.hidden * 2ULL +
+                static_cast<std::uint64_t>(dit.dims.image_in) * 48ULL * 48ULL * 2ULL;
+            const ImageDeviceNeedRequest req{
+                .geometry        = ImageGeometry::derive(768, 768),
+                .dims            = dit.dims,
+                .text_tokens     = static_cast<std::uint32_t>(kRows),
+                .blocks_resident = kImageResidentBlocks,
+                .vae             = vae.topology,
+                .resident        = ledger,
+            };
+            const std::uint64_t billed = image_device_need(req).latent_and_velocity - base;
+            require(billed >= true_live,
+                    "the ledger's tower share under-reserves the bound tower's live set: billed " +
+                        std::to_string(billed) + " bytes for " + std::to_string(kRows) +
+                        " prompt rows, the tower allocates " + std::to_string(true_live));
+            std::cout << "  prompt tower: billed " << billed << " bytes >= the bound tower's live "
+                      << true_live << " bytes at " << kRows << " rows (hidden " << t_hidden << ", kv "
+                      << t_kv << ", mlp " << t_mlp << ")\n";
+        }
+
         std::cout << "image resident-ledger gate passed: dit_top=" << ledger.dit_top_level_bytes
                   << " slot=" << ledger.block_slot_bytes << " vae_dec=" << ledger.vae_decoder_bytes
                   << " vae_enc=" << ledger.vae_encoder_bytes << " tower=" << ledger.text_tower_bytes
