@@ -1950,14 +1950,16 @@ int main() {
     // an uncontended card. Seventeen minutes of a user's work, lost to a promise the admission made and
     // nobody kept. The two halves of the fix, both judged here:
     //
-    //   * the yield is ASSERTED at interlude entry against the job's largest single allocation (the
-    //     ledger's ImageDeviceNeed::predicted_peak) plus the margin, through the one need_at/step_down
-    //     net the walk already walks -- so a job that cannot pay for its own peak is refused with the
-    //     documented 503 image_vram_insufficient BEFORE its first DiT step, and the refusal names the
-    //     peak it refused on;
-    //   * the pipeline TAKES that buffer before its first step (image_pipeline.cu, at the drot site) and
-    //     holds it for the whole job, and it is handed the number the serve admitted -- the pipeline
-    //     never recomputes it, so the bytes the client's admission paid for are the bytes taken.
+    //   * the yield is ASSERTED at interlude entry against the price of the whole job plus the margin,
+    //     through the one need_at/step_down net the walk already walks -- a price that includes the job's
+    //     largest single allocation, because the reservation IS one of the decode planes the ledger's vae
+    //     term bills (image_device_need.h), so it is inside `need` and no second comparator is needed. A job
+    //     that cannot pay for its own peak is refused with the documented 503 image_vram_insufficient BEFORE
+    //     its first DiT step, and the refusal names the peak it refused on;
+    //   * the pipeline TAKES that buffer before its first step (image_pipeline.cu, at the drot site), is
+    //     handed the number the serve admitted -- it never recomputes it, so the bytes the client's admission
+    //     paid for are the bytes taken -- and HANDS IT TO THE DECODE, whose widest stage plane is those bytes
+    //     (VaeGraph::offer_peak_reservation): the job pays for the planes it writes, once.
     //
     // The lane is the CUDA module, which no host suite can compile (sources.cmake keeps it out), so the
     // two cases below run a fake lane in the executor's seat: it holds the loop's steady state and asks
@@ -2002,7 +2004,10 @@ int main() {
             take(geom.tokens * cin * qi::kImageElementBytes);
             take(4ULL * d * qi::kImageElementBytes);
             take(cin * geom.hl * geom.wl * qi::kImageElementBytes);   // d_vae, the latent the decode is handed
-            take(s_max * 128ULL * qi::kImageElementBytes);             // one rope table, 128 floats a row
+            // The joint rope table: drot.alloc(bits.size() * 2) over bits_of(rot) of S * 128 floats, so 4
+            // bytes per float of row width (image_pipeline.cu:821, :828), at the constant the pipeline's own
+            // rope gate compares against.
+            take(s_max * qi::kRopeC64HeadRowFloats * 4ULL);
             return peak;
         };
 
@@ -2041,6 +2046,13 @@ int main() {
         // (A) probe() promises a card this job's yield does not deliver. The canvas is the walk's FLOOR,
         // so the net has no smaller canvas to trade the shortfall for and the honest answer is the
         // documented 503 -- and it must arrive before any step work, with the peak it refused on named.
+        //
+        // The shortfall is calibrated against the job's OWN priced need, one MiB under the gate the net
+        // applies (need + kInterludeMarginBytes + the probe's headroom), so this case has exactly the teeth
+        // the brief asked for: delete the entry assertion (the net's one comparison) and the job is handed
+        // the card, runs its steps, and both checks below fail. The delivered bytes cover the committed peak
+        // many times over -- the peak is one of the decode planes the ledger's vae term bills, so it is
+        // inside `need` and the net prices it there; see models/qwen_image/image_device_need.h.
         {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
@@ -2048,7 +2060,10 @@ int main() {
             eyes->probe_answer = FakeRunner::Fit{.fits = true,
                                                  .freed_bytes_expected = total + margin + 8ULL * FakeRunner::kGiB,
                                                  .device_free_bytes    = 8ULL * FakeRunner::kGiB};
-            eyes->freed_for  = [](std::uint64_t) { return 1ULL << 30; }; // 1 GiB: nothing is payable
+            // 1 MiB short of the gate, on the need the service itself asks the yield for.
+            eyes->freed_for  = [&](std::uint64_t target_bytes) {
+                return target_bytes + margin - 1ULL * FakeRunner::kMiB;
+            };
             eyes->device_free = 0ULL;
             Lane lane;
             ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,

@@ -160,11 +160,13 @@ public:
 // models/qwen_image/image_device_need.h). The serving layer prices it at the canvas it admits the job
 // on, asserts the bytes the yield delivered against it at interlude entry, and hands it down here: the
 // job allocates exactly that buffer at the top of its device scope -- before the first DiT step, beside
-// the rope table -- and holds it for the whole draw, so a job whose own peak the yielded ceiling cannot
-// pay fails at its first allocation, in the first second, instead of 17 minutes into the loop. The
-// pipeline never derives this figure from the inputs it is handed: the number the admission reserved is
-// the number taken, which is what makes the reservation a promise rather than a coincidence. Zero is
-// refused, not skipped -- an admission that named no peak committed nothing.
+// the rope table -- and HANDS IT TO THE DECODE, whose widest single plane is those bytes
+// (VaeGraph::offer_peak_reservation): the reservation is a plane the stage writes, billed once by the
+// ledger's vae term, never a buffer beside the work that nothing reads. A job whose own peak the yielded
+// ceiling cannot pay therefore fails at its first allocation, in the first second, instead of 17 minutes
+// into the loop. The pipeline never derives this figure from the inputs it is handed: the number the
+// admission reserved is the number taken, which is what makes the reservation a promise rather than a
+// coincidence. Zero is refused, not skipped -- an admission that named no peak committed nothing.
 [[nodiscard]] GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit,
                                            const VaeWeights& vae, const ImageJobInputs& inputs,
                                            std::uint64_t predicted_peak_bytes,

@@ -175,7 +175,58 @@ struct VaeGraph {
     std::map<std::string, Uploaded> va;
     std::vector<Buf> scratch;
 
+    // THE COMMITTED RESERVATION, handed to the stage that writes it (Task 3). run_image_job takes the bytes
+    // the admission priced at its drot site, before the first DiT step, and offers them here: the first plane
+    // of EXACTLY that size the graph allocates is handed the reserved bytes, so the job's largest single
+    // allocation is a plane of the decode -- xup, sc or tfin of the stage whose single plane wins the ledger's
+    // max (dup_up, image_pipeline.cu:389, :393, :397) -- and not a buffer beside the work. The stage writes it
+    // and reads it like any other plane of its stage; the bytes are billed once, by the ledger's vae term,
+    // which prices that stage's planes.
+    //
+    // The graph does not own them: peak_plane is a borrowed pointer into the caller's Buf, so it never enters
+    // `scratch` and retire() skips it. The reservation is held for the whole draw, which is the promise the
+    // early take makes, and the job's scope frees it.
+    Buf*        peak_plane   = nullptr;
+    std::size_t peak_bytes   = 0;
+    std::size_t largest_alloc = 0;   // the widest single alloc this graph has been asked for
+    bool        peak_claimed = false;
+
+    // `plane` must outlive every kernel this graph enqueues: the caller's job scope owns it.
+    void offer_peak_reservation(Buf& plane, std::size_t bytes) {
+        peak_plane = &plane;
+        peak_bytes = bytes;
+    }
+
+    // Called once, after the decode's last plane exists. The direction the deployed death is about: the
+    // reservation is an UPPER bound on every plane of this graph, so a plane above it means the ledger's peak
+    // arm fell under the site it prices -- the lane asking the driver for bytes the admitted ceiling never
+    // booked, which is the failure this whole mechanism exists to make impossible, and it is refused HERE, at
+    // the site, rather than by the driver mid-decode.
+    // An UNCLAIMED reservation with no plane above it is not a failure and must not be refused: the peak is the
+    // max over the whole job, so on a row whose winning arm is a buffer of the DiT loop (the residual disclosed
+    // at models/qwen_image/image_device_need.h::predicted_peak -- the floor canvas with a long joint sequence,
+    // where one sMlp plane is wider than the decode's widest plane) every plane of this graph is SMALLER than
+    // the bytes offered, nothing takes them, and the job's scope frees them. Refusing that row would kill a job
+    // the admission priced correctly, for a reason that has nothing to do with the decode. That the CERTIFIED
+    // rows are the claimed case -- the reservation is the size of the plane the decode writes -- is what
+    // tests/test_image_device_need.cpp pins, from the shipped topology, on every row of the certified family.
+    void require_peak_reservation_accounted() const {
+        if (peak_plane == nullptr || peak_claimed) { return; }
+        if (largest_alloc > peak_bytes) {
+            throw std::runtime_error(
+                "VAE decode: its widest plane is " + std::to_string(largest_alloc) +
+                " bytes, above the " + std::to_string(peak_bytes) +
+                " bytes the admission booked as this job's largest single allocation: the ledger's peak arm "
+                "is under the site it prices, and the decode would ask the driver for bytes nobody reserved");
+        }
+    }
+
     void* alloc(std::size_t bytes) {
+        if (bytes > largest_alloc) { largest_alloc = bytes; }
+        if (peak_plane != nullptr && !peak_claimed && bytes == peak_bytes && peak_plane->d != nullptr) {
+            peak_claimed = true;  // the reservation, written by the stage that needed it
+            return peak_plane->d;
+        }
         Buf b;
         b.alloc(bytes);
         void* p = b.d;
@@ -185,6 +236,9 @@ struct VaeGraph {
     // Every consumer of p is enqueued on this same stream before the retire, so the stream-ordered
     // free cannot precede a reader; retired Bufs own nothing and the scope-exit destructor skips them.
     void retire(void* p) {
+        if (peak_plane != nullptr && p == peak_plane->d) {
+            return;  // the reservation: the job owns these bytes and frees them at the end of the draw
+        }
         for (auto& b : scratch) {
             if (b.d == p) {
                 b.retire(stream);
@@ -376,13 +430,13 @@ std::uint64_t host_block_cache_bytes(const artifact::Reader& reader, const DiTWe
     return one_block * dit.blocks.size();
 }
 
-// The rope width this build's Op rotates: ops::rope_c64 fixes the DiT head at 128 channels -- 64
-// interleaved (cos, sin) pairs -- and dit_block.cpp builds every head, q/k and rope view at exactly that
-// width (include/infernix/ops/rope_c64.h, src/models/qwen_image/dit_block.cpp). RUNTIME IMPLEMENTATION
-// FACT, not an artifact declaration: the artifact's own numbers are the axes, which read_dit_rope_axes
-// reads and the emitter sizes every row from. The gate below refuses an artifact whose axes do not
-// describe the head this kernel can rotate, instead of uploading a table the Op would misread.
-constexpr std::size_t kRopeC64HeadRowFloats = 128;
+// The rope width this build's Op rotates is qi::kRopeC64HeadRowFloats (image_device_need.h): ops::rope_c64
+// fixes the DiT head at 128 channels -- 64 interleaved (cos, sin) pairs -- and dit_block.cpp builds every
+// head, q/k and rope view at exactly that width (include/infernix/ops/rope_c64.h,
+// src/models/qwen_image/dit_block.cpp). RUNTIME IMPLEMENTATION FACT, not an artifact declaration: the
+// artifact's own numbers are the axes, which read_dit_rope_axes reads and the emitter sizes every row from.
+// One symbol, in the ledger's header, because the gate below and the ledger's rope arm must not be able to
+// disagree about the width the table is uploaded at and billed at.
 
 std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& vae,
                                        const ImageJobInputs& inputs) {
@@ -409,6 +463,14 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
     }
     // The peak is an activation question: no weight byte of the account enters it, so a caller with no
     // binding to ask prices the same figure over an empty inventory.
+    //
+    // `vision` is left default-constructed here, which switches off the ledger's vision block -- and that is
+    // no longer a second peak for one job, because the peak has no vision arms at all (Task 3, fix round 1:
+    // the reservation is a buffer a stage of THIS job writes, and the tower's planes are not; see the scope
+    // rule in image_device_need.h). What those fields price is vision_peak, a term of the admission, which
+    // this helper does not compute and no caller of it admits from. The reference's own counts --
+    // reference_patches, vision_tokens, ref_tokens -- are still filled from the inputs above, because the
+    // layout arms of the loop read them.
     const ResidentLedger no_inventory{};
     const ImageDeviceNeedRequest req{
         .geometry          = geometry,
@@ -726,9 +788,12 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // test the whole job has to survive: a job that cannot pay for its own peak fails in its first second,
     // inside the interlude that can still restore the LLM cleanly, and the serving layer's own entry
     // assertion refuses the same shape before the first step (src/serve/image_generation_service.cpp).
-    // It is held to the end because the ledger bills it as living beside the loop's steady state: the
-    // term is summed into the admitted total for exactly that reason, so the bytes are reserved, not
-    // hoped for, from the moment the job begins.
+    //
+    // It is the job's own plane, not a spare: the decode is handed these bytes (VaeGraph::offer_peak_reservation,
+    // at the graph's construction) and the first plane of exactly this size it allocates is written from them, so
+    // the bytes are the ledger's vae term's plane, billed once, and the job pays for the planes it writes. The
+    // graph's retire() leaves them alone and this scope frees them at the end of the draw, which is what makes
+    // the early take a reservation rather than a second allocation of the same shape.
     Buf d_peak;
     {
         d_peak.alloc(static_cast<std::size_t>(predicted_peak_bytes));
@@ -1277,6 +1342,10 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // VAE device decode. All primitives/scratch management live in the shared VaeGraph (also used
     // by encode_reference_image, #75).
     VaeGraph vg{reader, vae, stream};
+    // The handover (Task 3): the bytes the admission priced and the drot site took become the decode's
+    // widest plane, so the job pays for the planes it writes and the early take is a reservation, not a
+    // hoard. The graph does not own them; it retires them to nobody, and this scope frees them.
+    vg.offer_peak_reservation(d_peak, static_cast<std::size_t>(predicted_peak_bytes));
 
     // run the decode: [Cin,Hl,Wl] -> post_quant -> conv_in -> mid -> the artifact's up chain -> norm_out ->
     // conv_out.
@@ -1358,6 +1427,11 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
         std::vector<std::uint16_t> fin_bits(fout);
         cuda_ok(cudaMemcpy(fin_bits.data(), fin, fout * 2, cudaMemcpyDeviceToHost), "image D2H");
         vg.retire(fin);
+        // Every plane the decode allocated now exists, so the reservation is accounted for: it was handed to
+        // the plane of its size, and no plane of this graph is bigger than the bytes the admission booked.
+        // A refusal here is a ledger arm that drifted under a site, and it arrives as a failed job, not as the
+        // deployed late cudaMallocAsync.
+        vg.require_peak_reservation_accounted();
         out.channels = from_bits(fin_bits);
         for (auto& v : out.channels) v = std::max(-1.0F, std::min(1.0F, v));
     }

@@ -1601,15 +1601,18 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                          // restores through the ordinary failed-job path and stays healthy, instead of the
                          // job discovering the shortage in a kernel.
                          //
-                         // The committed peak is asserted on the SAME comparison, because it is a term of
-                         // the number this comparison prices: ImageDeviceNeed::predicted_peak is summed by
-                         // total() (models/qwen_image/image_device_need.h), so a yield that lands here
-                         // short of the job's largest single allocation cannot clear `need + margin` and is
-                         // refused -- before the first DiT step, with the peak named in the message. That is
-                         // the deployed 1043 s death's 2304 MiB becoming a refusal instead of a late
-                         // cudaMallocAsync hope, and it is the same one need_at/step_down pair the host
-                         // walk above walks: no second comparator, so the canvas, the need and the peak
-                         // cannot learn to disagree.
+                         // The committed peak is asserted on the SAME comparison, because the bytes it prices
+                         // are inside the number this comparison prices: the reservation is the decode's
+                         // widest plane, which the ledger's vae term bills (models/qwen_image/
+                         // image_device_need.h), and the pipeline hands the bytes it takes at the drot site to
+                         // that plane (image_pipeline.cu, VaeGraph::offer_peak_reservation). So a yield that
+                         // lands here short of what the job's own buffers cost cannot clear `need + margin`
+                         // and is refused -- before the first DiT step, with the peak named in the message.
+                         // That is the deployed 1043 s death's 2304 MiB becoming a refusal instead of a late
+                         // cudaMallocAsync hope, and it is the same one need_at/step_down pair the host walk
+                         // above walks: no second comparator, so the canvas, the need and the peak cannot
+                         // learn to disagree, and no term of the account is charged for a buffer the job does
+                         // not hold.
                          const std::uint64_t available = context.freed_bytes + context.device_free_bytes;
                          for (;;) {
                              if (available >= need + kInterludeMarginBytes + fit.headroom_bytes) { break; }
