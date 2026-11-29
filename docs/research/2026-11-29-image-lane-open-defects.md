@@ -47,9 +47,29 @@ and the `yield 0 MiB` the refusal prints is honest for this gate - bytes the eng
 its own pools and are invisible to a foreign allocator. The tree now ships an int8 weight-only
 rewriter (`tools/prompt_enhancer/build_quantized.py`, `pe_worker._load_prequantized`, commit
 `2c4fa64d`) and `kEnhancerReserveBytes = 12800 MiB` (`image_generation_service.cpp:88`), so the floor
-is 12800 + 512 + 256 = 13568 MiB, 4.9 GiB under the 18549 MiB the card hands over. Outstanding for
-this item: build the quantized checkpoint, deploy, and measure `prompt_enhance: true` answering 200
-with `prompt_enhance_outcome: applied` on :8888.
+is 12800 + 512 + 256 = 13568 MiB, 4.9 GiB under the 18549 MiB the card hands over.
+
+**Closed 2026-11-29: built, deployed, measured on the live route.** The quantized checkpoint exists
+(`Infernix-data\Qwen-Image-2.1-PE-I2I-INT8`: `quant.safetensors` 11 906 830 816 bytes,
+`quant_manifest.json` `resident_mib: 11355`), the serve carrying the new reserve is the running one
+(`infernix-serve.exe` SHA256 `7dbbe638eca939df867584885574356e661898e9b89710613c61e56a74371f90`,
+byte-identical to `build-windows\apps\Release\infernix-serve.exe`), and all six `start flash next
+local*.bat` launchers now start the worker from the int8 directory. The measurement, on :8888 with the
+chat model resident: `POST /v1/images/edits`, 1.2 MB reference, `size 1536x1536`, `steps 8`, `seed 42`,
+`prompt_enhance: true` answered **200** in 487.7 s, and the serve's own `event: image_job` row reads
+`outcome: succeeded`, `prompt_enhance: "true"`, `prompt_enhance_outcome: "applied"`,
+`references_bytes: [1238872]`. The rewriter loaded and ran inside the interlude beside the resident
+chat model - the condition the BF16 sidecar never met.
+
+Two things remain honestly unmeasured: the worker's own `torch_peak_reserved_mib` during a live
+rewrite (the serve unloads it before a client can read `/health`, which then reports `-1`), so
+`kEnhancerReserveBytes = 12800` is still arithmetic on measured components rather than a reading of the
+quantized worker - it did however survive a real load plus rewrite at the card's real yield; and the
+int8 quality gate is the offline `--rewrite-check` sample (`parse_ok: true`, 2126 new tokens, single
+paragraph, the `<image1>` tag present, `wh_ratio: ""` with `ratio_follow: "<image1>"`, seed 42 against
+the same prompt the BF16 baseline used) plus the rendered edit: the context-free check on the
+reference/result montage found the same bird, pose, perch and framing with only the colour grade and
+background warmth changed, which is what the instruction asked the rewriter to carry.
 
 ## 2. An admitted 2048x2048 job died at its own allocation, 17 minutes in
 
@@ -132,9 +152,14 @@ the late allocation are all compensating for the same missing inventory.
 `PNG is (448, 480), the request asked for (1536, 1536)` - the lane let the enhancer's
 `wh_ratio`/`ratio_follow` replace a canvas the client named, against the `/v1/capabilities` promise
 that those fields only decide an *unnamed* canvas (`image_generation_service.cpp:813`, `:909-911`
-gate them on `!size_requested && !wh_ratio && !ratio_follow`). A 1024x1024 + `true` run after that
-was verified canvas-honored; the 1536x1536 + `true` combination has not been re-measured and is
-blocked behind item 1 (`true` 503s on every canvas today).
+gate them on `!size_requested && !wh_ratio && !ratio_follow`).
+
+**Closed 2026-11-29, re-measured now that item 1 lets `true` through.** The same combination the old
+report used - `prompt_enhance: true` with an explicit `size: 1536x1536` - answered 200 with the returned
+PNG at `(1536, 1536)`, no `size`/`size_asked` downgrade fields in the answer (they appear only on a real
+downgrade), and `prompt_enhance_outcome: "applied"` in the same response. The rewriter's own
+`ratio_follow: "<image1>"` (which for this reference would have given 672x896) was ignored, as the
+capabilities document promises, so the gate at `:909-911` holds.
 
 ## Measured healthy, so nobody proposes fixing these
 
