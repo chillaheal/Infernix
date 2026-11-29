@@ -1,7 +1,8 @@
 # Image lane: open defects (2026-11-29)
 
-Status document for the six open items in the image lane, written so a reader with no context can
-judge each one. Branch `image-generation` at `b721ab0d`.
+Status document for the seven items in the image lane, written so a reader with no context can
+judge each one. Branch `image-generation`. Items 1, 6 and 7 were measured closed on 2026-11-29;
+items 2-5 are open, and 2-4 need one window with a free card.
 
 Environment: RTX 5090 (32 GB), `sm_120a`, CUDA 13, one GPU with one resident model. Image lane
 artifact `Qwen-Image-2.1-FP8-v5.infernix`; resident chat model Qwen3.8-Flash-Next (NVFP4/MXFP8);
@@ -61,15 +62,33 @@ chat model resident: `POST /v1/images/edits`, 1.2 MB reference, `size 1536x1536`
 `references_bytes: [1238872]`. The rewriter loaded and ran inside the interlude beside the resident
 chat model - the condition the BF16 sidecar never met.
 
-Two things remain honestly unmeasured: the worker's own `torch_peak_reserved_mib` during a live
-rewrite (the serve unloads it before a client can read `/health`, which then reports `-1`), so
-`kEnhancerReserveBytes = 12800` is still arithmetic on measured components rather than a reading of the
-quantized worker - it did however survive a real load plus rewrite at the card's real yield; and the
-int8 quality gate is the offline `--rewrite-check` sample (`parse_ok: true`, 2126 new tokens, single
-paragraph, the `<image1>` tag present, `wh_ratio: ""` with `ratio_follow: "<image1>"`, seed 42 against
-the same prompt the BF16 baseline used) plus the rendered edit: the context-free check on the
-reference/result montage found the same bird, pose, perch and framing with only the colour grade and
-background warmth changed, which is what the instruction asked the rewriter to carry.
+### What the deployed enhancer actually costs and weighs (measured on the live route)
+
+The worker logs its own device numbers, and they were read off live jobs rather than an exclusive
+window - which is the right condition, since the gate has to hold beside the resident chat model with
+the expert-cache interlude unmapped (`pe_int8_worker.log`, 10:26:07 and 10:34:59):
+
+- resident after `/load`: `11366 MiB allocated / 11386 MiB reserved` (param 4751 + buffer 6603 over 248
+  int8 Linears), against the 11354 MiB checkpoint;
+- one rewrite: `peak 13048 MiB reserved / 12432 MiB allocated`;
+- the floor is 13568 MiB, so it clears the measured torch reservation by **520 MiB** - and the CUDA
+  context plus cuBLAS workspaces live inside that slack **unmeasured**. Three real jobs (1024x1024 at 28
+  steps twice, 1536x1536 at 8 steps once) loaded, rewrote and drew with no OOM, so the floor is adequate
+  as deployed; it is not obviously generous. The cheap close is a worker-side driver `free_mib()` read
+  before it touches the device, paired with the existing `before` at release.
+
+Quality against BF16, from the two saved `--rewrite-check` samples (same prompt, same 256x256 reference,
+same sampling; `parse_ok: true` and the `<image1>` tag in both): BF16 95.85 s / 3430 new tokens /
+2061 characters, int8 **223.21 s** / 2126 new tokens / **1166 characters**. So int8 is 2.3x slower and
+writes materially **shorter** instructions - a real behavioural difference, not an equal output. Word-set
+overlap recomputed independently gives symmetric Jaccard **0.305** (containment 0.45 of the BF16 set,
+0.49 of the int8 set); the reported gate figure was 0.317, which is not exactly reproducible from the
+two files, so treat the overlap as approximate and the length/latency difference as the finding. The
+rendered edit passed the context-free check: the reference montage came back as the same bird, pose,
+perch and framing with only the colour grade and background warmth changed.
+
+The measured healthy behaviours that this closure depends on are recorded under the sidecar's own
+release contract in item 7.
 
 ## 2. An admitted 2048x2048 job died at its own allocation, 17 minutes in
 
@@ -160,6 +179,41 @@ PNG at `(1536, 1536)`, no `size`/`size_asked` downgrade fields in the answer (th
 downgrade), and `prompt_enhance_outcome: "applied"` in the same response. The rewriter's own
 `ratio_follow: "<image1>"` (which for this reference would have given 672x896) was ignored, as the
 capabilities document promises, so the gate at `:909-911` holds.
+
+## 7. serve treated the `/unload` reply as the release, and admitted a job onto a card the sidecar still owned
+
+After the int8 checkpoint shipped, the byte-identical request
+
+```
+POST /v1/images/edits  1024x1024  steps 28  seed 7  prompt_enhance true   (one 1.1 MB reference)
+```
+
+was refused with `503 image_vram_insufficient: the image job needs 4752 MiB; the model can yield
+5312 MiB with 0 MiB already free and 512 MiB reserved below the headroom` (serve's own row,
+`serve-26232`, `duration_ms 412066`), and the `auto` follow-up refused in 54 ms. The enhancer had
+already released its weights by then - the refusal judged a card that the dying sidecar still held.
+
+The cause was ownership, not arithmetic: `PromptEnhancer::unload()` trusted the `/unload` **reply**, but
+the bytes return only when the sidecar's CUDA context dies, which `watch_parent()` arranges up to its 5 s
+tick plus a 1 s drain after the answer went out. In-process release (`gc` twice, the monkeypatch undos,
+`torch._dynamo.reset()`, `empty_cache()`) gives back 9.4 GiB and leaves 1972 MiB - the
+`(248320, 4096)` BF16 `lm_head`, pinned by a third party's `list_iterator` - so the worker respawns
+itself to take that too: `released the weights: free 17799 -> 28875 MiB`, after which the successor
+answers `reserved_mib: -1` and is absent from `nvidia-smi --query-compute-apps`.
+
+**Closed 2026-11-29** in `src/serve/prompt_enhancer.cpp` (commit `e83025a0`): `unload()` now reads the
+worker's own `reserved_mib`/`allocated_mib` and, above the worker's 256 MiB `RELEASE_FLOOR_MIB`, polls
+`/health` (100 ms, bounded 15 s) until the card is genuinely back before the picture is admitted. Going
+past the bound is not a failure - the picture's net over the *delivered* bytes still refuses, and the
+worker's idle timer is the backstop. Three host cases pin when serve may treat the card as its own.
+Deployed: the running `infernix-serve.exe` (mtime 09:36:43) postdates the `prompt_enhancer.cpp` edit
+(09:29:56), and on that binary the same request that had 503'd answered **200** with
+`prompt_enhance_outcome: "applied"` four times (1024x1024/28 `true` in 532.8 s and 531.6 s, `auto` in
+534.3 s and 532.2 s) with the rewriter actually running.
+
+Related behaviour worth knowing, not a defect: `watch_parent()`'s idle timer logs `idle past 180s;
+unloading` every 5 s while a rewrite is in flight because `unload()` defers - it reads like a failure
+loop and is not one.
 
 ## Measured healthy, so nobody proposes fixing these
 
