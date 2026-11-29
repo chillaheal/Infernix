@@ -153,37 +153,55 @@ struct VisionWeights {
     std::uint64_t max_object_bytes = 0;
 };
 
-// The operands and op scratch the ledger's inventory does not enumerate: the DiT's top-level
-// projections, the VAE's weights, and whatever workspace the linear/conv/attention ops take per
-// call. An over-estimated need refuses a job that might have run; an under-estimated one OOMs it.
+// The time embedder's input width: 2 x 128 sinusoidal widths, the recipe's fixed input. Declared here,
+// beside the binding that demands the operand at it, because the resident ledger prices
+// dit/time_embed/linear_1 from it and the ledger's independent account reads it from here -- the value
+// is the recipe's, and it is stated once in the build.
+inline constexpr std::uint64_t kTimeEmbedInputDim = 256;
+
+// The one resident figure the artifact cannot answer for.
 //
-// It is a calibration of THIS build -- its allocator, its ops, its interlude floor -- never a claim of
-// the checkpoint's, which is why the value lives with the binding that produces the measurement rather
-// than with the ledger's arithmetic, why read_vae_topology leaves VaeTopology::weight_resident_bytes
-// zero, why the binding stamps this number into the topology it returns, and why check_vae_topology
-// refuses an unstamped one: an admission decision taken from a zero allowance would refuse nothing at
-// all. It is the term the image ledger's own qualification drives (see
-// src/models/qwen_image/image_device_need.h for the term it feeds).
+// Everything else the lane keeps on the device for the job's lifetime is a bound object with a stored
+// geometry, and is computed from it (compute_resident_ledger below, and ResidentLedger in
+// image_device_need.h for what each field means and why the binder, not the ledger, owns it). What has
+// no object to read is the residue of THIS build's runtime: the LLM's weights being restored over the
+// top of the job when the interlude ends, and the bytes the cudaMallocAsync pool keeps reserved after a
+// free so the next allocation does not pay for one. Neither is in the container, so neither is
+// derivable; an over-estimated need refuses a job that might have run, an under-estimated one OOMs it.
 //
-// Two calibrations set it:
-//   - the ledger qualification (tests/models/qwen_image/test_image_need_ledger_real.cu) proves predicted
-//     >= measured for the certified inputs, and
-//   - the stage bench (image-spike/stage_bench_A_full_overlap.err.log) gives the REAL per-step ledger
-//     peak a live job reaches -- higher than the cert's, because the cert feeds zero-filled trivial
-//     inputs while a served job carries a real prompt/negative/reference. The cert alone would let
-//     this drift below what a live job actually holds.
+// HOW THIS NUMBER WAS SET, and it is the only number in the resident account that is not the artifact's.
+// It is the retired 3072 MiB weight-resident calibration this constant replaces -- set 2026-11-08 from the
+// stage bench (image-spike/stage_bench_A_full_overlap.err.log) and the ledger qualification
+// (tests/models/qwen_image/test_image_need_ledger_real.cu), last re-certified by 8dc9c63 -- LESS the four
+// computed fields as the shipped artifact's binding reports them. Measured 2026-11-29 by
+// tests/models/qwen_image/test_image_resident_ledger.cpp on
+// models/Qwen-Image-2.1-FP8-v5.infernix (16,620,722,944 bytes), which prints all of them on every run:
 //
-// Subtracting the enumerated structural terms (dit_activations + latent_and_velocity + vae_peak +
-// rope_and_tables) from the real peak leaves the residual this term must absorb: ~772 MiB at 512,
-// ~322 at 768, and ~1180 at 768+ref / 768+CFG (the ref/CFG rows, where the real sequence is longest
-// and the cert's trivial inputs understate it most). The 1024 row's structural terms alone already
-// exceed its real peak, so its residual is negative. So the largest residual to cover is ~1184 MiB;
-// 3072 MiB leaves ~1.9 GiB on top of it for the 512 MiB interlude floor plus whatever the KV pool
-// and the LLM restore hold during the interlude. That puts the predicted total at ~1.6-2.5x the real
-// peak on every certified row -- down from the ~4x this term carried when it was the whole-measured-
-// peak proxy (6183, then 5972 after the second resident block was counted explicitly in bundle B
-// fas 2) -- without ever dropping predicted below the measured peak plus the 512 MiB floor.
-inline constexpr std::uint64_t kQwenImageWeightResidentBytes = 3072ULL * 1024ULL * 1024ULL;
+//   dit_top_level_bytes   T =   238,051,328   (227 MiB)
+//   vae_decoder_bytes     D =   506,140,968   (482 MiB)
+//   vae_encoder_bytes     E =   155,833,408   (148 MiB)
+//   text_tower_bytes      W =   815,674,624   (777 MiB)
+//   -------------------------------------------------
+//   T + D + E + W         = 1,715,700,328   (1,636 MiB)
+//   3072 MiB              = 3,221,225,472
+//   the difference        = 1,505,525,144   <-- the literal below
+//
+// The block slot is deliberately NOT subtracted: the ledger bills it kImageResidentBlocks times
+// (image_device_need.h), so it is not part of what this stamp stands for. Subtracting it would take the
+// resident term from the certified 3072 MiB + 2 slots down to 3072 MiB + 1 -- 208 MiB of admission
+// vanishing because two places each counted a slot once too often.
+//
+// The subtraction is what makes this change admissible at all: the resident term the certified rows were
+// qualified against stays byte-for-byte where it was, and the pieces of it become accounted. The only
+// movement this task introduces is the +180,224 bytes the two slots' RowScale scale planes are worth --
+// the ledger under-billed those, and now it does not. Nothing here was tuned to a new peak: the cert that
+// drives that is task 5's single free-card window, and the 512 MiB interlude floor the old calibration
+// left headroom for is still inside this number.
+//
+// It is NOT slack to spend. Raising it is the cheap way to make a cert pass, and the cert's rows are the
+// check on it; the artifact test is the check that it is not quietly doing the artifact's work. Stamped
+// once, here, and never at a call site.
+inline constexpr std::uint64_t kImageResidentUnmodeledBytes = 1505525144ULL;
 
 // The named VAE-decoder parameters the production decode route consumes, keyed by their artifact binding
 // names ("vae/..." -- the recipe maps every VAE source tensor one-to-one as a direct BF16 parameter, so
@@ -214,6 +232,87 @@ struct VaeDenorm {
 // one declaration, and the caller passes the topology the SAME binding produced (never a defaulted one),
 // so the route can never denormalize a plane against a pair the artifact did not describe.
 [[nodiscard]] VaeDenorm read_vae_denorm(artifact::Binder& binder, const VaeTopology& topology);
+
+// What the lane keeps on the device for the whole job, counted from the geometry of every object the
+// binding bound. The VRAM ledger (image_device_need.h) bills this; the binder is its only producer.
+//
+// It lives here, beside the producer, and not in the ledger header: the ledger header includes this
+// one, the binder is what fills it, and an inventory the producer cannot name is an inventory nobody
+// took. Every field is plain data so the CUDA lane, pinned to C++20, reads it the same way.
+//
+// Each field is the sum, over the named bound references, of
+// object_device_bytes(object_geom(reader.geometry(part.object))) (image_device_util.h:326-360) -- the
+// bytes the DEVICE holds the object in, which for a RowScale FP8 role is [codes][one BF16 scale per
+// row] and not its stored size. No container walk, no re-read, no format guessed: the references are
+// the ones DiTWeights / VaeWeights / TextTowerWeights already hold, in the order the pipeline uploads
+// them, so the account and the upload cannot be two different lists.
+//
+// block_slot_bytes is ONE block's nine roles, because the route streams blocks and keeps exactly
+// kImageResidentBlocks slots resident (image_device_need.h); the ledger multiplies it, this never does.
+// text_tower_bytes is the whole tower's per-layer roles TIMES ONE LAYER: text_tower.cu streams one
+// layer's 11 Uploadeds at a time, so the lane is resident for a layer, not for 36 of them, and the
+// embedding table (which the tower dequantizes once and keeps) is counted on its own.
+struct ResidentLedger {
+    std::uint64_t dit_top_level_bytes = 0; // the eight resident Uploaded + d_tnorm
+    std::uint64_t block_slot_bytes    = 0; // ONE block's nine roles as the device holds them
+    std::uint64_t vae_decoder_bytes   = 0; // every bound decoder operand
+    std::uint64_t vae_encoder_bytes   = 0; // every bound encoder operand (#75)
+    std::uint64_t text_tower_bytes    = 0; // every bound prompt-tower operand (one layer live)
+    std::uint64_t unmodeled_bytes     = 0; // the measured residual, one stamp
+    // constexpr: image_device_need() is constexpr and calls this, and the ledger stays evaluable in a
+    // constant expression (a static_assert over a request is how the lane checks its own arithmetic).
+    [[nodiscard]] constexpr std::uint64_t total() const noexcept {
+        return dit_top_level_bytes + block_slot_bytes + vae_decoder_bytes + vae_encoder_bytes +
+               text_tower_bytes + unmodeled_bytes;
+    }
+    // What the job holds resident ONCE: everything above except the block slot, which is per-slot and
+    // billed blocks_resident times by the ledger. This is the field the resident term is built from.
+    //
+    // The distinction is not pedantry, it is the billing: a slot is not one thing the job holds, it is
+    // kImageResidentBlocks things, and a route that double-buffers pays for two. Folding a single slot
+    // into total() and multiplying blocks on top of that bills a two-slot route for three slots -- 208
+    // MiB of admission the card never spends, on the shipped shape -- which is the same class of error
+    // as not billing the scale planes at all, in the other direction. tests/test_image_device_need.cpp
+    // walks every field of the inventory, one at a time, from a zero-filled base, and asserts a declared
+    // byte moves the admission by exactly one byte: that is what keeps these two accounts honest.
+    [[nodiscard]] constexpr std::uint64_t inventory_bytes() const noexcept {
+        return total() - block_slot_bytes;
+    }
+};
+
+// The #75 reference/edit encode chain's named operands: the encoder + quant_conv the route binds at
+// this build's own channel table. It is a table, and it is the ONLY copy of it -- bind_image_vae binds
+// exactly these roles, and the resident ledger bills exactly these bytes -- so the encode chain the
+// serve runs and the admission that pays for it cannot be two lists that learned to disagree. The
+// channel widths stay compiled literals, and the RETAINED COMPILED LITERAL marker that discloses that
+// sits with the table's definition (image_weights.cpp), where the widths are written.
+struct VaeEncoderOperand {
+    std::string name;
+    artifact::Shape shape;
+};
+[[nodiscard]] std::vector<VaeEncoderOperand> vae_encoder_operands();
+
+// The device bytes every operand above occupies: all of them are direct BF16, so a stored object is
+// uploaded as-is. One derivation, read by the binder's ledger and by the suite that prices a job.
+[[nodiscard]] std::uint64_t vae_encoder_resident_bytes();
+
+// The decoder's resident bytes from its declared topology alone -- the same operand table bind_image_vae
+// binds its roles from, all direct BF16, so a shape's elements times two. It is the container-free twin of
+// what the binding computes from the bound objects' geometries, for a host guard that has the artifact's
+// committed vae/config.json and no container to open: tests/models/qwen_image/vae_topology_fixture.h
+// stamps a topology with it, and the artifact-backed suite pins the two accounts together.
+// Throws artifact::ArtifactError on a topology the chain's own rules refuse.
+[[nodiscard]] std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology);
+
+// The resident inventory of a bound image job, computed from the artifact the caller passed. Throws
+// artifact::ArtifactError when a bound object's geometry is not a representation this lane uploads
+// (the same refusal object_device_bytes makes), and when the block-slot account computed from the
+// bound objects drifts from the derivation image_block_bytes states -- the two accounts of a resident
+// block are not allowed to disagree quietly, and the ledger bills the derived one.
+[[nodiscard]] ResidentLedger compute_resident_ledger(const artifact::Reader& reader,
+                                                    const DiTWeights& dit,
+                                                    const VaeWeights& vae,
+                                                    const TextTowerWeights& tower) noexcept(false);
 
 // Resolve every logical DiT / text-tower / VAE (decoder + #75 encoder/quant_conv) parameter through
 // the caller's Binder (so the caller's finish() sees one combined, streamed-only MaterializationPlan).

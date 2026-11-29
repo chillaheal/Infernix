@@ -1,5 +1,15 @@
 #include "models/qwen_image/image_weights.h"
 
+// For image_block_bytes: the ledger's derivation of one resident block, which compute_resident_ledger
+// cross-checks the bound objects against below. The two accounts of a resident block may not drift, and
+// the check needs both in one translation unit to say so.
+#include "models/qwen_image/image_device_need.h"
+
+// For object_geom + object_device_bytes: the ONE account of what a bound object occupies on the device,
+// which the upload itself uses (upload_streamed) and which the resident ledger therefore bills from --
+// not a second formula that has to be kept in step with the first.
+#include "models/qwen_image/image_device_util.h"
+
 #include "artifact/schema.h"
 #include "ops/common/canonical_math.h"
 
@@ -22,7 +32,8 @@ using artifact::ParameterReference;
 using artifact::Residency;
 using artifact::Shape;
 
-constexpr std::uint64_t kTimeEmbedInputDim = 256; // 2 x 128 sinusoidal widths, the recipe's fixed input
+// kTimeEmbedInputDim is the header's (image_weights.h), declared beside the binding that demands the
+// operand at it, so the resident ledger's account of dit/time_embed/linear_1 reads the same symbol.
 
 std::uint64_t cfg_integer(const Json& config, const char* key, std::string_view component) {
     if (!config.contains(key) || !config.at(key).is_number_integer()) {
@@ -176,8 +187,14 @@ std::string shape_text(const Shape& shape) {
 // A topology this function cannot describe is a topology nothing in this build runs, so it is refused
 // with the reason rather than emitting a shape whose arithmetic wrapped: the strict reader only ever
 // produces one that passes, and check_vae_topology applies the same rules to whatever it is handed.
+// The shape rules alone, with no word about the resident stamp. The stamp is computed FROM these
+// operands now, so the walk that produces the bytes cannot itself require the bytes to have been
+// produced: bind_image_vae needs this list to bind the roles, and needs it before it can stamp. The
+// public vae_decoder_operands below is shapes + the stamp gate, and check_vae_topology is the caller
+// that meets the refusal -- which is where the documented "an unstamped topology is refused" guarantee
+// lives (image_weights.h), and test_image_vae_topology.cpp is what pins it there.
 [[nodiscard]] std::expected<std::vector<VaeDecoderOperand>, std::string>
-vae_decoder_operands(const VaeTopology& topology) {
+vae_decoder_operand_shapes(const VaeTopology& topology) {
     // NEVER READ, in each of the artifact-owned fields: a topology nobody read would otherwise bind an
     // all-zero decoder, which is the vacuous pass this plan exists to remove. The fields are named and
     // printed as they stand, so a refusal says which declaration is missing rather than asserting a cause
@@ -188,17 +205,6 @@ vae_decoder_operands(const VaeTopology& topology) {
             "bound at (latent_channels " + std::to_string(topology.latent_channels) + ", spatial_downscale " +
             std::to_string(topology.spatial_downscale) + ", denorm_elements " +
             std::to_string(topology.denorm_elements) + ")");
-    }
-    // The one field that is NOT the artifact's declaration is checked on its own terms: a topology that
-    // was read but never stamped carries no resident calibration, and the VRAM ledger would reserve
-    // nothing for the weights the interlude keeps resident. An admission taken from a zero allowance would
-    // admit anything, so the binding refuses it as a distinct failure rather than calling it unread.
-    if (topology.weight_resident_bytes == 0) {
-        return std::unexpected(
-            "the VAE topology declares its decoder but carries no resident calibration: "
-            "weight_resident_bytes is 0, and the family's binding (bind_image_vae) is what stamps it from "
-            "kQwenImageWeightResidentBytes, because it -- not the checkpoint -- is what says how many bytes "
-            "this build holds resident during a job");
     }
     // The per-channel statistics and the latent plane are ONE fact about the artifact (read_vae_topology
     // verified the declared pair's length against z_dim); they may not disagree by the time a job runs.
@@ -315,6 +321,28 @@ vae_decoder_operands(const VaeTopology& topology) {
     out.push_back({"vae/decoder.conv_out.weight", {out_channels, final_in, 3, 3}});
     out.push_back({"vae/decoder.conv_out.bias", {out_channels}});
     return out;
+}
+
+// The chain's operands, for a caller that is pricing or checking a topology a job will run: the shape
+// rules above, plus the resident-stamp gate. The gate is the documented refusal of a topology that was
+// read and never bound, and it belongs to this entry point (check_vae_topology calls it, and
+// test_image_vae_topology.cpp pins it) -- not to the walk that produces the stamp, which runs first.
+[[nodiscard]] std::expected<std::vector<VaeDecoderOperand>, std::string>
+vae_decoder_operands(const VaeTopology& topology) {
+    auto operands = vae_decoder_operand_shapes(topology);
+    if (!operands.has_value()) { return operands; }
+    // The one field that is NOT the artifact's declaration is checked on its own terms: a topology that
+    // was read but never stamped carries no resident bytes, and the VRAM ledger would reserve nothing for
+    // the weights the interlude keeps resident. An admission taken from a zero allowance would admit
+    // anything, so the binding refuses it as a distinct failure rather than calling it unread.
+    if (topology.weight_resident_bytes == 0) {
+        return std::unexpected(
+            "the VAE topology declares its decoder but carries no resident calibration: "
+            "weight_resident_bytes is 0, and the family's binding (bind_image_vae) is what stamps it, from "
+            "the bytes of the decoder operands it bound -- because it, not the checkpoint, is what binds "
+            "the operands this build holds resident during a job");
+    }
+    return operands;
 }
 
 } // namespace
@@ -620,58 +648,29 @@ VisionWeights bind_image_vision(Binder& binder) {
     return out;
 }
 
-VaeWeights bind_image_vae(Binder& binder) {
-    // The production decode chain's named operands, exactly as the qualified route consumes them
-    // (tests/models/qwen4_exp/test_image_interlude_dit_real.cu): every "vae/<source key>" tensor, direct
-    // BF16, at the shape the converter stored -- and the shape is DERIVED, from the artifact's own "vae"
-    // component config through the strict reader (read_vae_component_topology), never from a compiled
-    // channel literal. So an artifact that declares the shipped family's geometry binds the shipped
-    // plan, and an artifact that declares another binds that one or is refused: the 1152-channel deepest
-    // level halving to 144, the 64-wide latent and the 4-channel conv_out are the artifact's declaration
-    // of its decoder, read here and nowhere else. What stays code-owned is what THIS build runs -- the
-    // number of up blocks and resnets per block (artifact_constants.h, which the reader verifies the
-    // artifact's "num_res_blocks" against) and the 3x3 convolution kernel the ops take. The artifact's
-    // up-block time_conv tensors are deliberately NOT bound: dupup3d replaces them.
-    VaeWeights out;
-    out.topology = read_vae_component_topology(binder);
-    // The calibration of this build's resident bytes, not a claim of the checkpoint's: the reader leaves
-    // it zero (see the header's authority table) and the owner of the streaming plan -- here -- stamps
-    // what it measured. check_vae_topology below refuses a topology that never got the stamp.
-    out.topology.weight_resident_bytes = kQwenImageWeightResidentBytes;
-
-    const QType bf16 = QType::BF16;
+// The #75 reference/edit encode chain (src/models/qwen_image/image_pipeline.cu
+// encode_reference_image): the encoder + quant_conv the route binds, in the order the encode consumes
+// them. The stored shapes come verbatim from the artifact's conversion report (104 rows). The encoder
+// downsampler time_conv tensors are deliberately NOT bound: the image path runs the pure-2D branch
+// (fresh feat_cache), where every time_conv is skipped -- same rule as the decoder's.
+//
+// RETAINED COMPILED LITERAL -- not artifact-derived, and deliberately out of this task's scope. The
+// channel numbers below (96/192/384/768, the 128-wide quant_conv/conv_out, the 3*768 attention
+// projection) are this build's table, NOT read from the VaeTopology: the published topology describes
+// the DECODER, which is the one geometry the VRAM ledger and the CUDA decode graph share. The encoder
+// is a different route -- it runs before the DiT, its output is the reference latent, and nothing in the
+// admission model priced it at all until this table became the ledger's authority for it. What moved is
+// the number of copies: the list used to live inside bind_image_vae, where the binder bound these roles
+// and nothing else knew their bytes. It is a table now, so the binder binds it and compute_resident_ledger
+// bills the same rows -- the encode chain the serve runs and the admission that pays for it are one
+// list. Retiring the literals themselves means publishing the encoder's geometry as a second
+// artifact-owned topology the binder reads and verifies the same way vae_decoder_operands does, which is
+// a task of its own, not a comment's job.
+std::vector<VaeEncoderOperand> vae_encoder_operands() {
+    std::vector<VaeEncoderOperand> out;
     const auto add = [&](std::string_view name, Shape shape) {
-        out.by_name.insert_or_assign(std::string(name),
-                                     take(binder, out.max_object_bytes, name, std::move(shape), bf16));
+        out.push_back({std::string(name), std::move(shape)});
     };
-
-    const auto operands = vae_decoder_operands(out.topology);
-    if (!operands.has_value()) {
-        throw ArtifactError(binder.reader().file_path(0).string() + ": " + operands.error());
-    }
-    // Binding each role AT the topology's shape is already verification: Binder::binding refuses a stored
-    // tensor whose coverage or shape differs from what was asked for, so an artifact whose bytes disagree
-    // with its own declared config never produces a plan. check_vae_topology re-reads every resolved
-    // reference against the same table afterwards, and is the call that says WHICH stage and role it was.
-    for (const auto& operand : *operands) { add(operand.name, operand.shape); }
-
-    // #75 reference/edit encode chain (src/models/qwen_image/image_pipeline.cu
-    // encode_reference_image): the same named-tensor discipline for the encoder + quant_conv. The
-    // stored shapes come verbatim from the artifact's conversion report (104 rows). The encoder
-    // downsampler time_conv tensors are deliberately NOT bound: the image path runs the pure-2D
-    // branch (fresh feat_cache), where every time_conv is skipped -- same rule as the decoder's.
-    //
-    // RETAINED COMPILED LITERAL -- not artifact-derived, and deliberately out of this task's scope. The
-    // channel numbers below (96/192/384/768, the 128-wide quant_conv/conv_out, the 3*768 attention
-    // projection) are this build's table, NOT read from the VaeTopology: the published topology describes
-    // the DECODER, which is the one geometry the VRAM ledger and the CUDA decode graph share. The encoder
-    // is a different route -- it runs before the DiT, its output is the reference latent, and nothing in
-    // the admission model prices it -- so it is left as a literal here rather than silently made to look
-    // artifact-owned. The matching marker at the other end of this route is image_pipeline.cu's
-    // encode_reference_image guard, which says the same thing where the channel lists are consumed; a
-    // grep for "RETAINED COMPILED LITERAL" or for that guard finds both sites. Retiring it means
-    // publishing the encoder's geometry as a second artifact-owned topology the binder reads and verifies
-    // the same way vae_decoder_operands does, which is a task of its own, not a comment's job.
     add("vae/quant_conv.weight", {128, 128, 1, 1});
     add("vae/quant_conv.bias", {128});
     add("vae/encoder.conv_in.weight", {96, 4, 3, 3});
@@ -719,6 +718,207 @@ VaeWeights bind_image_vae(Binder& binder) {
     add("vae/encoder.norm_out.gamma", {768, 1, 1, 1});
     add("vae/encoder.conv_out.weight", {128, 768, 3, 3});
     add("vae/encoder.conv_out.bias", {128});
+    return out;
+}
+
+// The decoder's resident bytes from its declared topology alone: the same operand table the binder
+// binds, every role direct BF16, so the shape's elements times two. The container-free twin of
+// bound_decoder_device_bytes, for a host guard that has the artifact's committed vae/config.json and no
+// container to open -- tests/models/qwen_image/vae_topology_fixture.h stamps a topology with it, and
+// test_image_resident_ledger.cpp fails the pair the moment the bound bytes stop equalling it.
+std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology) {
+    const auto operands = vae_decoder_operand_shapes(topology);
+    if (!operands.has_value()) { throw ArtifactError(operands.error()); }
+    std::uint64_t total = 0;
+    for (const auto& operand : *operands) {
+        std::uint64_t elements = 1;
+        for (const std::uint64_t side : operand.shape) { elements *= side; }
+        total += elements * 2ULL; // BF16: every decoder role is stored direct
+    }
+    return total;
+}
+
+std::uint64_t vae_encoder_resident_bytes() {
+    // Every operand above is bound direct BF16 (the recipe quantizes only dit/* and text/*), so the
+    // device holds the stored object as-is: the shape's elements, two bytes each.
+    std::uint64_t total = 0;
+    for (const auto& operand : vae_encoder_operands()) {
+        std::uint64_t elements = 1;
+        for (const std::uint64_t side : operand.shape) { elements *= side; }
+        total += elements * 2ULL; // BF16: image_device_need.h's kImageElementBytes, spelled for this TU
+    }
+    return total;
+}
+
+namespace {
+
+// The bytes the DEVICE holds one bound object in -- the same two calls the upload makes
+// (upload_streamed, image_device_util.h:434-466) and for the same reason: a RowScale FP8 role lands as
+// [codes][one BF16 scale per row], so its stored size is not the number to bill. Nothing here walks the
+// container: every reference is one the binding already resolved and the pipeline uploads.
+std::uint64_t resident_object_device_bytes(const artifact::Reader& reader,
+                                          const ParameterReference& ref) {
+    if (ref.binding.parts.size() != 1) {
+        throw ArtifactError(ref.name + ": a resident image weight must bind exactly one whole object");
+    }
+    return object_device_bytes(object_geom(reader.geometry(ref.binding.parts.front().object)));
+}
+
+// Every decoder operand the artifact's topology describes, at the bytes this binding's plan holds it in.
+// ONE function for two customers: the stamp bind_image_vae puts into VaeTopology::weight_resident_bytes
+// (the field check_vae_topology refuses at zero, and the one the CUDA decode graph reads its geometry
+// beside) and the resident ledger's vae_decoder_bytes field. They are the same account by construction,
+// not two numbers that were checked to agree.
+std::uint64_t bound_decoder_device_bytes(const artifact::Reader& reader, const VaeWeights& vae) {
+    // The shapes entry point, not the gated one: this is the call that PRODUCES the stamp, so it cannot
+    // be the call that refuses a missing one. See vae_decoder_operand_shapes above.
+    const auto operands = vae_decoder_operand_shapes(vae.topology);
+    if (!operands.has_value()) { throw ArtifactError(operands.error()); }
+    std::uint64_t total = 0;
+    for (const auto& operand : *operands) {
+        const auto found = vae.by_name.find(operand.name);
+        if (found == vae.by_name.end()) {
+            throw ArtifactError("the bound VAE plan has no \"" + operand.name +
+                                "\", which the decode chain this build runs consumes");
+        }
+        total += resident_object_device_bytes(reader, found->second);
+    }
+    return total;
+}
+
+} // namespace
+
+ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiTWeights& dit,
+                                      const VaeWeights& vae, const TextTowerWeights& tower) {
+    const auto bytes_of = [&reader](const ParameterReference& ref) {
+        return resident_object_device_bytes(reader, ref);
+    };
+
+    ResidentLedger out;
+
+    // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:764-771)
+    // plus d_tnorm, the txt_in_norm upload that precedes the loop (:659-662).
+    for (const ParameterReference* ref : {&dit.img_in, &dit.txt_in_in, &dit.txt_in_out,
+                                         &dit.time_linear_1, &dit.time_linear_2, &dit.modulation,
+                                         &dit.norm_out, &dit.proj_out, &dit.txt_in_norm}) {
+        out.dit_top_level_bytes += bytes_of(*ref);
+    }
+
+    // One block slot, in the CopyLane's upload order (image_pipeline.cu:630-633): the nine roles the
+    // streamed block lands with. Every block is the same shape, so block 0 is the whole answer -- the
+    // same figure make_block_copy_plan folds into plan.total.
+    if (dit.blocks.empty()) { throw ArtifactError("compute_resident_ledger: the DiT bound no blocks"); }
+    const DiTBlockWeights& b0 = dit.blocks.front();
+    for (const ParameterReference* ref : {&b0.q, &b0.k, &b0.v, &b0.attention_output, &b0.mlp_gate,
+                                         &b0.mlp_up, &b0.mlp_down, &b0.query_norm, &b0.key_norm}) {
+        out.block_slot_bytes += bytes_of(*ref);
+    }
+    // The two accounts of a resident block are not allowed to drift: image_block_bytes is the
+    // derivation the ledger states and the cert checks, and this sum is what the device actually holds.
+    // A recipe that changed a role's representation moves both, and this refuses the moment they part
+    // company -- with the numbers, because a silent 208 MiB disagreement between the binder and the
+    // ledger is exactly the class of defect this task exists to close.
+    if (const std::uint64_t derived = image_block_bytes(dit.dims); derived != out.block_slot_bytes) {
+        const std::uint64_t scale_planes =
+            (4ULL * dit.dims.hidden + 2ULL * dit.dims.intermediate + dit.dims.hidden) *
+            kImageElementBytes;
+        throw ArtifactError(
+            "the bound DiT block roles occupy " + std::to_string(out.block_slot_bytes) +
+            " device bytes, and image_block_bytes derives " + std::to_string(derived) +
+            " from the same dims (the gap, " + std::to_string(out.block_slot_bytes - derived) +
+            " bytes, against the " + std::to_string(scale_planes) +
+            " of RowScale scale planes the derivation bills): the ledger's account of a resident block "
+            "and the binder's account of what it uploaded disagree, so the artifact is refused rather "
+            "than admitted on a resident term nobody can account for");
+    }
+
+    // The decoder: the operand table the artifact's own topology describes, each role's bound reference
+    // looked up in the plan the binding built. The topology is the authority on WHICH roles, by_name on
+    // the bytes -- check_vae_topology has already proved the two agree on every shape by the time the
+    // binder hands this object over.
+    out.vae_decoder_bytes = bound_decoder_device_bytes(reader, vae);
+    const auto bound_bytes = [&vae, &bytes_of](const std::string& name) {
+        const auto found = vae.by_name.find(name);
+        if (found == vae.by_name.end()) {
+            throw ArtifactError("compute_resident_ledger: the bound VAE plan has no \"" + name +
+                                "\", which the decode/encode chain this build runs consumes");
+        }
+        return bytes_of(found->second);
+    };
+    for (const auto& operand : vae_encoder_operands()) { out.vae_encoder_bytes += bound_bytes(operand.name); }
+
+    // The prompt tower, as the lane holds it: the embedding table it dequantizes once and keeps for the
+    // job, the final norm, and ONE layer's roles (text_tower.cu streams a layer at a time into the same
+    // live set, so a 36-layer tower is resident for a layer, not for 36 -- billing the tower's whole
+    // 8B-parameter body is what the retired constant did, and what the cert's measured peak refutes).
+    out.text_tower_bytes = bytes_of(tower.embed_tokens) + bytes_of(tower.final_norm);
+    if (tower.layers.empty()) {
+        throw ArtifactError("compute_resident_ledger: the text tower bound no layers");
+    }
+    const TextTowerWeights::Layer& l0 = tower.layers.front();
+    for (const ParameterReference* ref :
+         {&l0.input_norm, &l0.post_attention_norm, &l0.q, &l0.k, &l0.v, &l0.query_norm, &l0.key_norm,
+          &l0.attention_output, &l0.mlp_gate, &l0.mlp_up, &l0.mlp_down}) {
+        out.text_tower_bytes += bytes_of(*ref);
+    }
+
+    // The one stamp that is not the artifact's. Stamped here, once, so no call site invents its own.
+    out.unmodeled_bytes = kImageResidentUnmodeledBytes;
+    return out;
+}
+
+VaeWeights bind_image_vae(Binder& binder) {
+    // The production decode chain's named operands, exactly as the qualified route consumes them
+    // (tests/models/qwen4_exp/test_image_interlude_dit_real.cu): every "vae/<source key>" tensor, direct
+    // BF16, at the shape the converter stored -- and the shape is DERIVED, from the artifact's own "vae"
+    // component config through the strict reader (read_vae_component_topology), never from a compiled
+    // channel literal. So an artifact that declares the shipped family's geometry binds the shipped
+    // plan, and an artifact that declares another binds that one or is refused: the 1152-channel deepest
+    // level halving to 144, the 64-wide latent and the 4-channel conv_out are the artifact's declaration
+    // of its decoder, read here and nowhere else. What stays code-owned is what THIS build runs -- the
+    // number of up blocks and resnets per block (artifact_constants.h, which the reader verifies the
+    // artifact's "num_res_blocks" against) and the 3x3 convolution kernel the ops take. The artifact's
+    // up-block time_conv tensors are deliberately NOT bound: dupup3d replaces them.
+    VaeWeights out;
+    out.topology = read_vae_component_topology(binder);
+    // The reader leaves VaeTopology::weight_resident_bytes zero (it is the field the owner of the
+    // streaming plan stamps, and check_vae_topology refuses an unstamped topology). What the owner stamps
+    // is no longer a calibration constant: it is the bytes of the decoder operands THIS binding bound,
+    // computed below once they exist. A real artifact therefore never stamps zero -- the refusal still
+    // bites on a topology that was read and never bound, which is what it was for.
+    const QType bf16 = QType::BF16;
+    const auto add = [&](std::string_view name, Shape shape) {
+        out.by_name.insert_or_assign(std::string(name),
+                                     take(binder, out.max_object_bytes, name, std::move(shape), bf16));
+    };
+
+    // The shapes entry point: the topology has no stamp to gate on yet -- the stamp is computed from the
+    // roles this binds, a few lines below. check_vae_topology at the end of this function is where an
+    // unstamped topology is refused.
+    const auto operands = vae_decoder_operand_shapes(out.topology);
+    if (!operands.has_value()) {
+        throw ArtifactError(binder.reader().file_path(0).string() + ": " + operands.error());
+    }
+    // Binding each role AT the topology's shape is already verification: Binder::binding refuses a stored
+    // tensor whose coverage or shape differs from what was asked for, so an artifact whose bytes disagree
+    // with its own declared config never produces a plan. check_vae_topology re-reads every resolved
+    // reference against the same table afterwards, and is the call that says WHICH stage and role it was.
+    for (const auto& operand : *operands) { add(operand.name, operand.shape); }
+
+    // #75 reference/edit encode chain: the same named-tensor discipline for the encoder + quant_conv,
+    // bound from vae_encoder_operands() above -- the one table this chain's roles live in, which the
+    // resident ledger bills role by role. Its comment carries the RETAINED COMPILED LITERAL disclosure
+    // for the channel widths, which is the encoder's own and stays with the widths as they are written.
+    for (const auto& operand : vae_encoder_operands()) { add(operand.name, operand.shape); }
+
+    // The stamp, applied now that the roles exist: the bytes the DEVICE holds this artifact's decoder
+    // operands in, read off their own geometries. It is the ledger's decoder field by construction
+    // (bound_decoder_device_bytes is the one function both call), it is never zero for an artifact that
+    // bound anything -- so check_vae_topology's refusal of an unstamped topology still bites on a
+    // topology that was read and never bound, which is the case it was written for -- and it is not a
+    // number anyone calibrated. The rest of the resident account is the ledger's; this field carries the
+    // decoder, which is the half the CUDA graph and the ledger share.
+    out.topology.weight_resident_bytes = bound_decoder_device_bytes(binder.reader(), out);
 
     // The last gate before the binding hands the plan to the caller: every operand the CUDA decode graph
     // consumes has to carry exactly the shape the artifact's own declared topology says it has, and the

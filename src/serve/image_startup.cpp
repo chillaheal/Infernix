@@ -81,7 +81,13 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
                 // job, so it goes to the same artifact the DiT and the VAE are streamed from and a serve
                 // whose artifact has no readable "vae" component refuses jobs as unconfigured -- there is
                 // no compiled-in decoder geometry standing in for the checkpoint's.
-                infernix::serve::make_artifact_vae_topology_provider(options.image_artifact_path));
+                infernix::serve::make_artifact_vae_topology_provider(options.image_artifact_path),
+                // The resident half of the same artifact's answer: the bytes its binding reports binding
+                // and leaving on the device, computed per bound object. It is what the admission's
+                // resident term is made of now, replacing the 3 GiB constant, so it is read from the very
+                // artifact the job streams from and a serve whose artifact cannot be bound refuses jobs as
+                // unconfigured rather than reserving nothing for weights that then fill the card.
+                infernix::serve::make_artifact_resident_ledger_provider(options.image_artifact_path));
             server.attach_images(*images);
             // A picture's URL is the only handle a chat reply hands out, so the file behind it is kept
             // for a stated number of days and then swept; 0 switches the cleanup off, and the server

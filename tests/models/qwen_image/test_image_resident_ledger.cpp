@@ -1,0 +1,220 @@
+// Host gate for the resident ledger (image-lane VRAM admission, task 1): open the REAL image artifact,
+// bind the three components a job binds through the production binders, and prove that the resident
+// inventory the admission now prices weights from is the artifact's own bytes -- computed from the stored
+// geometry of every object the binding bound -- and not the 3072 MiB constant this change retired.
+//
+// What this suite is the only witness of:
+//   * the numbers. tests/test_image_device_need.cpp prices its certified rows from a resident inventory
+//     it builds from the committed decoder document plus the figures pinned here, so this is where those
+//     figures are tied to the container. A literal there that stops matching what the artifact says fails
+//     HERE, naming the field and both numbers.
+//   * the representation. Every FP8 RowScale role has to be billed as [codes][one BF16 scale per row], the
+//     bytes Buf::alloc is handed for it. An inventory that read the stored size instead is short by every
+//     scale plane, which is the under-billing this task closes, and the scale-plane assertions below are
+//     what notice it.
+//   * the two accounts of a resident block. image_block_bytes derives a slot from the dims, the binder
+//     computes one from nine bound geometries, and compute_resident_ledger refuses the two apart. This
+//     suite asserts they are equal on the shipped artifact -- a derivation that agrees only on the host
+//     side of its own definition is not an account.
+//
+// Skips (77) without INFERNIX_TEST_ARTIFACT / when the named artifact is absent, the same gate the loader
+// gate beside it uses (test_image_dit_weights.cpp): this is host work, no GPU, no server, no device
+// allocation -- the ledger is arithmetic over geometry records, and that is what makes it testable here.
+#include "artifact/binder.h"
+#include "artifact/reader.h"
+#include "models/qwen_image/image_device_need.h"
+#include "models/qwen_image/image_weights.h"
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using namespace infernix;
+using namespace infernix::artifact;
+using namespace infernix::models::qwen_image;
+
+void require(bool condition, const std::string& message) {
+    if (!condition) { throw std::runtime_error(message); }
+}
+
+void require_eq(std::uint64_t actual, std::uint64_t expected, const std::string& what) {
+    if (actual != expected) {
+        throw std::runtime_error(what + ": got " + std::to_string(actual) + " bytes (" +
+                                std::to_string(actual / (1024ULL * 1024ULL)) + " MiB), expected " +
+                                std::to_string(expected) + " bytes (" +
+                                std::to_string(expected / (1024ULL * 1024ULL)) + " MiB)");
+    }
+}
+
+void require_nonzero(std::uint64_t bytes, const std::string& what) {
+    if (bytes == 0) {
+        throw std::runtime_error(what + " is 0: an artifact that bound this has nothing accounted for it, "
+                                       "and an admission priced on a zero resident term reserves nothing "
+                                       "for weights that then occupy the device");
+    }
+}
+
+// The device bytes one BF16 operand occupies: stored as-is. The independent account, written from the
+// shapes the recipe declares -- deliberately NOT object_device_bytes, and NOT compute_resident_ledger's
+// own loop, so an agreement here is a check rather than a tautology.
+std::uint64_t bf16_bytes(std::uint64_t rows, std::uint64_t cols) { return rows * cols * 2ULL; }
+std::uint64_t fp8_bytes(std::uint64_t rows, std::uint64_t cols) {
+    return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
+}
+
+void report(const char* name, std::uint64_t bytes) {
+    std::cout << "  " << name << " = " << bytes << " bytes (" << (bytes / (1024ULL * 1024ULL)) << " MiB)\n";
+}
+
+} // namespace
+
+int main() {
+    try {
+        const char* env = std::getenv("INFERNIX_TEST_ARTIFACT");
+        if (env == nullptr || std::string_view(env).empty()) {
+            std::cout << "INFERNIX_TEST_ARTIFACT unset; skipping resident-ledger gate\n";
+            return 77;
+        }
+        const std::filesystem::path path(env);
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            std::cout << "artifact absent; skipping resident-ledger gate: " << env << "\n";
+            return 77;
+        }
+
+        // Bound exactly what a job binds, with the production binders, in one Binder -- the same combined
+        // streamed-only plan the executor finishes. The ledger is then computed over the references that
+        // plan resolved, so "bound" here means bound, not named.
+        const Reader reader(path);
+        Binder binder(reader);
+        const DiTWeights       dit   = bind_dit(binder);
+        const VaeWeights       vae   = bind_image_vae(binder);
+        const TextTowerWeights tower = bind_text_encoder(binder);
+        (void)std::move(binder).finish();
+
+        const ResidentLedger ledger = compute_resident_ledger(reader, dit, vae, tower);
+
+        std::cout << "resident ledger for " << path.string() << ":\n";
+        report("dit_top_level_bytes", ledger.dit_top_level_bytes);
+        report("block_slot_bytes", ledger.block_slot_bytes);
+        report("vae_decoder_bytes", ledger.vae_decoder_bytes);
+        report("vae_encoder_bytes", ledger.vae_encoder_bytes);
+        report("text_tower_bytes", ledger.text_tower_bytes);
+        report("unmodeled_bytes", ledger.unmodeled_bytes);
+        report("inventory_bytes", ledger.inventory_bytes());
+        report("total", ledger.total());
+
+        // (a) Nothing in a real artifact's inventory is zero. A field at zero means the ledger stopped
+        // reading a component, which is an admission that reserves nothing for weights that exist.
+        require_nonzero(ledger.dit_top_level_bytes, "dit_top_level_bytes");
+        require_nonzero(ledger.block_slot_bytes, "block_slot_bytes");
+        require_nonzero(ledger.vae_decoder_bytes, "vae_decoder_bytes");
+        require_nonzero(ledger.vae_encoder_bytes, "vae_encoder_bytes");
+        require_nonzero(ledger.text_tower_bytes, "text_tower_bytes");
+        require_nonzero(ledger.unmodeled_bytes, "unmodeled_bytes");
+
+        // (b) The eight resident top-level uploads plus d_tnorm, priced from the dims by the closed form
+        // the pipeline's allocation sites imply (image_pipeline.cu:764-771, :659-662). This is the
+        // independent account: it walks the shapes, not the bound references.
+        const DiTDims& d = dit.dims;
+        const std::uint64_t want_top =
+            bf16_bytes(d.hidden, d.image_in) +                       // img_in
+            fp8_bytes(d.hidden, d.context_in) +                      // txt_in_in
+            fp8_bytes(d.hidden, d.hidden) +                           // txt_in_out
+            bf16_bytes(d.hidden, kTimeEmbedInputDim) +               // time_linear_1
+            bf16_bytes(d.hidden, d.hidden) +                          // time_linear_2
+            bf16_bytes(4ULL * d.hidden, d.hidden) +                   // modulation
+            bf16_bytes(d.hidden, d.hidden) +                          // norm_out
+            bf16_bytes(d.image_out, d.hidden) +                       // proj_out
+            d.context_in * 2ULL;                                      // txt_in_norm
+        require_eq(ledger.dit_top_level_bytes, want_top, "dit_top_level_bytes");
+
+        // (c) The decoder's bytes, pinned at what the shipped v5 container measures: 506140968 B, the
+        // convolutions and norms of the decode chain this build runs, 482 MiB of the 3072 MiB inventory.
+        // This is the figure the retired 3072 MiB constant hid -- it was a single hand-tuned number, so a
+        // ledger that lost a decoder stage, or read the encoder as the whole VAE, billed the same 3072 MiB
+        // and nothing noticed. Here it is one number, and the day the derivation moves, this names it.
+        // (e) is the derivation check (table equality, container-free and container-bound); this is the
+        // magnitude, so the pair says both that the account is computed and that it is the shipped one.
+        require_eq(ledger.vae_decoder_bytes, 506140968ULL,
+                   "vae_decoder_bytes (the shipped v5 decoder's measured resident bytes)");
+        require(ledger.vae_decoder_bytes > 3ULL * ledger.vae_encoder_bytes,
+                "vae_decoder_bytes is not the dominant VAE term: the decode chain this build runs is "
+                "wider than the encode chain, and an inventory that mixed the two tables up shows here");
+
+        // (d) The two accounts of a resident slot agree exactly. image_block_bytes derives it from the
+        // dims; the binder computes it from nine bound geometries; equality is the seam.
+        require_eq(ledger.block_slot_bytes, image_block_bytes(dit.dims), "block_slot_bytes");
+        // And the scale planes are IN it: the same figure without them is what the ledger billed before
+        // this change, and it is short by exactly the FP8 roles' rows, two bytes each.
+        const std::uint64_t scales =
+            (4ULL * d.hidden + 2ULL * d.intermediate + d.hidden) * 2ULL;
+        require_eq(ledger.block_slot_bytes,
+                   4ULL * d.hidden * d.hidden + 3ULL * d.intermediate * d.hidden + scales +
+                       2ULL * d.head_dim * 2ULL,
+                   "block_slot_bytes (codes + scale planes + the two BF16 norms)");
+
+        // (e) The decoder and the encoder are the tables the binder binds, priced from the container as
+        // well as from the table: the stamp bind_image_vae put on the topology, and the encoder list the
+        // binder's add() loop walks, are the same bytes.
+        require_eq(ledger.vae_decoder_bytes, vae.topology.weight_resident_bytes,
+                   "the topology's resident stamp (it must BE the computed decoder bytes)");
+        require_eq(ledger.vae_decoder_bytes, vae_decoder_resident_bytes(vae.topology),
+                   "vae_decoder_bytes against the container-free operand-table derivation");
+        require_eq(ledger.vae_encoder_bytes, vae_encoder_resident_bytes(),
+                   "vae_encoder_bytes against the encoder table the binder binds from");
+
+        // (f) The tower: the embedding table it dequantizes once and keeps, its final norm, and ONE
+        // layer's roles -- not all 36, which the lane streams. This is the figure the host suite pins as
+        // kShippedTextTowerBytes; the text component's config is not committed under tests/, so this is
+        // the one resident field a host suite cannot derive on its own, and this is where it is checked.
+        const std::uint64_t want_tower =
+            fp8_bytes(tower.dims.vocab, tower.dims.hidden) +                // embed_tokens
+            tower.dims.hidden * 2ULL +                                    // final_norm
+            fp8_bytes(static_cast<std::uint64_t>(tower.dims.heads) * tower.dims.head_dim,
+                      tower.dims.hidden) +                                // q
+            2ULL * fp8_bytes(static_cast<std::uint64_t>(tower.dims.kv_heads) * tower.dims.head_dim,
+                             tower.dims.hidden) +                         // k + v
+            2ULL * tower.dims.head_dim * 2ULL +                           // query_norm + key_norm
+            fp8_bytes(tower.dims.hidden,
+                      static_cast<std::uint64_t>(tower.dims.heads) * tower.dims.head_dim) + // attn out
+            2ULL * fp8_bytes(tower.dims.intermediate, tower.dims.hidden) +                 // gate + up
+            fp8_bytes(tower.dims.hidden, tower.dims.intermediate) +                        // down
+            2ULL * tower.dims.hidden * 2ULL;                              // the two layer norms
+        require_eq(ledger.text_tower_bytes, want_tower, "text_tower_bytes");
+
+        // (g) The inventory is the sum of its parts, and the slot is not inside it: a two-slot route pays
+        // for two, not three.
+        require_eq(ledger.inventory_bytes(),
+                   ledger.dit_top_level_bytes + ledger.vae_decoder_bytes + ledger.vae_encoder_bytes +
+                       ledger.text_tower_bytes + ledger.unmodeled_bytes,
+                   "inventory_bytes (the five fields the job holds once)");
+        require_eq(ledger.total(), ledger.inventory_bytes() + ledger.block_slot_bytes,
+                   "total (the inventory plus one slot, the ledger multiplying the rest)");
+
+        // (h) The retired calibration is not hiding as a new constant: the resident term the ledger
+        // produces for the shipped route has to be the bytes the artifact accounts for, plus the one
+        // measured stamp, and the stamp is what the old 3072 MiB left over once the artifact's own bytes
+        // were counted. Printed so the cert re-pin (task 5) can read the figure off a run.
+        const std::uint64_t resident_term =
+            ledger.inventory_bytes() + kImageResidentBlocks * ledger.block_slot_bytes;
+        report("resident_weights (2 slots)", resident_term);
+        report("kImageResidentUnmodeledBytes", kImageResidentUnmodeledBytes);
+
+        std::cout << "image resident-ledger gate passed: dit_top=" << ledger.dit_top_level_bytes
+                  << " slot=" << ledger.block_slot_bytes << " vae_dec=" << ledger.vae_decoder_bytes
+                  << " vae_enc=" << ledger.vae_encoder_bytes << " tower=" << ledger.text_tower_bytes
+                  << " unmodeled=" << ledger.unmodeled_bytes << " resident=" << resident_term << "\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "image resident-ledger gate FAILED: " << error.what() << "\n";
+        return 1;
+    }
+}

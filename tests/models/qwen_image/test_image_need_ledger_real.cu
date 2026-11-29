@@ -309,9 +309,11 @@ int main() {
         }
         cudaStreamDestroy(stream);
         if (failures != 0) {
-            std::cout << failures << " case(s) failed; lower the resident calibration "
-                         "(kQwenImageWeightResidentBytes, which the binding stamps onto the topology) or "
-                         "widen the inventory in image_device_need.h\n";
+            std::cout << failures << " case(s) failed; the resident term is computed from the bound "
+                         "artifact geometries plus one measured stamp now -- kImageResidentUnmodeledBytes "
+                         "(models/qwen_image/image_weights.h) is the stamp, and the artifact's own bytes "
+                         "are not slack to spend: lower the stamp, or widen the inventory in "
+                         "image_device_need.h\n";
             return 1;
         }
         std::cout << "the computed need covers every measured peak\n";

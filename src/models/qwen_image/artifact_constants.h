@@ -144,11 +144,13 @@ struct VaeTopology {
     std::vector<VaeStage> up_stages;     // the decoder's up blocks, deepest first: the graph AND the ledger
     std::uint32_t final_channels    = 0; // the last stage's width plus the artifact's out_channels
     std::uint32_t denorm_elements   = 0; // the per-channel latent mean/std the route normalizes with
-    // The calibration ONLY: the bytes the route holds resident beyond the terms the ledger enumerates
-    // (the top-level projections, the op scratch, the interlude's floor). It is a measurement of THIS
-    // build, so read_vae_topology leaves it zero and the family's binding stamps it from
-    // kQwenImageWeightResidentBytes; check_vae_topology refuses an unstamped topology, because an
-    // admission decision taken from a zero allowance would refuse nothing at all.
+    // The bytes this build holds resident for the decode, COMPUTED: the device footprint of the decoder
+    // operands the binding bound, read off their stored geometries. read_vae_topology leaves it zero --
+    // only the binding can answer for the bytes of objects it has bound -- and bind_image_vae stamps the
+    // computed figure once the roles exist; check_vae_topology refuses a topology that never got the
+    // stamp, because an admission decision taken from a zero allowance would refuse nothing at all.
+    // It is the decoder's half of the resident inventory, and the ledger's vae_decoder_bytes field is the
+    // same function over the same references (image_weights.h: bound_decoder_device_bytes).
     std::uint64_t weight_resident_bytes = 0;
 
     friend bool operator==(const VaeTopology&, const VaeTopology&) = default;

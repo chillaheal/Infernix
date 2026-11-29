@@ -453,6 +453,20 @@ infernix_add_op_test(infernix_image_dit_weights_test
   LIBRARIES infernix_qwen_image)
 set_tests_properties(infernix_image_dit_weights_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# Host gate for the resident ledger (VRAM admission): bind DiT + VAE + text tower from the REAL artifact
+# through the production binders and check the inventory the image ledger prices weights from. Every field
+# must be nonzero; the top-level set must equal the closed form over the dims (an account that does not
+# reuse the binder's own loop); a block slot must equal image_block_bytes AND carry the FP8 RowScale scale
+# planes; the decoder bytes must be the topology's stamp and the operand table's figure at once; the
+# encoder bytes must equal the table the binder binds from; the tower must be the embedding table plus one
+# streamed layer. These are also the figures tests/test_image_device_need.cpp pins for its certified rows,
+# so a host literal that drifts from the container fails here. Skips (77) without INFERNIX_TEST_ARTIFACT /
+# when absent. No GPU, no server, no device allocation.
+infernix_add_op_test(infernix_image_resident_ledger_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_resident_ledger.cpp"
+  LIBRARIES infernix_qwen_image)
+set_tests_properties(infernix_image_resident_ledger_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # Production pipeline-entry gate (task #13 step 3): bind_image_vae resolves all 128 direct-BF16
 # VAE-decoder roles the qualified decode chain names; ONE Binder of DiT + VAE finishes to a
 # streamed-only plan (zero device/pinned); the decoder's conv-shortcut structure and the deliberate

@@ -146,8 +146,16 @@ void expect_shipped(const qi::VaeTopology& t, const std::string& who) {
     }
     check(t.final_channels == 144 + 4, who + ": the final conv is the certified 144-wide plus 4 channels");
     check(t.denorm_elements == 64, who + ": the denormalization guard reads 64 per-channel elements");
-    check(t.weight_resident_bytes == 3072ULL * qi::kImageMiB,
-          who + ": the calibration allowance is the certified 3072 MiB");
+    // The resident field is computed, not calibrated, so the lock is on its ACCOUNT rather than on a
+    // figure someone measured: it equals the bytes of the decoder operands this topology's own chain
+    // binds, and it is not zero. Zero is the case check_vae_topology refuses (an admission priced from a
+    // zero resident term reserves nothing for weights that then occupy the device), so a stamped
+    // topology has to clear it on the arithmetic, not on a constant copied in.
+    const std::uint64_t decoder_bytes = qi::vae_decoder_resident_bytes(t);
+    check(t.weight_resident_bytes == decoder_bytes && t.weight_resident_bytes > 0,
+          who + ": the resident stamp is the computed decoder bytes (" +
+              std::to_string(t.weight_resident_bytes / qi::kImageMiB) + " MiB), never the zero an "
+              "admission would price as nothing");
 }
 
 // ---- the artifact's stored decoder rows, as the converter packs them ----
@@ -677,14 +685,17 @@ void gate_real_artifact() {
         check_detail(false, "the live artifact's vae component is accepted", live.error());
         return;
     }
-    // Stamp the resident calibration the way the binding does before gating: read_vae_topology leaves the
-    // field zero because it is a measurement of THIS build, not a claim of the checkpoint's
-    // (artifact_constants.h:147-152), and bind_image_vae is what sets it
-    // (src/models/qwen_image/image_weights.cpp:640). Gating the raw reader output instead asked the
-    // artifact to declare a number only this build can produce, and the certified 3072 MiB check failed
-    // on a topology that was never meant to carry it.
+    // Stamp the resident field the way the binding does before gating: read_vae_topology leaves it zero
+    // because it is not a claim of the checkpoint's (artifact_constants.h:147-152), and bind_image_vae is
+    // what sets it. Gating the raw reader output instead asked the artifact to declare a number only this
+    // build can produce, and the gate failed on a topology that was never meant to carry it.
+    //
+    // The binding's stamp is computed now -- from the bound objects' geometries
+    // (bound_decoder_device_bytes, image_weights.cpp) -- and this is the container-free twin of it, from
+    // the operand table the topology describes. The artifact-backed resident-ledger suite is what pins the
+    // two accounts together, so stamping here cannot certify a decoder the binder would price differently.
     qi::VaeTopology live_stamped = *live;
-    live_stamped.weight_resident_bytes = qi::kQwenImageWeightResidentBytes;
+    live_stamped.weight_resident_bytes = qi::vae_decoder_resident_bytes(live_stamped);
     expect_shipped(live_stamped, "the live artifact");
     const qi::VaeTopology committed = qt::qwen_image_2_1_topology();
     check(live->latent_channels == committed.latent_channels &&

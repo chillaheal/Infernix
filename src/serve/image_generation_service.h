@@ -245,6 +245,16 @@ using VisionLaneDimsProvider =
 // declaration, and a zero topology would reserve nothing at all.
 using VaeTopologyProvider = std::function<infernix::models::qwen_image::VaeTopology()>;
 
+// The resident half of the ledger: what the artifact's own binding reports binding and leaving on the
+// device for the job's lifetime, computed per bound object (compute_resident_ledger,
+// models/qwen_image/image_weights.h). It replaces the 3 GiB constant this admission used to price
+// weights against, so the bytes the ledger reserves for weights are the bytes the artifact's operands
+// occupy. Like the topology above it is needed by EVERY image job and has no compiled-in stand-in: a
+// service that was given no provider refuses a job as unconfigured (503), and an answer that is all
+// zero -- an inventory nobody took -- is refused at the admission itself (500 image_need_unpriceable),
+// because a job priced with a zero resident term reserves nothing for weights that then fill the card.
+using ResidentLedgerProvider = std::function<infernix::models::qwen_image::ResidentLedger()>;
+
 // The production executor: lazy-binds the DiT + VAE weights and the VAE denormalization constants
 // from one .infernix image artifact (one streamed-only plan) and runs the merged pipeline entry
 // on the caller's stream. A bad artifact throws std::runtime_error on first use. `logger` receives
@@ -273,6 +283,16 @@ make_artifact_vision_dims_provider(const std::string& image_artifact_path);
 // `image` request rather than admit one whose decode cannot be priced.
 [[nodiscard]] VaeTopologyProvider
 make_artifact_vae_topology_provider(const std::string& image_artifact_path);
+
+// The resident inventory of the same artifact: it opens the container, binds the DiT, the VAE and the
+// prompt tower the way a job will (the same bind_dit / bind_image_vae / bind_text_encoder the executor
+// runs, so the roles priced are the roles bound) and computes the ledger from the geometries of those
+// bound objects. Same lazy, cached, outside-any-interlude contract as the three providers above -- it is
+// host work the admission needs before the yield, and the artifact opens once per process. It throws when
+// the artifact cannot be bound, which the service answers the same documented 503 as an unreadable
+// decoder: an admission that cannot name the bytes it is reserving for admits nothing.
+[[nodiscard]] ResidentLedgerProvider
+make_artifact_resident_ledger_provider(const std::string& image_artifact_path);
 
 // Standard-alphabet base64 (no line breaks), shared by the image route and its tests.
 [[nodiscard]] std::string base64_encode_bytes(std::span<const std::uint8_t> bytes);
@@ -358,7 +378,8 @@ public:
                            VisionLaneDimsProvider vision_dims = {},
                            ReferencePromptRendererProvider reference_prompt_renderer = {},
                            std::shared_ptr<PromptEnhancer> enhancer = {},
-                           VaeTopologyProvider vae_topology = {});
+                           VaeTopologyProvider vae_topology = {},
+                           ResidentLedgerProvider resident_ledger = {});
 
     // False when serve started without the image pipeline: the route answers a documented 503.
     [[nodiscard]] bool is_configured() const noexcept;
@@ -412,6 +433,7 @@ private:
     DiTDimsProvider dit_dims_;
     VisionLaneDimsProvider vision_dims_;
     VaeTopologyProvider vae_topology_;
+    ResidentLedgerProvider resident_ledger_;
     ReferencePromptRendererProvider reference_prompt_renderer_;
     ImageJobExecutor job_executor_;
     std::shared_ptr<PromptEnhancer> enhancer_;

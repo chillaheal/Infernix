@@ -25,8 +25,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <initializer_list>
+#include <fstream>
 #include <numeric>
+#include <sstream>
+#include <stdexcept>
 #include <span>
 #include <string>
 #include <utility>
@@ -46,7 +50,21 @@ void check(bool ok, const char* what) {
     }
 }
 
-qi::DiTDims test_dims() {
+// The two-argument check() above prints only the claim. A numeric lock needs the numbers on the line
+// too, or a failing run tells you WHICH assumption broke and not by how much -- and every figure this
+// suite locks is one an engineer has to reconcile against the ledger's own terms.
+void check(bool ok, const char* what, const std::string& detail) {
+    if (!ok) {
+        ++failures;
+        std::printf("FAIL: %s\n  %s\n", what, detail.c_str());
+    }
+}
+
+// The bound DiT's shape: the shipped artifact's own, as the loader gate pins it
+// (tests/models/qwen_image/test_image_dit_weights.cpp: 32 blocks x 32 heads x 128 = 4096 wide, MLP 3x,
+// 64-dim packed image io, context 4096). Named once so a term's test states the geometry it prices
+// without restating the artifact row by row.
+qi::DiTDims shipped_dims() {
     qi::DiTDims d;
     d.layers       = 32;
     d.heads        = 32;
@@ -58,6 +76,8 @@ qi::DiTDims test_dims() {
     d.context_in   = 4096;
     return d;
 }
+
+qi::DiTDims test_dims() { return shipped_dims(); }
 
 qi::VisionLaneDims test_vision() {
     // The shipped vision_config (image-edit/NOTES-M0.md, read off the artifact's component config):
@@ -85,8 +105,81 @@ const qi::VaeTopology& shipped_topology() {
     return topology;
 }
 
+// The independent account of the eight resident top-level DiT uploads plus d_tnorm, stated from the
+// dims the way image_pipeline.cu:764-771 and :659-662 allocate them. Deliberately NOT a call into the
+// binder's own loop: an inventory checked against the sum that produced it checks nothing, so this is
+// the closed form the binder has to agree with (and tests/models/qwen_image/
+// test_image_resident_ledger.cpp is what makes it agree, on the real artifact).
+std::uint64_t expected_dit_top_level_bytes(const qi::DiTDims& dims) {
+    const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
+    const std::uint64_t ctx = dims.context_in;
+    const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) {
+        return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
+    };
+    return d * cin * 2ULL +                                   // img_in        bf16 [hidden, image_in]
+           fp8(d, ctx) +                                      // txt_in_in     fp8  [hidden, context_in]
+           fp8(d, d) +                                        // txt_in_out    fp8  [hidden, hidden]
+           d * qi::kTimeEmbedInputDim * 2ULL +                // time_linear_1 bf16 [hidden, 256]
+           d * d * 2ULL +                                     // time_linear_2 bf16 [hidden, hidden]
+           4ULL * d * d * 2ULL +                              // modulation    bf16 [4*hidden, hidden]
+           d * d * 2ULL +                                     // norm_out      bf16 [hidden, hidden]
+           cout * d * 2ULL +                                  // proj_out      bf16 [image_out, hidden]
+           ctx * 2ULL;                                        // txt_in_norm   bf16 [context_in]
+}
+
+// The resident inventory the shipped artifact's binding reports, in the shape this suite prices rows
+// with. The three fields with a header-side derivation are DERIVED here (block slot from
+// image_block_bytes, the top-level set from the closed form above, the decoder from the committed
+// topology) so they move with the code that owns them; the encoder and the text tower have no
+// container to read here, so their figures are the binder's, pinned by the artifact-backed suite
+// (tests/models/qwen_image/test_image_resident_ledger.cpp) which computes them from the bound objects
+// and fails if a literal below stops matching what the artifact says.
+// The one field with no derivation reachable from this suite. The tower's roles are sized from the
+// artifact's "text" component config (vocab 151936, GQA 32/8 heads, 12288 wide MLP), and that document
+// is not committed under tests/ -- the vae and scheduler configs are, this one is not. So the figure is
+// the binder's, stated here, and test_image_resident_ledger.cpp is what pins it: it opens the container,
+// binds the tower, and computes the field from the bound geometries, and the row below fails the moment
+// the literal stops matching what the artifact says. Every other field above is derived, so this is the
+// single line in the resident account a host suite has to be told -- and it is a line with a check on it.
+constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
+
+qi::ResidentLedger shipped_resident() {
+    qi::ResidentLedger r;
+    r.dit_top_level_bytes = expected_dit_top_level_bytes(shipped_dims());
+    r.block_slot_bytes    = qi::image_block_bytes(shipped_dims());
+    // The fixture stamps the topology with vae_decoder_resident_bytes over the committed document
+    // (tests/models/qwen_image/vae_topology_fixture.h), so reading the field IS reading the derivation --
+    // and the check below that the inventory's decoder field equals the stamp is the binder's own seam.
+    r.vae_decoder_bytes   = shipped_topology().weight_resident_bytes;
+    r.vae_encoder_bytes   = qi::vae_encoder_resident_bytes();
+    r.text_tower_bytes    = kShippedTextTowerBytes;
+    r.unmodeled_bytes     = qi::kImageResidentUnmodeledBytes;
+    // Printed once, every field, bytes and MiB: when the certified row moves, this is the line that says
+    // which field of the inventory moved it. Nothing in this suite prices a job without going through
+    // here, so it is always present at a failing run.
+    static const bool printed = [&r] {
+        const auto mib = [](std::uint64_t b) { return static_cast<unsigned long long>(b / qi::kImageMiB); };
+        const auto bytes = [](std::uint64_t b) { return std::to_string(b); };
+        std::printf(
+            "resident inventory: dit_top_level %s B (%llu MiB) | block_slot %s B (%llu MiB) | "
+            "vae_decoder %s B (%llu MiB) | vae_encoder %s B (%llu MiB) | text_tower %s B (%llu MiB) | "
+            "unmodeled %s B (%llu MiB) | inventory %s B (%llu MiB)\n",
+            bytes(r.dit_top_level_bytes).c_str(), mib(r.dit_top_level_bytes),
+            bytes(r.block_slot_bytes).c_str(), mib(r.block_slot_bytes),
+            bytes(r.vae_decoder_bytes).c_str(), mib(r.vae_decoder_bytes),
+            bytes(r.vae_encoder_bytes).c_str(), mib(r.vae_encoder_bytes),
+            bytes(r.text_tower_bytes).c_str(), mib(r.text_tower_bytes),
+            bytes(r.unmodeled_bytes).c_str(), mib(r.unmodeled_bytes),
+            bytes(r.inventory_bytes()).c_str(), mib(r.inventory_bytes()));
+        return true;
+    }();
+    (void)printed;
+    return r;
+}
+
 qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
-                                std::uint32_t ref, std::uint32_t vision_tokens, bool with_vision) {
+                                std::uint32_t ref, std::uint32_t vision_tokens, bool with_vision,
+                                const qi::ResidentLedger* resident = nullptr) {
     // Designated aggregate initialization, in declaration order: the request's last member is a
     // reference with no default, so a field-by-field construction that forgot it would not even be a
     // legal way to ask the question -- every row must say which artifact's decoder it is pricing.
@@ -106,13 +199,19 @@ qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uin
         // see the block that prices several references.
         .reference_lanes   = with_vision ? 1U : 0U,
         .reference_patches = with_vision ? ref : 0U,
-        .vae             = shipped_topology(),
+        .vae               = shipped_topology(),
+        // Every certified row here is priced against the inventory the shipped artifact's binding
+        // reports -- a row that declared no resident bytes at all would be priced against weights that
+        // exist, which is the under-billing this change exists to close. A caller that wants the
+        // zero-inventory comparison passes its own ledger below.
+        .resident          = resident != nullptr ? *resident : shipped_resident(),
     };
     return qi::image_device_need(req);
 }
 
-std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg, std::uint32_t ref) {
-    return need_struct(side, text, neg, ref, 0, false).total();
+std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg, std::uint32_t ref,
+                      const qi::ResidentLedger* resident = nullptr) {
+    return need_struct(side, text, neg, ref, 0, false, resident).total();
 }
 
 // The certified text-to-image admission in BYTES -- this test's own report line prints the number on
@@ -134,7 +233,264 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // (tests/models/qwen_image/test_image_need_ledger_real.cu) is still the oracle for predicted >=
 // measured. A reviewer who wants the old number back has to re-introduce the double charge, which is
 // the over-estimate that commit deliberately removed.
-constexpr std::uint64_t kGoldenT2I768Bytes = 5195682816ULL; // this test's own report line, in bytes
+//
+// It moved by +180,224 bytes on 2026-11-29, and that is the whole of this task's effect on the certified
+// row. The image lane's resident term was a hand-calibrated 3072 MiB plus two block slots billed by
+// image_block_bytes, which billed each slot's seven FP8 roles as codes and norms only -- no RowScale scale
+// planes. The device allocates one BF16 scale per row of every FP8 operand (image_device_util.h:386-389 is
+// the gate that makes that exact), so each slot was under-priced by (4*hidden + 2*intermediate + hidden) * 2
+// = 90,112 bytes, and the certified row carries two slots: +180,224.
+//
+// Nothing else in this row moved, and that is the point of the change that produced it. The resident term
+// is computed from the artifact's bound geometries now (ResidentLedger, image_weights.h), so the number
+// printed beside this constant is no longer a constant's contribution: the 3072 MiB was split into the
+// 227 MiB of top-level DiT operands, 482 MiB of decoder, 148 MiB of encoder and 777 MiB of prompt tower the
+// artifact actually binds, plus the measured residue that has no object to read. Those five add back to
+// exactly what the calibration contributed, so the certified admission is byte-identical to what it was
+// apart from the scale planes -- a reviewer who wants the old number back has to remove the scale planes
+// again, which is the under-billing this closes. The cert that re-prices the resident term against the card
+// is task 5's free-card window, and the four cert rows were not touched here.
+constexpr std::uint64_t kGoldenT2I768Bytes = 5195863040ULL; // this test's own report line, in bytes
+
+// The device holds each RowScale FP8 role as [codes][scales] with one BF16 scale per row
+// (image_device_util.h:355-359 and the gate at :386-389). The ledger billed codes only, so a
+// resident block was under-priced by every scale plane -- 6 roles' worth, ~26 MiB per slot.
+static void test_block_bytes_include_scale_planes() {
+    const qi::DiTDims dims = shipped_dims();
+    const std::uint64_t d = dims.hidden, mlp = dims.intermediate, hd = dims.head_dim;
+    const std::uint64_t want = 4ULL * d * d + 3ULL * mlp * d          // codes
+                             + (4ULL * d + 2ULL * mlp + d) * 2ULL     // one BF16 scale per row
+                             + 2ULL * hd * 2ULL;                      // the two BF16 norms
+    const std::uint64_t got = qi::image_block_bytes(dims);
+    check(got == want, "image_block_bytes must bill codes + scale planes + norms",
+          "got " + std::to_string(got) + " want " + std::to_string(want));
+    // The same figure, from the other side: the want has to be exactly the codes-plus-norms account
+    // the ledger used to carry, plus the six FP8 roles' scale planes. If a future edit bills the
+    // planes twice, this is the line that says so.
+    const std::uint64_t codes_and_norms = 4ULL * d * d + 3ULL * mlp * d + 2ULL * hd * 2ULL;
+    check(want == codes_and_norms + (4ULL * d + 2ULL * mlp + d) * 2ULL,
+          "the scale planes are the only thing this test adds to the codes-and-norms account",
+          "want " + std::to_string(want) + " codes_and_norms " + std::to_string(codes_and_norms) +
+              " scales " + std::to_string((4ULL * d + 2ULL * mlp + d) * 2ULL));
+}
+
+// A job whose artifact says it holds 1 GiB of top-level weights needs 1 GiB more admission than one
+// that says nothing: the resident term is a sum of the inventory, not a constant to be believed.
+// Every field is walked, one at a time, so a term that is read in two places (and so billed twice),
+// or one the ledger quietly stops reading, fails HERE rather than showing up as an OOM 17 minutes
+// into a draw.
+static void test_resident_ledger_is_additive() {
+    const qi::ResidentLedger zero; // the all-zero inventory: nothing declared
+    const std::uint64_t base = need_of(768, 32, 0, 0, &zero);
+    constexpr std::uint64_t kProbe = 1ULL << 30; // 1 GiB, a figure no term rounds away
+    std::uint64_t qi::ResidentLedger::* const fields[] = {
+        &qi::ResidentLedger::dit_top_level_bytes, &qi::ResidentLedger::block_slot_bytes,
+        &qi::ResidentLedger::vae_decoder_bytes,   &qi::ResidentLedger::vae_encoder_bytes,
+        &qi::ResidentLedger::text_tower_bytes,    &qi::ResidentLedger::unmodeled_bytes,
+    };
+    const char* const names[] = {"dit_top_level_bytes", "block_slot_bytes", "vae_decoder_bytes",
+                                 "vae_encoder_bytes", "text_tower_bytes", "unmodeled_bytes"};
+    // Each field is billed ONCE per thing the job holds. For five of them that is once: the job holds one
+    // set of top-level operands, one decoder, one encoder, one streamed tower, one stamp. block_slot_bytes
+    // is the odd one, and it is odd for a real reason -- the job does not hold ONE block slot, it holds
+    // kImageResidentBlocks of them, so a byte declared into the slot figure is billed once PER SLOT. That
+    // is what makes this the check it has to be: bill the slot inside the inventory as well and the field
+    // moves the need by (blocks_resident + 1) times what it should, which is the 208 MiB over-billing the
+    // ledger used to carry, and this line is where it shows up.
+    const std::uint64_t slots = qi::kImageResidentBlocks;
+    for (std::size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        const bool per_slot = fields[i] == &qi::ResidentLedger::block_slot_bytes;
+        const std::uint64_t want = per_slot ? slots * kProbe : kProbe;
+        qi::ResidentLedger inv;
+        inv.*fields[i] = kProbe;
+        const std::uint64_t more = need_of(768, 32, 0, 0, &inv);
+        check(more - base == want, "each inventoried byte is billed exactly once",
+              std::string(names[i]) + ": got +" + std::to_string(more - base) + " bytes for a declared " +
+                  std::to_string(kProbe) + (per_slot ? " (a slot, billed " + std::to_string(slots) +
+                                                       " times)"
+                                                     : "") +
+                  " (base " + std::to_string(base) + ", more " + std::to_string(more) + ")");
+    }
+    // The whole inventory at once: six fields billed together are the sum of six single billings, so
+    // no term is folded into another and the ledger has no double-counted corner.
+    qi::ResidentLedger all;
+    std::uint64_t sum = 0;
+    for (std::size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        const bool per_slot = fields[i] == &qi::ResidentLedger::block_slot_bytes;
+        qi::ResidentLedger one;
+        one.*fields[i] = kProbe;
+        sum += need_of(768, 32, 0, 0, &one) - base;
+        all.*fields[i] = kProbe;
+        (void)per_slot;
+    }
+    check(all.inventory_bytes() == 5ULL * kProbe &&
+              need_of(768, 32, 0, 0, &all) - base == sum,
+          "the fields are billed independently and add up",
+          "all=" + std::to_string(need_of(768, 32, 0, 0, &all) - base) + " sum=" + std::to_string(sum));
+}
+
+// The resident term is the inventory plus the resident block slots, and the slots are counted through
+// the ledger's OWN block_slot_bytes -- never by re-deriving image_block_bytes at the point of
+// multiplication, which is how a calibration and a derivation learn to disagree.
+static void test_resident_term_is_the_inventory_plus_the_slots() {
+    const qi::ResidentLedger inv = shipped_resident();
+    const qi::ImageDeviceNeedRequest req{
+        .geometry        = qi::ImageGeometry::derive(768, 768),
+        .dims            = shipped_dims(),
+        .text_tokens     = 32U,
+        .blocks_resident = qi::kImageResidentBlocks,
+        .vae             = shipped_topology(),
+        .resident        = inv,
+    };
+    const auto need = qi::image_device_need(req);
+    const std::uint64_t want =
+        inv.inventory_bytes() + std::uint64_t(req.blocks_resident) * inv.block_slot_bytes;
+    check(need.resident_weights == want,
+          "resident_weights is the declared inventory plus the resident slots the ledger prices",
+          "got " + std::to_string(need.resident_weights) + " want " + std::to_string(want));
+    // The binder's own seam: the topology's resident field is the decoder's computed bytes, so the
+    // field the CUDA graph decodes from and the field the admission bills are one fact, not two.
+    check(inv.vae_decoder_bytes == req.vae.weight_resident_bytes,
+          "the topology's resident stamp is the decoder bytes the ledger reports",
+          "stamped " + std::to_string(req.vae.weight_resident_bytes) + " inventoried " +
+              std::to_string(inv.vae_decoder_bytes));
+    // Slots scale the slots, not the inventory: a route that kept three resident blocks pays for a
+    // third slot at the ledger's figure.
+    qi::ImageDeviceNeedRequest three = req;
+    three.blocks_resident = 3U;
+    check(qi::image_device_need(three).resident_weights - need.resident_weights ==
+              inv.block_slot_bytes,
+          "one more resident slot costs one more block_slot_bytes",
+          "delta " + std::to_string(qi::image_device_need(three).resident_weights -
+                                    need.resident_weights) +
+              " slot " + std::to_string(inv.block_slot_bytes));
+}
+
+// ---- the resident ledger's citations point at the code they name ----
+// The resident account is derived by reading allocation and geometry sites, and the comments say so by
+// naming the file and the line: "the eight resident Uploaded (image_pipeline.cu:764-771)", "the same two
+// calls the upload makes (object_device_bytes, image_device_util.h:355-360)". A citation that has rotted
+// is worse than none, because the next person audits the arithmetic against the code the comment no
+// longer describes -- which is exactly how the 3072 MiB constant came to be defended by a comment about
+// buffers that were not allocated any more. So the citations the resident ledger rests on are checked
+// here, against the shipped files, and the retired constant is checked to be gone from the tree: a
+// calibration that survives only in a comment is a calibration that comes back.
+std::vector<std::string> read_lines(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) { throw std::runtime_error("cannot open the cited source " + path); }
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') { line.pop_back(); }
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+int count_in(const std::vector<std::string>& lines, std::size_t first, std::size_t last,
+             const std::string& needle) {
+    int hits = 0;
+    for (std::size_t i = first; i <= last && i <= lines.size(); ++i) {
+        if (lines[i - 1].find(needle) != std::string::npos) { ++hits; }
+    }
+    return hits;
+}
+
+std::string cited_source(const char* relative) {
+#ifndef INFERNIX_SOURCE_DIR
+    throw std::runtime_error("a citation guard needs the source tree: register the target with "
+                             "NEEDS_SOURCE_DIR");
+#else
+    return std::string(INFERNIX_SOURCE_DIR) + "/" + relative;
+#endif
+}
+
+// Every file the lane is made of, for the "is this name gone" sweep. Bounded on purpose: the constant
+// this change retired was defined in the image lane and read by the serve and the image tests, and a
+// walk of those directories is the whole of its reachable surface.
+bool any_file_names(const std::vector<std::string>& dir_paths, const std::vector<std::string>& suffixes,
+                    const std::string& needle, std::string& offender) {
+    for (const std::string& dir : dir_paths) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file()) { continue; }
+            const std::string name = entry.path().filename().string();
+            bool wanted = false;
+            for (const std::string& suffix : suffixes) {
+                if (name.size() >= suffix.size() &&
+                    name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                    wanted = true;
+                }
+            }
+            if (!wanted) { continue; }
+            std::ifstream in(entry.path(), std::ios::binary);
+            if (!in) { continue; }
+            std::ostringstream text;
+            text << in.rdbuf();
+            if (text.str().find(needle) != std::string::npos) {
+                offender = entry.path().string();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void test_resident_ledger_citations_resolve_and_the_constant_is_gone() {
+    // 1. object_device_bytes is where image_block_bytes' comment says it is: the citation that makes the
+    //    scale-plane figure authoritative, not a guess the ledger made up.
+    const auto util = read_lines(cited_source("src/models/qwen_image/image_device_util.h"));
+    check(count_in(util, 355, 359, "object_device_bytes") == 1,
+          "object_device_bytes is cited at image_device_util.h:355-359",
+          "found " + std::to_string(count_in(util, 355, 359, "object_device_bytes")) +
+              " occurrence(s) in the cited range");
+    // The gate the same comment cites: a RowScale FP8 object is accepted only as [codes][scales] with
+    // scale_bytes == n*2. If that gate moves, the scale-plane term in image_block_bytes loses its
+    // warrant and this line says so.
+    check(count_in(util, 386, 389, "scale_bytes") >= 1,
+          "the fill_uploaded_weight gate at :386-389 still governs the scale plane",
+          "no scale_bytes in the cited gate");
+
+    // 2. the eight top-level uploads the ledger's dit_top_level_bytes bills.
+    const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
+    const int uploads = count_in(pipe, 764, 771, "upload_ref(reader, dit.");
+    check(uploads == 8, "the eight resident top-level uploads are cited at image_pipeline.cu:764-771",
+          "found " + std::to_string(uploads) + " upload_ref lines in the cited range, want 8");
+
+    // 3. the nine block roles compute_resident_ledger bills a slot from.
+    std::string block9;
+    for (std::size_t i = 630; i <= 633; ++i) { block9 += pipe[i - 1]; }
+    int roles = 0;
+    for (const char* role : {".q,", ".k,", ".v,", ".attention_output,", ".mlp_gate,", ".mlp_up,",
+                             ".mlp_down,", ".query_norm,", ".key_norm"}) {
+        if (block9.find(role) != std::string::npos) { ++roles; }
+    }
+    check(roles == 9, "the nine block roles are cited at image_pipeline.cu:630-633",
+          "found " + std::to_string(roles) + " of the nine roles in the cited range");
+
+    // 4. the retired calibration is out of the tree, not out of the file and into a comment.
+    const std::vector<std::string> dirs = {
+        cited_source("src/models/qwen_image"), cited_source("src/serve"),
+        cited_source("tests"), cited_source("tests/models/qwen_image"),
+    };
+    const std::vector<std::string> suffixes = {".h", ".cpp", ".cu"};
+    // The sweep is run BEFORE its answer is built: `offender` is an out-parameter, and reading it while
+    // the call is still an argument to check() is an unsequenced read of the very value being computed.
+    // The needles are ASSEMBLED, not written: this file is inside the directory the sweep reads, so a
+    // literal needle would find itself and report its own guard as the offender.
+    const std::string retired = std::string("kQwenImage") + "WeightResidentBytes";
+    std::string offender;
+    const bool calibration_survives = any_file_names(dirs, suffixes, retired, offender);
+    check(!calibration_survives,
+          "the retired 3072 MiB weight-resident calibration is out of the tree, not just out of the file",
+          calibration_survives ? "still named in " + offender : std::string("gone from the lane"));
+    // 5. and no comment still points at the stamp site the change moved.
+    const std::string stale_needle = std::string("image_weights.cpp:") + "640";
+    std::string stale;
+    const bool citation_stale = any_file_names(dirs, suffixes, stale_needle, stale);
+    check(!citation_stale, "no citation points at the stamp site this change moved",
+          citation_stale ? "stale citation in " + stale : std::string("no stale citation"));
+}
 
 } // namespace
 
@@ -148,6 +504,11 @@ int main() {
         std::printf("FAIL: no VAE topology to price the ledger with: %s\n", error.what());
         return 1;
     }
+    test_block_bytes_include_scale_planes();
+    test_resident_ledger_is_additive();
+    test_resident_term_is_the_inventory_plus_the_slots();
+    test_resident_ledger_citations_resolve_and_the_constant_is_gone();
+
     // The review's failure case: the same target size with a reference must cost more than without.
     check(need_of(768, 200, 0, 0) < need_of(768, 200, 0, 4096), "a reference raises the need");
     // True CFG sizes every sequence buffer by the longer joint sequence.
@@ -184,6 +545,7 @@ int main() {
         .text_tokens     = 200,
         .blocks_resident = 1,
         .vae             = shipped_topology(),
+        .resident        = shipped_resident(),
     };
     const auto need = qi::image_device_need(req);
     check(need.total() == need.dit_activations + need.latent_and_velocity + need.resident_weights +
@@ -547,6 +909,7 @@ int main() {
                 .reference_lanes   = static_cast<std::uint32_t>(refs.size()),
                 .reference_patches = billed_patches,
                 .vae               = shipped_topology(),
+                .resident          = shipped_resident(),
             };
             return qi::image_device_need(req);
         };

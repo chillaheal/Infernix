@@ -10,8 +10,12 @@
 //
 // The image ledger (image_device_bytes_peak(), image_pipeline.h) is the oracle for this model:
 // the qualification test asserts the predicted total is never below the measured peak for the same
-// inputs, and the resident calibration in models/qwen_image/image_weights.h
-// (kQwenImageWeightResidentBytes, carried in on the request's `vae`) is what that test tightens.
+// inputs. The resident half of the account is no longer a hand-calibrated constant: the request
+// carries a `ResidentLedger` the binder fills from the geometries of the objects IT ACTUALLY BOUND
+// (image_weights.h: compute_resident_ledger), so a weight the artifact stores is billed at the bytes
+// the device holds it in, and a recipe that moves a width moves the admission with it. What the
+// artifact cannot answer for -- the LLM restore during the interlude, the allocator's pool retention
+// -- is the ledger's one measured stamp, unmodeled_bytes, documented where it is set.
 
 #include "models/qwen_image/image_job.h"
 #include "models/qwen_image/image_weights.h"
@@ -40,11 +44,26 @@ inline constexpr std::uint64_t kImageMiB          = 1024ULL * 1024ULL;
 inline constexpr std::uint32_t kImageResidentBlocks = 2;
 
 // One DiT block resident on device: the seven FP8 RowScale roles (four [hidden,hidden] and three
-// [intermediate,hidden], one byte per code) plus the two BF16 head norms. Derived from the bound
-// dims, so a recipe change moves it with them.
+// [intermediate,hidden]) plus the two BF16 head norms. Derived from the bound dims, so a recipe change
+// moves it with them.
+//
+// The authority for what a role costs is object_device_bytes (image_device_util.h:355-360), which is the
+// number Buf::alloc is handed for it, and fill_uploaded_weight's gate at :386-389 is what makes the
+// figure exact rather than likely: a RowScale FP8 object is accepted only when high_bytes == 0,
+// code_bytes == n*k, scale_bytes == n*2 and the scales follow the codes, so the device holds it as
+// [codes][one BF16 scale per row] -- n*k + n*2 bytes, and the scale plane is not a rounding error.
+//
+// The expression used to bill 4*d*d + 3*mlp*d + 2*head_dim*2: codes and norms only. Every one of the six
+// FP8 roles (q, k, v, attention_output at [hidden,hidden], mlp_gate, mlp_up at [intermediate,hidden],
+// mlp_down at [hidden,intermediate]) then had its scale plane unaccounted -- (4*d + 2*mlp + d) rows, two
+// bytes each, ~88 KiB per slot at the shipped shape, per slot. It is billed here because the device
+// allocates it, and it is the term the resident block account was under-priced by.
 [[nodiscard]] constexpr std::uint64_t image_block_bytes(const DiTDims& dims) noexcept {
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate;
-    return 4ULL * d * d + 3ULL * mlp * d + 2ULL * dims.head_dim * kImageElementBytes;
+    const std::uint64_t codes  = 4ULL * d * d + 3ULL * mlp * d;
+    const std::uint64_t scales = (4ULL * d + 2ULL * mlp + d) * kImageElementBytes; // one per FP8 row
+    const std::uint64_t norms  = 2ULL * dims.head_dim * kImageElementBytes;        // q_norm + k_norm
+    return codes + scales + norms;
 }
 
 // The decoder chain this ledger prices is NOT a table kept here: its channels, its latent width, its
@@ -195,6 +214,12 @@ inline void require_patches_within_vision_ledger(std::uint64_t patches_count) {
     }
 }
 
+// The resident half of the account is `ResidentLedger resident` below: every byte the artifact's
+// binding put on the device and left there, counted per bound object by the binder itself
+// (compute_resident_ledger, models/qwen_image/image_weights.h, where the type is defined -- the binder
+// owns an inventory of what it bound, and this header is what spends it). A ledger that is all zero is
+// an inventory nobody took, and serve admission refuses it: pricing a job with a zero resident term
+// reserves nothing for weights that then occupy the device.
 struct ImageDeviceNeedRequest {
     ImageGeometry geometry;             // the target image's snapped geometry
     DiTDims       dims;                 // the bound DiT's dimensions
@@ -228,6 +253,15 @@ struct ImageDeviceNeedRequest {
     // default: every construction site must say which artifact's topology it is pricing, and a job whose
     // binding never ran cannot be admitted at all.
     const VaeTopology& vae;
+    // The resident inventory the SAME artifact's binding reported (ResidentLedger above): the bytes the
+    // lane keeps on the device for the whole job, per bound object. A value, not a reference, because the
+    // admission walk prices a dozen canvases from one reading of the artifact and the ledger is that
+    // reading's other half -- it is filled once, beside the topology above, and passed down the walk.
+    // Default-constructible so a host test can price a job against a declared inventory; that is not a
+    // licence to admit one, and image_need_bytes refuses an all-zero ledger (total() == 0) exactly as it
+    // refuses a lane with no declared plane. Together with `vae` above these are the artifact's two
+    // answers an admission is allowed to reserve against; a job whose binding never ran has neither.
+    ResidentLedger resident;
 };
 
 struct ImageDeviceNeed {
@@ -359,8 +393,17 @@ struct ImageDeviceNeed {
              2ULL * req.vision.head_dim * kImageElementBytes);                 // one block's roles
     }
 
-    need.resident_weights = req.vae.weight_resident_bytes +
-                            static_cast<std::uint64_t>(req.blocks_resident) * image_block_bytes(req.dims);
+    // The resident term is the artifact's inventory plus the resident block slots: every byte the binder
+    // reported binding (ResidentLedger, models/qwen_image/image_weights.h) and one block_slot_bytes per
+    // slot the CopyLane keeps. Slots are counted through the LEDGER's figure, never by re-deriving
+    // image_block_bytes at the point of multiplication -- image_block_bytes is the derivation that fills
+    // block_slot_bytes and the one the binder cross-checks it against (compute_resident_ledger refuses
+    // the two apart), and a term that was derived twice in two places is how a calibration and a
+    // derivation learn to disagree. VaeTopology::weight_resident_bytes is the decoder's bytes, computed
+    // by the same binding from the same geometries, and it is inside the inventory it now agrees with.
+    need.resident_weights =
+        req.resident.inventory_bytes() +
+        static_cast<std::uint64_t>(req.blocks_resident) * req.resident.block_slot_bytes;
     return need;
 }
 

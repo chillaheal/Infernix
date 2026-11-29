@@ -138,9 +138,16 @@ enum class AutoWish : std::uint8_t { Rewrite, SkipNoReference, SkipAlreadyRewrit
 // the very prepare_reference_planes answer the job encodes, so what is charged and what runs are one
 // fact. They are checked before a single byte is priced: a lane whose plane nobody named cannot be
 // reserved, and the same refusal the ledger makes against an unstamped calibration applies here.
+// `resident` is the same artifact's other answer: the bytes its binding reported binding and leaving on
+// the device for the job's lifetime, per bound object (ResidentLedger, models/qwen_image/image_weights.h).
+// It replaces the 3 GiB constant this admission used to price every weight against. It is a value, taken
+// once beside `vae` above and carried down the canvas walk: the walk prices a dozen canvases from one
+// reading of the artifact, and a resident term that moved between steps would make the walk's own
+// monotonicity a lie. An all-zero ledger is refused below, not billed as nothing -- see the refusal.
 std::uint64_t image_need_bytes(std::int64_t width, std::int64_t height, std::size_t text_tokens,
                               std::size_t negative_tokens, std::size_t ref_tokens,
                               const qi::DiTDims& dims, const qi::VaeTopology& vae,
+                              const qi::ResidentLedger& resident,
                               std::size_t vision_tokens = 0,
                               const qi::VisionLaneDims& vision = {},
                               std::size_t reference_lanes = 0,
@@ -162,7 +169,23 @@ std::uint64_t image_need_bytes(std::int64_t width, std::int64_t height, std::siz
         .reference_lanes   = static_cast<std::uint32_t>(reference_lanes),
         .reference_patches = static_cast<std::uint32_t>(reference_patches),
         .vae             = vae,
+        .resident        = resident,
     };
+    // The resident inventory has to say something before anything is priced. An all-zero ledger is an
+    // artifact whose binding never ran -- the same class of unpriceable admission as a lane with no
+    // declared plane or a plane above the tower's ceiling, and the same 500 named for the field, not the
+    // 503 a client could shrink a canvas out of. It is refused here rather than at
+    // check_image_device_need_request because it is this file's provider that failed to answer, and the
+    // refusal's words say so: pricing a job with no resident bytes reserves nothing for the weights that
+    // then occupy the card, which is the failure this ledger exists to make impossible.
+    if (resident.total() == 0) {
+        throw ApiException{ApiError{500, "server_error",
+                                    "the image job cannot be sized: the resident inventory is empty "
+                                    "(every ResidentLedger field is 0), so the binding never reported what "
+                                    "it binds and leaves on the device, and an admission that reserves "
+                                    "nothing for the job's weights would admit a job that OOMs on them",
+                                    "image", "image_need_unpriceable"}};
+    }
     // Nothing is priced until the request can be priced. A lane without a declared plane, or a plane
     // above the ceiling the tower itself enforces, is this file handing the ledger a job it cannot
     // reserve for -- our bug, the same class as the reference that disagrees with its own token counts
@@ -774,7 +797,8 @@ ImageGenerationService::ImageGenerationService(std::unique_ptr<ImageInterludeRun
                                                VisionLaneDimsProvider vision_dims,
                                                ReferencePromptRendererProvider reference_prompt_renderer,
                                                std::shared_ptr<PromptEnhancer> enhancer,
-                                               VaeTopologyProvider vae_topology)
+                                               VaeTopologyProvider vae_topology,
+                                               ResidentLedgerProvider resident_ledger)
     : runner_(std::move(runner)),
       store_(store),
       prompt_renderer_(std::move(prompt_renderer)),
@@ -782,6 +806,7 @@ ImageGenerationService::ImageGenerationService(std::unique_ptr<ImageInterludeRun
       dit_dims_(std::move(dit_dims)),
       vision_dims_(std::move(vision_dims)),
       vae_topology_(std::move(vae_topology)),
+      resident_ledger_(std::move(resident_ledger)),
       reference_prompt_renderer_(std::move(reference_prompt_renderer)),
       job_executor_(std::move(job_executor)),
       enhancer_(std::move(enhancer)) {}
@@ -894,6 +919,34 @@ VisionLaneDimsProvider make_artifact_vision_dims_provider(const std::string& ima
 // the geometry a verification already passed, and it is the same object the job decodes with -- so the
 // reservation and the decode cannot be sized from two different readings of two different files. Throws
 // when the artifact carries no readable "vae" component, which the caller must answer by refusing the job.
+// The resident inventory, from the same artifact the job streams its weights from. It binds the three
+// components a job binds -- DiT, VAE, prompt tower -- through the very functions the executor uses, and
+// hands them to compute_resident_ledger, which reads each bound object's geometry and asks the device
+// what it would occupy. So the bytes admission reserves for weights are the bytes the binding binds, and
+// not a constant calibrated against one card: a recipe that moves a width, quantizes a new role, or drops
+// an encoder moves this number with it, on its own.
+//
+// Lazy, cached and outside any interlude, exactly like the three providers above: it is host work the
+// admission needs before the yield, and the container opens once per process. Binder::finish() is called
+// for the same reason the DiT provider calls it -- the plan is built and discarded here, and a job's own
+// binding builds its own; nothing weight-sized is materialized by asking this question.
+ResidentLedgerProvider make_artifact_resident_ledger_provider(const std::string& image_artifact_path) {
+    auto cached = std::make_shared<std::optional<qi::ResidentLedger>>();
+    auto guard  = std::make_shared<std::mutex>();
+    return [path = image_artifact_path, cached, guard]() -> qi::ResidentLedger {
+        const std::lock_guard lock(*guard);
+        if (cached->has_value()) { return **cached; }
+        artifact::Reader reader(path);
+        artifact::Binder binder(reader);
+        const qi::DiTWeights         dit   = qi::bind_dit(binder);
+        const qi::VaeWeights         vae   = qi::bind_image_vae(binder);
+        const qi::TextTowerWeights   tower = qi::bind_text_encoder(binder);
+        (void)std::move(binder).finish();
+        *cached = qi::compute_resident_ledger(reader, dit, vae, tower);
+        return **cached;
+    };
+}
+
 VaeTopologyProvider make_artifact_vae_topology_provider(const std::string& image_artifact_path) {
     auto cached = std::make_shared<std::optional<qi::VaeTopology>>();
     auto guard  = std::make_shared<std::mutex>();
@@ -1389,9 +1442,17 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     // it is the documented 503 image_generation_not_configured with the service's own words.
     const qi::VaeTopology vae_topology =
         read_artifact_declaration(vae_topology_, "VAE decoder geometry");
+    // The resident inventory beside it, read once for the same reason: the walk prices a dozen canvases
+    // against one artifact, and the resident term -- the one that does not move with the canvas, and the
+    // one that decides a 512 refusal -- must be the same bytes at every step. Through the same guard, so
+    // an artifact that cannot be bound is the documented 503 image_generation_not_configured with the
+    // service's own words, not an uncaught artifact error surfacing as a 500.
+    const qi::ResidentLedger resident_ledger =
+        read_artifact_declaration(resident_ledger_, "resident weight inventory");
     const auto need_at = [&](std::uint32_t w, std::uint32_t h) {
         return image_need_bytes(w, h, prompt.tokens(), negative_prompt.tokens(), ref_tokens,
                                 read_artifact_declaration(dit_dims_, "DiT dimensions"), vae_topology,
+                                resident_ledger,
                                 vision_tokens, vision, planes.size(), vision_patches_widest);
     };
     const auto step_down = [canvas_step](std::uint32_t& side) {

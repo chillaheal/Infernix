@@ -10,9 +10,11 @@
 // something else -- the exact failure this lane closes -- and would never notice the ledger and the
 // graph disagreeing.
 //
-// The per-family resident calibration (VaeTopology::weight_resident_bytes) is NOT the reader's: it is
-// the code-owned measurement the binding stamps. This helper stamps it exactly the way bind_image_vae
-// does, so a guard can never certify a route that could not be bound.
+// The resident field (VaeTopology::weight_resident_bytes) is NOT the reader's: read_vae_topology leaves it
+// zero and the binding stamps it, because it describes bytes this build holds, not bytes the checkpoint
+// declares. This helper stamps it the way bind_image_vae now does -- computed from the operand table the
+// topology describes -- so a guard can never certify a route that could not be bound, and cannot certify
+// one whose resident bytes the binder would price differently.
 //
 // Header-only, host tests only: the reader returns std::expected, which this tree compiles per target at
 // C++23 (the CUDA lane stays at C++20 and does not use this header). The target must be registered with
@@ -59,7 +61,12 @@ namespace infernix::tests::qwen_image {
         throw std::runtime_error("the committed VAE document is refused by the reader: " + topology.error());
     }
     infernix::models::qwen_image::VaeTopology out = *topology;
-    out.weight_resident_bytes = infernix::models::qwen_image::kQwenImageWeightResidentBytes;
+    // Computed, not stamped from a constant: the bytes of the decoder operands the binding binds, read
+    // off the operand table the topology describes. bind_image_vae stamps the same account from the bound
+    // objects' geometries (bound_decoder_device_bytes), and test_image_resident_ledger.cpp is what proves
+    // the two agree on the shipped artifact -- so a guard here cannot certify a decoder whose bytes the
+    // binder would price differently.
+    out.weight_resident_bytes = infernix::models::qwen_image::vae_decoder_resident_bytes(out);
     return out;
 #endif
 }
