@@ -23,6 +23,7 @@
 #pragma once
 
 #include "models/qwen_image/artifact_constants.h"
+#include "models/qwen_image/image_device_need.h"
 #include "models/qwen_image/image_weights.h"
 
 #include <nlohmann/json.hpp>
@@ -90,6 +91,67 @@ namespace infernix::tests::qwen_image {
     }
     return document;
 #endif
+}
+
+// ---- the resident inventory a host guard prices the shipped route with ----
+//
+// image_device_need no longer prices weights from a compiled allowance: it prices them from the ledger the
+// caller hands it (and serve refuses a job whose ledger is empty), so every host guard that certifies a
+// route has to build the same inventory the binding reports. It lives here, beside the topology stamp it
+// shares, so there is ONE shipped inventory in the host tests: tests/test_image_device_need.cpp certifies
+// its rows against it, and tests/models/qwen_image/test_image_vae_topology.cpp certifies the same route
+// against the same builder, which is what makes the two suites' goldens the same number.
+
+// The independent account of the eight resident top-level DiT uploads plus d_tnorm, stated from the dims
+// the way the pipeline allocates them (image_pipeline.cu:764-771, and :659-662 for txt_in_norm).
+// Deliberately NOT a call into the binder's own loop: an inventory checked against the sum that produced it
+// checks nothing, so this is the closed form compute_resident_ledger has to agree with, and
+// tests/models/qwen_image/test_image_resident_ledger.cpp is what makes it agree on the real container.
+[[nodiscard]] inline std::uint64_t expected_dit_top_level_bytes(
+    const infernix::models::qwen_image::DiTDims& dims) {
+    namespace qi = infernix::models::qwen_image;
+    const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
+    const std::uint64_t ctx = dims.context_in;
+    const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) {
+        return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
+    };
+    return d * cin * 2ULL +                                   // img_in        bf16 [hidden, image_in]
+           fp8(d, ctx) +                                      // txt_in_in     fp8  [hidden, context_in]
+           fp8(d, d) +                                        // txt_in_out    fp8  [hidden, hidden]
+           d * qi::kTimeEmbedInputDim * 2ULL +                // time_linear_1 bf16 [hidden, 256]
+           d * d * 2ULL +                                     // time_linear_2 bf16 [hidden, hidden]
+           4ULL * d * d * 2ULL +                              // modulation    bf16 [4*hidden, hidden]
+           d * d * 2ULL +                                     // norm_out      bf16 [hidden, hidden]
+           cout * d * 2ULL +                                  // proj_out      bf16 [image_out, hidden]
+           ctx * 2ULL;                                        // txt_in_norm   bf16 [context_in]
+}
+
+// The one host-visible literal in the resident account. The tower's resident roles are its dequantized
+// embedding table, its final norm and ONE layer (text_tower.cu streams a layer at a time into the same live
+// set), and their shapes come from the artifact's "text" component config -- vocab 151936, GQA 32/8 heads,
+// a 12288-wide MLP -- which is NOT committed under tests/ (the vae and scheduler documents are; this one is
+// not). So no host guard can derive it, and it is stated here with an owner: the artifact-backed suite
+// opens the container, binds the tower through the production binder, computes the field from the bound
+// geometries, and fails naming both numbers the moment this figure stops matching the artifact.
+inline constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
+
+// The shipped family's resident inventory at the given DiT dims and decoder topology. Every field is the
+// same public derivation the binder bills -- image_block_bytes for the slot (with the FP8 RowScale scale
+// planes), the committed topology's stamped decoder bytes, the encoder operand table the binder binds from
+// -- except the tower, above. The slot is a FIELD, not part of the inventory: the admission bills it once
+// per resident slot, so a route with kImageResidentBlocks slots pays for exactly that many.
+[[nodiscard]] inline infernix::models::qwen_image::ResidentLedger shipped_resident_ledger(
+    const infernix::models::qwen_image::DiTDims& dims,
+    const infernix::models::qwen_image::VaeTopology& topology) {
+    namespace qi = infernix::models::qwen_image;
+    qi::ResidentLedger r;
+    r.dit_top_level_bytes = expected_dit_top_level_bytes(dims);
+    r.block_slot_bytes    = qi::image_block_bytes(dims);
+    r.vae_decoder_bytes   = topology.weight_resident_bytes;
+    r.vae_encoder_bytes   = qi::vae_encoder_resident_bytes();
+    r.text_tower_bytes    = kShippedTextTowerBytes;
+    r.unmodeled_bytes     = qi::kImageResidentUnmodeledBytes;
+    return r;
 }
 
 } // namespace infernix::tests::qwen_image

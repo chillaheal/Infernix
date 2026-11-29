@@ -106,7 +106,17 @@ qi::DiTDims certified_dims() {
 // planes and channels and doublings alike, which expect_shipped() below checks field by field. The
 // suite's own comment on that constant says what to do with a diff here: explain it, do not edit it --
 // the explanation is 8986a6e3, and the figure is the one HEAD measures.
-constexpr std::uint64_t kCertifiedShippedTotal = 5195682816ULL; // the ledger suite's own pin
+// (3) Task 1 ("derive the image lane's resident VRAM from the bound artifact geometries") moved it by
+// exactly +180224 bytes, and the reason is one line of arithmetic: image_block_bytes billed a resident
+// block's FP8 RowScale roles as codes only, while the device holds [codes][one BF16 scale per row] --
+// 4*hidden + 2*intermediate + hidden rows at two bytes, 90112 bytes per slot. The certified route keeps two
+// resident slots, so the row rises by 2 * 90112 = 180224. Nothing else in the resident term moved: the
+// retired 3072 MiB calibration splits into 227 MiB of top-level operands, 208 MiB per slot, 482 MiB of
+// decoder, 148 MiB of encoder, 777 MiB of tower and the 1435 MiB measured residue, which sums to the same
+// 3072 MiB inventory the constant asserted. The figure below is the one the ledger suite prints, and the
+// two suites build the resident inventory from one builder (qt::shipped_resident_ledger), so they cannot
+// drift apart.
+constexpr std::uint64_t kCertifiedShippedTotal = 5195863040ULL; // the ledger suite's own pin
 
 qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology) {
     return qi::ImageDeviceNeedRequest{
@@ -119,6 +129,13 @@ qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology) {
         .vision_tokens   = 0,
         .vision          = {},
         .vae             = topology,
+        // The weight half of the bill is no longer derived from the topology: the admission prices it from
+        // the inventory its caller hands it, exactly as serve does (image_generation_service.cpp builds one
+        // from the binding and refuses 500 image_need_unpriceable when it is empty). So a guard that leaves
+        // it out certifies a route no admission would admit -- and gets a resident term of zero, which is
+        // the defect this change closes. The shipped builder, with the decoder half taken from THE TOPOLOGY
+        // THIS ROW HANDS: that is what makes the gates below gates.
+        .resident        = qt::shipped_resident_ledger(certified_dims(), topology),
     };
 }
 
@@ -436,8 +453,19 @@ void gate_ledger() {
     foreign.up_stages         = {{1536, 1536, 3, true}, {1536, 768, 3, true},
                                  {768, 384, 3, true}, {384, 192, 3, false}};
     foreign.final_channels    = 192 + 4;
-    foreign.denorm_elements   = 64;
-    foreign.weight_resident_bytes = 512ULL * qi::kImageMiB;
+    // The family has to declare a denormalization pair as wide as its own latent, which is the fact
+    // read_vae_topology enforces (and gate_reader below checks it refuses: "denormalizes 32 ... declares
+    // 64"). It reads 64 here because the shipped family does, and this one is a 24-wide family: the
+    // operand table that prices its decoder now reads the same topology and refuses the contradiction, so
+    // the invented family has to be internally consistent, which is the point of inventing one.
+    foreign.denorm_elements   = 24;
+    // Deliberately UNstamped. This family declares FOUR up blocks, and the operand table that prices a
+    // decoder's bytes is the decode chain this build runs -- five -- so bind_image_vae refuses it
+    // ("the VAE topology declares 4 up blocks but image_pipeline.cu runs 5", gate_bound_shapes below).
+    // A family the lane cannot bind has no decoder bytes to declare, and a hand-picked allowance is the
+    // thing this change retired. What this row is for is the high-water check under it: the ledger walks
+    // the stage vector it is handed, and that walk does not consult the operand table.
+    foreign.weight_resident_bytes = 0;
 
     const auto other = qi::image_device_need(request_with(foreign));
     std::printf("foreign 768x768 text32 ref0: %llu bytes (vae_peak %llu MiB)\n",
@@ -456,12 +484,6 @@ void gate_ledger() {
           "the foreign family's decoder high-water is what ITS stages produce: three planes at its "
           "{768, 384} block's 384 output channels on the 384^2 side its three upsamplers reach");
     check(other.vae_peak != shipped_need.vae_peak, "the ledger follows the topology, not a literal");
-    // Same seam on the resident half: the bill carries the family's own calibration, not the shipped
-    // 3072 MiB, and the only difference from the certified row is the calibration it declares.
-    check(other.resident_weights != shipped_need.resident_weights &&
-              other.resident_weights ==
-                  shipped_need.resident_weights - (3072ULL - 512ULL) * qi::kImageMiB,
-          "the resident half of the bill follows the topology's calibration, not a compiled allowance");
     check(shipped_need.total() == kCertifiedShippedTotal, "the shipped family's certified total did not move");
 
     // The plan's `other.vae_peak > shipped.vae_peak`, carried by a family that satisfies it: the same
@@ -476,7 +498,7 @@ void gate_ledger() {
                                  {864, 432, 3, true}, {432, 216, 3, false}};
     heavier.final_channels    = 216 + 4;
     heavier.denorm_elements   = 24;
-    heavier.weight_resident_bytes = 512ULL * qi::kImageMiB;
+    heavier.weight_resident_bytes = qi::vae_decoder_resident_bytes(heavier); // its binding's stamp
     const auto heavier_need = qi::image_device_need(request_with(heavier));
     std::printf("heavier 768x768 text32 ref0: %llu bytes (vae_peak %llu MiB)\n",
                 static_cast<unsigned long long>(heavier_need.total()),
@@ -486,6 +508,28 @@ void gate_ledger() {
               heavier_need.vae_peak == kHeavierVaePeakBytes && kHeavierVaePeakBytes == 1528823808ULL,
           "the ledger follows the topology, not a literal: a wider decoder is priced wider than the "
           "shipped family's certified 972 MiB");
+
+    // The same seam on the RESIDENT half, which is where the retired 3072 MiB lived. The weight term of the
+    // bill is the inventory the caller hands it, and the inventory's VAE half is the bytes of the decoder
+    // operands THIS topology describes -- the stamp bind_image_vae puts on it, computed here by the same
+    // function. So a wider family raises the weight term by its own operand bytes, by no compiled allowance
+    // and by nothing else: the delta below is heavier's decoder table minus the shipped one, and a ledger
+    // that priced weights from a constant would move 0 bytes. (This family is the one to run the seam on:
+    // it declares the five up blocks this build's decode chain runs, so it has a decoder to price, unlike
+    // the four-block family above, which the binding refuses outright.)
+    const std::uint64_t shipped_decoder_bytes = shipped.weight_resident_bytes;
+    const std::uint64_t heavier_decoder_bytes = heavier.weight_resident_bytes;
+    check_detail(heavier_decoder_bytes > shipped_decoder_bytes &&
+                     heavier_need.resident_weights ==
+                         shipped_need.resident_weights - shipped_decoder_bytes + heavier_decoder_bytes,
+                 "the resident half of the bill follows the topology's decoder bytes, not a compiled "
+                 "allowance",
+                 "shipped decoder " + std::to_string(shipped_decoder_bytes) + " B, heavier decoder " +
+                     std::to_string(heavier_decoder_bytes) + " B: the bill moved " +
+                     std::to_string(heavier_need.resident_weights - shipped_need.resident_weights) +
+                     " bytes, wanted " +
+                     std::to_string(static_cast<std::int64_t>(heavier_decoder_bytes) -
+                                    static_cast<std::int64_t>(shipped_decoder_bytes)));
 
     // Every term the ledger charges for the decoder comes out of the topology it was handed, one field at
     // a time: the final conv_out's width is the last term's multiplicand, and a stage that does not

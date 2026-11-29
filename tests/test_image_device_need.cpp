@@ -105,55 +105,15 @@ const qi::VaeTopology& shipped_topology() {
     return topology;
 }
 
-// The independent account of the eight resident top-level DiT uploads plus d_tnorm, stated from the
-// dims the way image_pipeline.cu:764-771 and :659-662 allocate them. Deliberately NOT a call into the
-// binder's own loop: an inventory checked against the sum that produced it checks nothing, so this is
-// the closed form the binder has to agree with (and tests/models/qwen_image/
-// test_image_resident_ledger.cpp is what makes it agree, on the real artifact).
-std::uint64_t expected_dit_top_level_bytes(const qi::DiTDims& dims) {
-    const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
-    const std::uint64_t ctx = dims.context_in;
-    const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) {
-        return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
-    };
-    return d * cin * 2ULL +                                   // img_in        bf16 [hidden, image_in]
-           fp8(d, ctx) +                                      // txt_in_in     fp8  [hidden, context_in]
-           fp8(d, d) +                                        // txt_in_out    fp8  [hidden, hidden]
-           d * qi::kTimeEmbedInputDim * 2ULL +                // time_linear_1 bf16 [hidden, 256]
-           d * d * 2ULL +                                     // time_linear_2 bf16 [hidden, hidden]
-           4ULL * d * d * 2ULL +                              // modulation    bf16 [4*hidden, hidden]
-           d * d * 2ULL +                                     // norm_out      bf16 [hidden, hidden]
-           cout * d * 2ULL +                                  // proj_out      bf16 [image_out, hidden]
-           ctx * 2ULL;                                        // txt_in_norm   bf16 [context_in]
-}
-
-// The resident inventory the shipped artifact's binding reports, in the shape this suite prices rows
-// with. The three fields with a header-side derivation are DERIVED here (block slot from
-// image_block_bytes, the top-level set from the closed form above, the decoder from the committed
-// topology) so they move with the code that owns them; the encoder and the text tower have no
-// container to read here, so their figures are the binder's, pinned by the artifact-backed suite
-// (tests/models/qwen_image/test_image_resident_ledger.cpp) which computes them from the bound objects
-// and fails if a literal below stops matching what the artifact says.
-// The one field with no derivation reachable from this suite. The tower's roles are sized from the
-// artifact's "text" component config (vocab 151936, GQA 32/8 heads, 12288 wide MLP), and that document
-// is not committed under tests/ -- the vae and scheduler configs are, this one is not. So the figure is
-// the binder's, stated here, and test_image_resident_ledger.cpp is what pins it: it opens the container,
-// binds the tower, and computes the field from the bound geometries, and the row below fails the moment
-// the literal stops matching what the artifact says. Every other field above is derived, so this is the
-// single line in the resident account a host suite has to be told -- and it is a line with a check on it.
-constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
-
+// The resident inventory the shipped artifact's binding reports, in the shape this suite prices rows with.
+// One builder for every host guard in the tree (tests/models/qwen_image/vae_topology_fixture.h), so this
+// suite's goldens and tests/models/qwen_image/test_image_vae_topology.cpp's certified total cannot drift
+// apart: each field is a public derivation the binder also bills -- the dims' closed form for the
+// top-level uploads, image_block_bytes for the slot (with the FP8 RowScale scale planes), the committed
+// topology's stamped decoder bytes, the encoder operand table the binder binds from -- plus the tower
+// figure and the measured residue stamp, both owned by the artifact-backed suite.
 qi::ResidentLedger shipped_resident() {
-    qi::ResidentLedger r;
-    r.dit_top_level_bytes = expected_dit_top_level_bytes(shipped_dims());
-    r.block_slot_bytes    = qi::image_block_bytes(shipped_dims());
-    // The fixture stamps the topology with vae_decoder_resident_bytes over the committed document
-    // (tests/models/qwen_image/vae_topology_fixture.h), so reading the field IS reading the derivation --
-    // and the check below that the inventory's decoder field equals the stamp is the binder's own seam.
-    r.vae_decoder_bytes   = shipped_topology().weight_resident_bytes;
-    r.vae_encoder_bytes   = qi::vae_encoder_resident_bytes();
-    r.text_tower_bytes    = kShippedTextTowerBytes;
-    r.unmodeled_bytes     = qi::kImageResidentUnmodeledBytes;
+    qi::ResidentLedger r = qt::shipped_resident_ledger(shipped_dims(), shipped_topology());
     // Printed once, every field, bytes and MiB: when the certified row moves, this is the line that says
     // which field of the inventory moved it. Nothing in this suite prices a job without going through
     // here, so it is always present at a failing run.
