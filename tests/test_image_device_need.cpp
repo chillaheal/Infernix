@@ -140,9 +140,13 @@ qi::ResidentLedger shipped_resident() {
 qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
                                 std::uint32_t ref, std::uint32_t vision_tokens, bool with_vision,
                                 const qi::ResidentLedger* resident = nullptr) {
-    // Designated aggregate initialization, in declaration order: the request's last member is a
-    // reference with no default, so a field-by-field construction that forgot it would not even be a
-    // legal way to ask the question -- every row must say which artifact's decoder it is pricing.
+    // Designated aggregate initialization, in declaration order: the request's last TWO members are
+    // references with no default, so a field-by-field construction that forgot one would not even be a
+    // legal way to ask the question -- every row must say which artifact's decoder, and which artifact's
+    // binding's inventory, it is pricing. The inventory is a named object of this scope for the same
+    // reason: the request refers to it, and a temporary in the initializer would be gone by the time the
+    // row asks the ledger for its price.
+    const qi::ResidentLedger ledger = resident != nullptr ? *resident : shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(side, side),
         .dims            = test_dims(),
@@ -164,7 +168,7 @@ qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uin
         // reports -- a row that declared no resident bytes at all would be priced against weights that
         // exist, which is the under-billing this change exists to close. A caller that wants the
         // zero-inventory comparison passes its own ledger below.
-        .resident          = resident != nullptr ? *resident : shipped_resident(),
+        .resident          = ledger,
     };
     return qi::image_device_need(req);
 }
@@ -499,13 +503,14 @@ int main() {
     check(need_of(2048, 200, 0, 0) > 3ULL * shipped_topology().weight_resident_bytes,
           "the growing terms carry the large sizes");
 
+    const qi::ResidentLedger one_slot_ledger = shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = test_dims(),
         .text_tokens     = 200,
         .blocks_resident = 1,
         .vae             = shipped_topology(),
-        .resident        = shipped_resident(),
+        .resident        = one_slot_ledger,
     };
     const auto need = qi::image_device_need(req);
     check(need.total() == need.dit_activations + need.latent_and_velocity + need.resident_weights +
@@ -858,6 +863,8 @@ int main() {
                 ref_tokens += patches;
                 vision     += patches / 4U;
             }
+            // Named, because the request refers to the inventory and this row prices several of them.
+            const qi::ResidentLedger ledger = shipped_resident();
             const qi::ImageDeviceNeedRequest req{
                 .geometry          = qi::ImageGeometry::derive(768, 768),
                 .dims              = test_dims(),
@@ -869,7 +876,7 @@ int main() {
                 .reference_lanes   = static_cast<std::uint32_t>(refs.size()),
                 .reference_patches = billed_patches,
                 .vae               = shipped_topology(),
-                .resident          = shipped_resident(),
+                .resident          = ledger,
             };
             return qi::image_device_need(req);
         };
@@ -957,6 +964,11 @@ int main() {
         // words that name what is missing.
         const auto refused_lane = [](qi::VisionLaneDims dims, std::uint32_t patches,
                                      std::uint32_t lanes) -> std::string {
+            // The request's last two members are references with no default, so this row -- which asks
+            // only the request-shape question -- has to name an inventory too. A named object of this
+            // scope, exactly as need_struct above does it: the request refers to it, and a temporary in
+            // the initializer would be gone before the check reads it.
+            const qi::ResidentLedger ledger = shipped_resident();
             const qi::ImageDeviceNeedRequest req{
                 .geometry          = qi::ImageGeometry::derive(768, 768),
                 .dims              = test_dims(),
@@ -966,6 +978,7 @@ int main() {
                 .reference_lanes   = lanes,
                 .reference_patches = patches,
                 .vae               = shipped_topology(),
+                .resident          = ledger,
             };
             if (const auto bad = qi::check_image_device_need_request(req); bad.has_value()) {
                 return *bad;

@@ -118,7 +118,13 @@ qi::DiTDims certified_dims() {
 // drift apart.
 constexpr std::uint64_t kCertifiedShippedTotal = 5195863040ULL; // the ledger suite's own pin
 
-qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology) {
+// The certified canvas, priced against the topology the caller names AND the resident inventory the caller
+// owns. Both are references: the request refers to them, so the ledger is not a temporary this function
+// makes and returns through -- whoever asks for the price keeps the inventory alive for as long as the
+// request it prices. price_certified below is the one caller that does both at once, which is why the
+// suite's rows do not have to spell the builder out each time.
+qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology,
+                                       const qi::ResidentLedger& resident) {
     return qi::ImageDeviceNeedRequest{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = certified_dims(),
@@ -134,9 +140,19 @@ qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology) {
         // from the binding and refuses 500 image_need_unpriceable when it is empty). So a guard that leaves
         // it out certifies a route no admission would admit -- and gets a resident term of zero, which is
         // the defect this change closes. The shipped builder, with the decoder half taken from THE TOPOLOGY
-        // THIS ROW HANDS: that is what makes the gates below gates.
-        .resident        = qt::shipped_resident_ledger(certified_dims(), topology),
+        // THIS ROW HANDS: that is what makes the gates below gates. It is the CALLER's object, named in the
+        // signature, because the request holds a reference to it.
+        .resident        = resident,
     };
+}
+
+// The suite's one way to price a row: the certified canvas, the topology the caller names, and the
+// inventory that topology implies. The ledger is a local of THIS scope, so the request inside the call
+// refers to an object that lives as long as the call: a row cannot hand a request a ledger that dies with
+// the expression that built it, which is the lifetime a reference member forces you to think about.
+[[nodiscard]] qi::ImageDeviceNeed price_certified(const qi::VaeTopology& topology) {
+    const qi::ResidentLedger resident = qt::shipped_resident_ledger(certified_dims(), topology);
+    return qi::image_device_need(request_with(topology, resident));
 }
 
 // ---- the shipped family's certified geometry, row by row ----
@@ -426,7 +442,7 @@ void gate_ledger() {
     const qi::VaeTopology shipped = qt::qwen_image_2_1_topology();
     expect_shipped(shipped, "the shipped artifact document");
 
-    const auto shipped_need = qi::image_device_need(request_with(shipped));
+    const auto shipped_need = price_certified(shipped);
     std::printf("certified 768x768 text32 ref0: %llu bytes (vae_peak %llu MiB)\n",
                 static_cast<unsigned long long>(shipped_need.total()),
                 static_cast<unsigned long long>(shipped_need.vae_peak / qi::kImageMiB));
@@ -467,7 +483,7 @@ void gate_ledger() {
     // the stage vector it is handed, and that walk does not consult the operand table.
     foreign.weight_resident_bytes = 0;
 
-    const auto other = qi::image_device_need(request_with(foreign));
+    const auto other = price_certified(foreign);
     std::printf("foreign 768x768 text32 ref0: %llu bytes (vae_peak %llu MiB)\n",
                 static_cast<unsigned long long>(other.total()),
                 static_cast<unsigned long long>(other.vae_peak / qi::kImageMiB));
@@ -499,7 +515,7 @@ void gate_ledger() {
     heavier.final_channels    = 216 + 4;
     heavier.denorm_elements   = 24;
     heavier.weight_resident_bytes = qi::vae_decoder_resident_bytes(heavier); // its binding's stamp
-    const auto heavier_need = qi::image_device_need(request_with(heavier));
+    const auto heavier_need = price_certified(heavier);
     std::printf("heavier 768x768 text32 ref0: %llu bytes (vae_peak %llu MiB)\n",
                 static_cast<unsigned long long>(heavier_need.total()),
                 static_cast<unsigned long long>(heavier_need.vae_peak / qi::kImageMiB));
@@ -536,7 +552,7 @@ void gate_ledger() {
     // double takes its side down with it.
     qi::VaeTopology wide_final = shipped;
     wide_final.final_channels = shipped.final_channels + 100000U;
-    const auto wide_final_need = qi::image_device_need(request_with(wide_final));
+    const auto wide_final_need = price_certified(wide_final);
     check(wide_final_need.vae_peak ==
               static_cast<std::uint64_t>(wide_final.final_channels) * 768ULL * 768ULL * 2ULL &&
               wide_final_need.vae_peak > shipped_need.vae_peak,
@@ -544,7 +560,7 @@ void gate_ledger() {
           "it the high-water, at its own channel count on the full pixel canvas");
     qi::VaeTopology one_doubling = shipped;
     one_doubling.up_stages[3].doubles_side = false; // the third upsampler is switched off
-    const auto one_doubling_need = qi::image_device_need(request_with(one_doubling));
+    const auto one_doubling_need = price_certified(one_doubling);
     check(one_doubling_need.vae_peak == 3ULL * 576ULL * 384ULL * 384ULL * 2ULL &&
               one_doubling_need.vae_peak == 509607936ULL,
           "the decoder's high-water follows the stages the graph would double: with one upsample missing "

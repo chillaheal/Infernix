@@ -460,11 +460,14 @@ set_tests_properties(infernix_image_dit_weights_test PROPERTIES SKIP_RETURN_CODE
 # planes; the decoder bytes must be the topology's stamp and the operand table's figure at once; the
 # encoder bytes must equal the table the binder binds from; the tower must be the embedding table plus one
 # streamed layer. These are also the figures tests/test_image_device_need.cpp pins for its certified rows,
-# so a host literal that drifts from the container fails here. Skips (77) without INFERNIX_TEST_ARTIFACT /
-# when absent. No GPU, no server, no device allocation.
+# and the suite asserts the two constants the host fixture's shipped inventory fills from -- its
+# kShippedTextTowerBytes and the unmodeled stamp -- against the computed fields, so a host literal that drifts
+# from the container fails HERE, naming both numbers. It includes vae_topology_fixture.h for that, which is
+# why it needs infernix::json (the fixture reads the committed decoder document). Skips (77) without
+# INFERNIX_TEST_ARTIFACT / when absent. No GPU, no server, no device allocation.
 infernix_add_op_test(infernix_image_resident_ledger_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_resident_ledger.cpp"
-  LIBRARIES infernix_qwen_image)
+  LIBRARIES infernix_qwen_image infernix::json)
 set_tests_properties(infernix_image_resident_ledger_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Production pipeline-entry gate (task #13 step 3): bind_image_vae resolves all 128 direct-BF16

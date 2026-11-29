@@ -254,14 +254,19 @@ struct ImageDeviceNeedRequest {
     // binding never ran cannot be admitted at all.
     const VaeTopology& vae;
     // The resident inventory the SAME artifact's binding reported (ResidentLedger above): the bytes the
-    // lane keeps on the device for the whole job, per bound object. A value, not a reference, because the
-    // admission walk prices a dozen canvases from one reading of the artifact and the ledger is that
-    // reading's other half -- it is filled once, beside the topology above, and passed down the walk.
-    // Default-constructible so a host test can price a job against a declared inventory; that is not a
-    // licence to admit one, and image_need_bytes refuses an all-zero ledger (total() == 0) exactly as it
-    // refuses a lane with no declared plane. Together with `vae` above these are the artifact's two
-    // answers an admission is allowed to reserve against; a job whose binding never ran has neither.
-    ResidentLedger resident;
+    // lane keeps on the device for the whole job, per bound object. A reference with no default, on the
+    // precedent of `vae` directly above and for the same reason: the caller cannot hand in a copy that
+    // drifted from the binding's answer, and every construction site is forced by the compiler to say
+    // which artifact's inventory it prices. That compile-time force is the point. Taken by value with a
+    // default, a site that forgot to thread the ledger built, and the omission surfaced as an all-zero
+    // resident term -- a refusal only at runtime (image_need_bytes rejects total() == 0 with 500
+    // image_need_unpriceable, a host golden moves) after the admission had already been asked. It is the
+    // caller's object for as long as the request: serve reads it once beside the topology and carries that
+    // one reading down the canvas walk (src/serve/image_generation_service.cpp), and every host suite binds
+    // a named lvalue, so no request in the tree refers to a ledger that died with the expression that made
+    // it. Together with `vae` these are the artifact's two answers an admission may reserve against; a job
+    // whose binding never ran has neither, and cannot build one.
+    const ResidentLedger& resident;
 };
 
 struct ImageDeviceNeed {

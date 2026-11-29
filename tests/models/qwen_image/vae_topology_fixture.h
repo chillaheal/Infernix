@@ -126,13 +126,24 @@ namespace infernix::tests::qwen_image {
            ctx * 2ULL;                                        // txt_in_norm   bf16 [context_in]
 }
 
-// The one host-visible literal in the resident account. The tower's resident roles are its dequantized
-// embedding table, its final norm and ONE layer (text_tower.cu streams a layer at a time into the same live
-// set), and their shapes come from the artifact's "text" component config -- vocab 151936, GQA 32/8 heads,
-// a 12288-wide MLP -- which is NOT committed under tests/ (the vae and scheduler documents are; this one is
-// not). So no host guard can derive it, and it is stated here with an owner: the artifact-backed suite
-// opens the container, binds the tower through the production binder, computes the field from the bound
-// geometries, and fails naming both numbers the moment this figure stops matching the artifact.
+// The tower's bytes, stated as a literal because no host guard can derive them: the resident roles are the
+// dequantized embedding table, the final norm and ONE layer (text_tower.cu streams a layer at a time into the
+// same live set), and their shapes come from the artifact's "text" component config -- vocab 151936, GQA 32/8
+// heads, a 12288-wide MLP -- which is NOT committed under tests/ (the vae and scheduler documents are; this
+// one is not). So the figure is stated here, and it is CHECKED there:
+// tests/models/qwen_image/test_image_resident_ledger.cpp includes this header, binds the tower from the real
+// container through the production binder, computes the field from the bound geometries, and asserts
+// ledger.text_tower_bytes == qt::kShippedTextTowerBytes -- so a literal that stops matching the artifact
+// fails THAT suite, naming the field and both numbers. The two host suites' goldens move with a stale
+// literal, but that is a symptom and not the check: the check is the assertion in the artifact-backed suite,
+// and without it the figure below is a number nothing verifies.
+//
+// The other constant shipped_resident_ledger fills from is qi::kImageResidentUnmodeledBytes (production code,
+// models/qwen_image/image_weights.h) -- the measured residue of the route, bytes this build allocates that no
+// stored geometry names. It is pinned the same way: the same artifact-backed suite asserts
+// ledger.unmodeled_bytes == qi::kImageResidentUnmodeledBytes. Between the two assertions, every figure the
+// host suites bill weights with is either a public derivation they re-run themselves or a constant the
+// container is made to answer for.
 inline constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
 
 // The shipped family's resident inventory at the given DiT dims and decoder topology. Every field is the

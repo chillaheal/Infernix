@@ -4,10 +4,15 @@
 // geometry of every object the binding bound -- and not the 3072 MiB constant this change retired.
 //
 // What this suite is the only witness of:
-//   * the numbers. tests/test_image_device_need.cpp prices its certified rows from a resident inventory
-//     it builds from the committed decoder document plus the figures pinned here, so this is where those
-//     figures are tied to the container. A literal there that stops matching what the artifact says fails
-//     HERE, naming the field and both numbers.
+//   * the numbers the host suites cannot derive. Their certified rows are priced from ONE builder,
+//     qt::shipped_resident_ledger (tests/models/qwen_image/vae_topology_fixture.h), and every field of it
+//     is a public derivation the assertions below re-run on the container -- image_block_bytes, the decoder
+//     operand table, the encoder operand table, the closed form over the dims -- except two figures it takes
+//     from a constant: the tower's bytes (qt::kShippedTextTowerBytes, because the text component's config is
+//     not committed under tests/) and the unmodeled stamp (qi::kImageResidentUnmodeledBytes, because no
+//     stored geometry names those bytes). Both are asserted against the computed field below, naming the
+//     field and both numbers, so a stale literal fails HERE -- not as a host golden that moved by 777 MiB
+//     with nothing saying why.
 //   * the representation. Every FP8 RowScale role has to be billed as [codes][one BF16 scale per row], the
 //     bytes Buf::alloc is handed for it. An inventory that read the stored size instead is short by every
 //     scale plane, which is the under-billing this task closes, and the scale-plane assertions below are
@@ -24,6 +29,9 @@
 #include "artifact/reader.h"
 #include "models/qwen_image/image_device_need.h"
 #include "models/qwen_image/image_weights.h"
+// The host suites' shipped inventory builder and the two constants it fills from. This suite is what ties
+// them to the container, so it includes the header it checks rather than carrying a copy of the figures.
+#include "models/qwen_image/vae_topology_fixture.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -33,6 +41,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace qt = infernix::tests::qwen_image;
 
 namespace {
 
@@ -189,6 +199,17 @@ int main() {
             fp8_bytes(tower.dims.hidden, tower.dims.intermediate) +                        // down
             2ULL * tower.dims.hidden * 2ULL;                              // the two layer norms
         require_eq(ledger.text_tower_bytes, want_tower, "text_tower_bytes");
+        // ...and the figure the host suites bill with is THAT figure. Both host suites price their
+        // certified rows from qt::shipped_resident_ledger, whose tower field is this literal, and the text
+        // component's config is not committed under tests/, so they cannot derive it -- they take it on
+        // trust, and this is where the trust is paid for. A literal that stops matching the container
+        // fails here, naming the field and both numbers; the host goldens moving by 777 MiB is the symptom
+        // this check exists to explain, not the check.
+        require_eq(ledger.text_tower_bytes, qt::kShippedTextTowerBytes,
+                   "text_tower_bytes against the host fixture literal "
+                   "tests/models/qwen_image/vae_topology_fixture.h::kShippedTextTowerBytes, which "
+                   "tests/test_image_device_need.cpp and tests/models/qwen_image/"
+                   "test_image_vae_topology.cpp price every certified row from");
 
         // (g) The inventory is the sum of its parts, and the slot is not inside it: a two-slot route pays
         // for two, not three.
@@ -203,6 +224,13 @@ int main() {
         // produces for the shipped route has to be the bytes the artifact accounts for, plus the one
         // measured stamp, and the stamp is what the old 3072 MiB left over once the artifact's own bytes
         // were counted. Printed so the cert re-pin (task 5) can read the figure off a run.
+        // The stamp is asserted, not just printed, for the same reason as the tower's figure: the host
+        // fixture's shipped inventory fills unmodeled_bytes from this very constant, so the two host suites
+        // bill every certified row with it. compute_resident_ledger stamps the field from production code
+        // (image_weights.cpp), which is where a drift between the stamp the ledger reports and the stamp the
+        // host suites price with would first show up as a moved golden.
+        require_eq(ledger.unmodeled_bytes, kImageResidentUnmodeledBytes,
+                   "unmodeled_bytes against the single measured stamp the host fixture bills with");
         const std::uint64_t resident_term =
             ledger.inventory_bytes() + kImageResidentBlocks * ledger.block_slot_bytes;
         report("resident_weights (2 slots)", resident_term);

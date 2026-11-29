@@ -113,7 +113,19 @@ int main() {
         // what the ledger's vision term is derived from, so the row reserves for the ViT the artifact
         // actually ships rather than for a number written into the header.
         VisionWeights vision = bind_image_vision(binder);
+        // Bound for the resident inventory below: the prompt tower a job binds beside the DiT and the VAE.
+        // Plan-building only, as in serve's ledger provider (image_generation_service.cpp), and it is the
+        // reason the tower's bytes can be priced from bound geometry instead of from a number this file
+        // writes: the request's resident term is a reference with no default, so a row that left it out
+        // would not be a legal request at all.
+        TextTowerWeights tower = bind_text_encoder(binder);
         (void)std::move(binder).finish();
+
+        // The resident half of the prediction, from the same binding the row runs: the bytes the lane keeps
+        // on the card for the job's lifetime, per bound object. With the retired 3072 MiB constant gone, a
+        // prediction that declared no inventory would reserve nothing for weights that then occupy the
+        // device, and the measured peak would outrun it by exactly the resident term.
+        const ResidentLedger resident_ledger = compute_resident_ledger(reader, dit, vae, tower);
 
         const auto lane_of = [](const VisionDims& v) {
             VisionLaneDims out;
@@ -220,6 +232,10 @@ int main() {
                 .blocks_resident = kImageResidentBlocks, // same symbol the serving layer and the
                              // pipeline's CopyLane assert; the calibration was measured at this value
                 .vae             = vae.topology,
+                // The inventory THIS binding reported, referenced not copied: the ledger lives beside the
+                // binding above for as long as the request does, and the field has no default, so the row
+                // has to say which artifact's weights it predicts a peak for.
+                .resident        = resident_ledger,
             };
             if (c.vit) {
                 // The reference's vision tokens are the prompt here: 4096 patches merge to 1024 rows,
