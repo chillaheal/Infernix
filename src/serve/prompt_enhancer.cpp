@@ -6,7 +6,11 @@
 #include <httplib.h>
 
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <exception>
+#include <limits>
+#include <thread>
 #include <utility>
 
 namespace infernix::serve {
@@ -18,6 +22,17 @@ constexpr std::string_view kFailedCode        = "image_prompt_enhancer_failed";
 constexpr std::string_view kFieldParam        = "prompt_enhance";
 constexpr std::size_t kMaxRewrittenPrompt     = 8000;
 constexpr std::chrono::milliseconds kHealthBound{2000};
+
+// The reservation the sidecar's own release loop is satisfied with -- pe_worker.py
+// RELEASE_FLOOR_MIB, mirrored here because serve has to stop waiting somewhere and the worker's floor
+// is the only honest number to stop at. See PromptEnhancer::unload() for why it waits at all.
+constexpr std::int64_t kEnhancerReleaseFloorMiB = 256;
+constexpr std::chrono::milliseconds kReleasePoll{100};
+// Bounded on purpose: watch_parent() acts on a respawn up to its 5 s tick plus a 1 s drain after
+// /unload answered, so the honest cover is a few seconds, not forever. A sidecar wedged past this
+// leaves the route exactly where it was before -- the picture's own net over the DELIVERED bytes is
+// what refuses, and the worker's idle timer stays the last backstop.
+constexpr std::chrono::milliseconds kReleaseWaitBound{15000};
 
 [[noreturn]] void bad_answer(const std::string& reason) {
     throw ApiException{ApiError{500, "server_error",
@@ -240,6 +255,43 @@ struct Endpoint {
                                     std::string(kFieldParam), std::string(kFailedCode)}};
     }
 }
+
+// Reads one number out of the worker's own words, or `absent` when the field is missing or is not a
+// number. The worker answers these fields with -1 when it has no CUDA context to measure, which is
+// exactly the caller's "holds nothing", so a missing field and a negative one must not be confused
+// with a crash.
+[[nodiscard]] std::int64_t number_or(const RequestJson& reply, const char* field,
+                                     const std::int64_t absent) {
+    try {
+        if (!reply.is_object() || !reply.contains(field) || !reply.at(field).is_number()) {
+            return absent;
+        }
+        return reply.at(field).get<std::int64_t>();
+    } catch (const std::exception&) {
+        return absent;
+    }
+}
+
+// What the sidecar's own /health says this process still has on the card: torch.cuda.memory_reserved()
+// -- the bytes nothing but its CUDA context can hand back. A sidecar that is not there to ask, a body
+// that is not JSON and a worker that never imported torch (which is what a respawned process answers)
+// are all zero here, because to serve they all mean the same thing: this process holds nothing the
+// picture cannot have.
+[[nodiscard]] std::int64_t reserved_by_the_sidecar(const std::string& base_url,
+                                                   const std::chrono::milliseconds bound) {
+    try {
+        const Endpoint endpoint = split_endpoint(base_url);
+        httplib::Client client(endpoint.host, endpoint.port);
+        client.set_connection_timeout(bound);
+        client.set_read_timeout(bound);
+        const auto result = client.Get("/health");
+        if (!result || result->status < 200 || result->status >= 300) { return 0; }
+        const auto reply = RequestJson::parse(result->body);
+        return number_or(reply, "reserved_mib", 0);
+    } catch (const std::exception&) {
+        return 0;                                          // silence is a card with nothing on it
+    }
+}
 } // namespace
 
 bool PromptEnhancer::healthy() const {
@@ -279,8 +331,40 @@ void PromptEnhancer::load() const {
     (void)post("/load", RequestJson::object());
 }
 
+// Do not return from this until the card is actually back.
+//
+// The rewriter is a separate process (tools/prompt_enhancer/pe_worker.py), and the only thing that
+// takes its bytes off the card is its CUDA context dying. /unload is its best effort: it drops the
+// model, undoes the patches, collects twice, empties its cache and -- when a block still survives --
+// sets _respawn and lets watch_parent() replace the process image AFTER the answer has gone out
+// (pe_worker.py:735-779, :1136-1163). So the reply that says "ok, loaded: false" can precede the
+// release by up to its 5 s tick plus a 1 s drain.
+//
+// Serving the picture immediately after that reply is what made this fail. Measured 2026-11-29 on the
+// RTX 5090 with the quantized rewriter: the rewrite ran (~7 min), /unload answered ok, and the
+// picture's own admission refused with "the image job needs 4752 MiB; the model can yield 5312 MiB
+// with 0 MiB already free" -- every one of those MiB accounted for by segments the sidecar's dying
+// context still owned. The route's Releaser (image_generation_service.cpp:1113-1120) promises the
+// card to the picture; a promise that is true only after the fact is the bug, not the gate.
+//
+// The worker tells serve when it is done (reserved_mib/allocated_mib in the /unload reply), so the
+// normal case costs nothing extra; only a release that did not land turns into a bounded poll on
+// /health, which a respawn answers as soon as the new image is up -- or by being gone, which is the
+// same answer. Going past the bound is not a failure here: the picture's net over the DELIVERED bytes
+// is the check that refuses, fail-closed, and the worker's idle timer remains the backstop.
 void PromptEnhancer::unload() const {
-    (void)post("/unload", RequestJson::object());
+    const auto reply = post("/unload", RequestJson::object());
+    if (number_or(reply, "reserved_mib", std::numeric_limits<std::int64_t>::max()) <=
+            kEnhancerReleaseFloorMiB &&
+        number_or(reply, "allocated_mib", std::numeric_limits<std::int64_t>::max()) <=
+            kEnhancerReleaseFloorMiB) {
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + kReleaseWaitBound;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (reserved_by_the_sidecar(base_url_, kHealthBound) <= kEnhancerReleaseFloorMiB) { return; }
+        std::this_thread::sleep_for(kReleasePoll);
+    }
 }
 
 EnhancerAnswer PromptEnhancer::rewrite(const std::string& prompt,

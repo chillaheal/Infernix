@@ -1,20 +1,24 @@
 // The prompt enhancer's contract, host-side: what an answer from Qwen/Qwen-Image-2.1-PE-I2I must look
-// like before the route trusts it, and what the client says when the sidecar is not there. No GPU, no
-// worker process -- the rules under test are the shipped system prompt's own
-// (image-edit/refs/q21_system_prompt_edit.txt:185-192) and the refusal the route owes a client that
-// asked for a rewriter this deployment does not have.
+// like before the route trusts it, what the client says when the sidecar is not there, and when serve
+// may treat the card as its own again after a rewrite. No GPU, no worker process -- the rules under
+// test are the shipped system prompt's own (image-edit/refs/q21_system_prompt_edit.txt:185-192), the
+// refusal the route owes a client that asked for a rewriter this deployment does not have, and the
+// handover the next image job depends on (src/serve/prompt_enhancer.cpp, unload()).
 
 #include "serve/openai_images.h"
 #include "serve/prompt_enhancer.h"
 #include "serve/request.h"
 #include "serve/request_json.h"
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -189,6 +193,144 @@ int test_a_configured_but_silent_sidecar_is_still_the_documented_503() {
                       "load on a silent sidecar is the 503");
     failures += check(refused.message.find("pe_worker.py") != std::string::npos,
                       "the message names the thing to start");
+    // Unload travels the same road as load: a sidecar that is not there is the documented 503 that
+    // the route's Releaser swallows, not a hang and not a different contract.
+    const auto silent_unload = api_error([&] { silent.unload(); });
+    failures += check(silent_unload.status == 503 &&
+                          silent_unload.code == "image_prompt_enhancer_unavailable",
+                      "unload on a silent sidecar is the 503, not a wait");
+    return failures;
+}
+
+// The release the picture is promised. A rewrite leaves ~12 GiB of the card inside the WORKER's CUDA
+// context, and the only thing that takes those bytes back is the context dying -- so the /unload reply
+// can precede the release, and serve's next act is the picture's own admission, which measures what
+// the driver has free. Measured 2026-11-29: the rewrite ran, /unload answered ok, and the edit was
+// refused with "the image job needs 4752 MiB; the model can yield 5312 MiB with 0 MiB already free".
+// What these cases pin is WHEN serve stops treating the card as its own: not on the reply, on the
+// bytes.
+//
+// The fake speaks the same wire the real client speaks (httplib is the library on both ends), and the
+// numbers are the worker's own /unload and /health fields. What it was ASKED is counted, because the
+// claim under test is about how long serve asks.
+class FakeSidecar {
+public:
+    FakeSidecar(const std::int64_t unload_reserved, const std::int64_t unload_allocated,
+                const std::int64_t health_reserved, const int gone_after_health_polls)
+        : unload_reserved_(unload_reserved), unload_allocated_(unload_allocated),
+          health_reserved_(health_reserved), gone_after_(gone_after_health_polls) {
+        server_.Post("/unload", [this](const httplib::Request&, httplib::Response& response) {
+            ++unload_hits_;
+            response.set_content(Json{{"ok", true},
+                                       {"loaded", false},
+                                       {"was_loaded", true},
+                                       {"reserved_mib", unload_reserved_},
+                                       {"allocated_mib", unload_allocated_}}
+                                     .dump(), "application/json");
+        });
+        server_.Get("/health", [this](const httplib::Request&, httplib::Response& response) {
+            const int hit = ++health_hits_;
+            // Strictly greater: the poll that FINDS the respawn is itself a poll the release had to
+            // wait for, so a case that says "gone after 5" must be polled at least six times.
+            const std::int64_t reserved =
+                (gone_after_ > 0 && hit > gone_after_) ? -1 : health_reserved_;
+            response.set_content(Json{{"ok", true},
+                                       {"state", "unloaded"},
+                                       {"loaded", false},
+                                       {"reserved_mib", reserved}}
+                                     .dump(), "application/json");
+        });
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        if (port_ > 0) {
+            listener_ = std::thread([this] { server_.listen_after_bind(); });
+            server_.wait_until_ready();
+        }
+    }
+
+    ~FakeSidecar() {
+        if (port_ > 0) {
+            server_.stop();
+            if (listener_.joinable()) { listener_.join(); }
+        }
+    }
+
+    [[nodiscard]] bool up() const noexcept { return port_ > 0; }
+    [[nodiscard]] std::string url() const { return "127.0.0.1:" + std::to_string(port_); }
+    [[nodiscard]] int health_hits() const { return health_hits_.load(); }
+    [[nodiscard]] int unload_hits() const { return unload_hits_.load(); }
+
+private:
+    httplib::Server server_;
+    std::thread listener_;
+    std::atomic<int> health_hits_{0};
+    std::atomic<int> unload_hits_{0};
+    std::int64_t unload_reserved_ = 0;
+    std::int64_t unload_allocated_ = 0;
+    std::int64_t health_reserved_ = 0;
+    int gone_after_ = 0;
+    int port_ = 0;
+};
+
+constexpr std::int64_t kStuckReservedMiB = 12000;        // what a rewrite leaves on the card
+constexpr std::int64_t kLiveMiB = 4700;                  // and cannot collect: the lm_head family
+constexpr std::chrono::milliseconds kEnhancerTimeout{5000};
+
+int test_the_release_that_landed_needs_no_waiting() {
+    int failures = 0;
+    const FakeSidecar sidecar(/* /unload says */ 12, /* allocated */ 0,
+                              /* /health says */ 12, /* respawn */ 0);
+    failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
+    if (!sidecar.up()) { return failures; }
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const auto started = std::chrono::steady_clock::now();
+    enhancer.unload();
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    failures += check(sidecar.unload_hits() == 1, "the release is asked for once");
+    failures += check(sidecar.health_hits() == 0,
+                      "a sidecar that says the card is back is not polled");
+    failures += check(took < std::chrono::seconds(1), "and serve does not wait on it");
+    return failures;
+}
+
+int test_serve_waits_for_the_respawn_that_actually_returns_the_card() {
+    int failures = 0;
+    // The measured case: /unload answers ok while 12 GiB stays reserved, and the worker's respawn
+    // takes the bytes with its context -- which is what the next image job needs.
+    const FakeSidecar sidecar(kStuckReservedMiB, kLiveMiB, kStuckReservedMiB, /* gone after */ 5);
+    failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
+    if (!sidecar.up()) { return failures; }
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const auto started = std::chrono::steady_clock::now();
+    enhancer.unload();
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    failures += check(sidecar.health_hits() >= 6,
+                      "an ok that still reports the card spoken for is not the end of the release");
+    failures += check(took >= std::chrono::milliseconds(300),
+                      "serve waited for the bytes rather than reading the first poll as done");
+    failures += check(took < std::chrono::seconds(5),
+                      "and it went on as soon as they came back");
+    return failures;
+}
+
+int test_a_sidecar_that_keeps_the_card_does_not_pin_serve() {
+    int failures = 0;
+    const FakeSidecar sidecar(kStuckReservedMiB, kLiveMiB, kStuckReservedMiB, /* never */ 0);
+    failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
+    if (!sidecar.up()) { return failures; }
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const auto started = std::chrono::steady_clock::now();
+    enhancer.unload();                                        // must come back on its own
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started);
+    // The picture's own net over the DELIVERED bytes is what refuses a job this leaves short, so the
+    // wait is an attempt, not a gate -- and an attempt has to end. Costs this suite its 15 s; that is
+    // the bound it is pinning.
+    failures += check(took >= std::chrono::milliseconds(300), "it polled instead of giving up");
+    failures += check(took < std::chrono::seconds(25),
+                      "a wedged sidecar is waited on for a bounded time, not forever");
+    failures += check(sidecar.health_hits() >= 50, "the bound was spent polling, not sleeping");
     return failures;
 }
 
@@ -214,6 +356,9 @@ int main() {
     failures += test_the_canvas_answer_is_checked_against_what_the_request_carries();
     failures += test_says_so_when_there_is_no_enhancer();
     failures += test_a_configured_but_silent_sidecar_is_still_the_documented_503();
+    failures += test_the_release_that_landed_needs_no_waiting();
+    failures += test_serve_waits_for_the_respawn_that_actually_returns_the_card();
+    failures += test_a_sidecar_that_keeps_the_card_does_not_pin_serve();
     failures += test_a_malformed_enhancer_url_is_refused_not_guessed();
     if (failures != 0) {
         std::cerr << failures << " check(s) failed\n";
