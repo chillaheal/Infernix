@@ -224,13 +224,20 @@ int main() {
         // produces for the shipped route has to be the bytes the artifact accounts for, plus the one
         // measured stamp, and the stamp is what the old 3072 MiB left over once the artifact's own bytes
         // were counted. Printed so the cert re-pin (task 5) can read the figure off a run.
-        // The stamp is asserted, not just printed, for the same reason as the tower's figure: the host
-        // fixture's shipped inventory fills unmodeled_bytes from this very constant, so the two host suites
-        // bill every certified row with it. compute_resident_ledger stamps the field from production code
-        // (image_weights.cpp), which is where a drift between the stamp the ledger reports and the stamp the
-        // host suites price with would first show up as a moved golden.
+        // The stamp is asserted for a NARROWER reason than the tower's figure above, and the difference is
+        // the point. The tower's bytes are derivable from bound geometry, so :208 is a real cross-check
+        // against the fixture's literal. This stamp's VALUE cannot be checked from the container at all:
+        // it is the measured residue of the route -- bytes this build allocates that no stored geometry
+        // names -- so nothing here can answer for the number, and the cert's measured peak (task 5) is its
+        // only evidence. What this check is, is a tripwire on the WIRING: compute_resident_ledger stamps
+        // the field from kImageResidentUnmodeledBytes (image_weights.cpp:866), so the ledger's own
+        // unmodeled term is that constant by construction, and an as-is equality check on the value is
+        // vacuous. It earns its place by failing when production stops stamping the field -- zeroing the
+        // term, deriving it from geometry, moving it out of the inventory, renaming the constant -- which
+        // would otherwise surface as a host golden that moved by the stamp's bytes with nothing naming it.
         require_eq(ledger.unmodeled_bytes, kImageResidentUnmodeledBytes,
-                   "unmodeled_bytes against the single measured stamp the host fixture bills with");
+                   "unmodeled_bytes is still stamped from kImageResidentUnmodeledBytes (a wiring check: "
+                   "the figure itself is a measurement, not an artifact-derived quantity)");
         const std::uint64_t resident_term =
             ledger.inventory_bytes() + kImageResidentBlocks * ledger.block_slot_bytes;
         report("resident_weights (2 slots)", resident_term);

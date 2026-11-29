@@ -140,10 +140,13 @@ namespace infernix::tests::qwen_image {
 //
 // The other constant shipped_resident_ledger fills from is qi::kImageResidentUnmodeledBytes (production code,
 // models/qwen_image/image_weights.h) -- the measured residue of the route, bytes this build allocates that no
-// stored geometry names. It is pinned the same way: the same artifact-backed suite asserts
-// ledger.unmodeled_bytes == qi::kImageResidentUnmodeledBytes. Between the two assertions, every figure the
-// host suites bill weights with is either a public derivation they re-run themselves or a constant the
-// container is made to answer for.
+// stored geometry names. It is NOT pinned the same way as the tower's figure, and it cannot be: the
+// artifact-backed suite's assertion on it (test_image_resident_ledger.cpp, (h)) compares the field against
+// the very constant production stamps it from, so it is a tripwire on the wiring -- that the ledger still
+// carries the stamp -- and no evidence for the number, whose only support is the measurement behind it and
+// the cert's measured peak. Between the two assertions, then, every figure the host suites bill weights
+// with is a public derivation they re-run themselves, a constant the container is made to answer for, or
+// this one stamp, which is a measurement.
 inline constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
 
 // The shipped family's resident inventory at the given DiT dims and decoder topology. Every field is the
