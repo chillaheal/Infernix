@@ -384,10 +384,64 @@ std::uint64_t host_block_cache_bytes(const artifact::Reader& reader, const DiTWe
 // describe the head this kernel can rotate, instead of uploading a table the Op would misread.
 constexpr std::size_t kRopeC64HeadRowFloats = 128;
 
+std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& vae,
+                                       const ImageJobInputs& inputs) {
+    // Every number the peak is derived from, read off the job the caller is about to run: the rows are
+    // the embed payloads divided by the bound hidden width, the reference's tokens are its latent block
+    // divided by image_in, and its widest plane is the widest grid it carries (one latent token per
+    // 16x16 tile, which is the same count the serving layer bills the ViT lane at). The vision token
+    // count is the reference's tokens over four, which is the x4 invariant the joint assembly asserts
+    // (joint_layout.cpp:41-47) -- the pipeline cannot be handed a reference whose pads do not expand to
+    // exactly its own latent block, and a job whose grids disagree throws its own host-side gate.
+    const ImageGeometry geometry = ImageGeometry::derive(inputs.height_px, inputs.width_px);
+    const std::size_t hidden = dit.dims.hidden;
+    const std::size_t cin    = dit.dims.image_in;
+    const std::uint32_t text_tokens =
+        hidden != 0 ? static_cast<std::uint32_t>(inputs.prompt_embeds.size() / hidden) : 0U;
+    const std::uint32_t negative_tokens =
+        hidden != 0 ? static_cast<std::uint32_t>(inputs.negative_prompt_embeds.size() / hidden) : 0U;
+    const std::uint32_t ref_tokens =
+        cin != 0 ? static_cast<std::uint32_t>(inputs.ref_latents.size() / cin) : 0U;
+    std::uint64_t widest_plane = 0ULL;
+    for (const auto& grid : inputs.ref_grids) {
+        const std::uint64_t patches = static_cast<std::uint64_t>(grid.first) * grid.second;
+        if (patches > widest_plane) { widest_plane = patches; }
+    }
+    // The peak is an activation question: no weight byte of the account enters it, so a caller with no
+    // binding to ask prices the same figure over an empty inventory.
+    const ResidentLedger no_inventory{};
+    const ImageDeviceNeedRequest req{
+        .geometry          = geometry,
+        .dims              = dit.dims,
+        .text_tokens       = text_tokens,
+        .negative_tokens   = negative_tokens,
+        .ref_tokens        = ref_tokens,
+        .vision_tokens     = ref_tokens / 4U,
+        .reference_lanes   = static_cast<std::uint32_t>(inputs.ref_grids.size()),
+        .reference_patches = static_cast<std::uint32_t>(widest_plane),
+        .vae               = vae.topology,
+        .resident          = no_inventory,
+    };
+    return image_device_predicted_peak(req);
+}
+
 GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, const VaeWeights& vae,
-                             const ImageJobInputs& inputs, cudaStream_t stream,
+                             const ImageJobInputs& inputs, std::uint64_t predicted_peak_bytes,
+                             cudaStream_t stream,
                              ImageJobProgressView* progress,
                              std::function<void(const std::string&)> log_line) {
+    // The committed reservation arrives before anything is allocated: a job with no named peak is a job
+    // whose admission reserved nothing for its largest allocation, and the alternative to refusing here is
+    // the deployed failure -- discovering the shortage 17 minutes into the loop, in the lane's own
+    // allocator, after every step was paid for. Refused before the first ledger query and before any CUDA
+    // allocation, beside the schedule and rope gates.
+    if (predicted_peak_bytes == 0) {
+        throw std::invalid_argument(
+            "image job: the admission handed this job no predicted peak to reserve, so nothing was booked "
+            "for its largest single allocation: the serving layer prices ImageDeviceNeed::predicted_peak "
+            "at the canvas it admits the job on and passes it here, and a caller with no admission derives "
+            "it with predicted_peak_bytes_for");
+    }
     // The schedule gate, first statement of the job: the six constants are the artifact's own and only
     // bind_dit produces them, so a set that was never read is the zero-initialised one -- an artifact
     // that said nothing about the denoise scheme. Nothing may be drawn with such a schedule and there is
@@ -660,6 +714,31 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
         Uploaded tnorm = upload_ref(reader, dit.txt_in_norm);
         d_tnorm = std::move(tnorm.buf);
     }
+    // The admission's committed reservation: the job's largest single allocation, at the number the
+    // serving layer priced when it admitted this canvas (run_image_job's `predicted_peak_bytes`, from
+    // ImageDeviceNeed::predicted_peak), taken HERE -- at the same point the rope table is allocated,
+    // before the first DiT step -- and held for the whole draw.
+    //
+    // Why it is taken early and not where it is used: the deployed 2048x2048/40-step job died 1043 s in,
+    // on exactly this allocation, with 9199 MiB of the lane already live and 878 MiB of 32579 MiB left to
+    // the driver -- the ceiling the admission reserved had been spent by the loop's own buffers, and the
+    // peak the lane asked for last was the byte nobody had booked. Allocating it first makes the ceiling
+    // test the whole job has to survive: a job that cannot pay for its own peak fails in its first second,
+    // inside the interlude that can still restore the LLM cleanly, and the serving layer's own entry
+    // assertion refuses the same shape before the first step (src/serve/image_generation_service.cpp).
+    // It is held to the end because the ledger bills it as living beside the loop's steady state: the
+    // term is summed into the admitted total for exactly that reason, so the bytes are reserved, not
+    // hoped for, from the moment the job begins.
+    Buf d_peak;
+    {
+        d_peak.alloc(static_cast<std::size_t>(predicted_peak_bytes));
+        if (log_line) {
+            log_line("image job: peak reservation | " +
+                     std::to_string(predicted_peak_bytes / (1024ULL * 1024ULL)) +
+                     " MiB taken before the first step, held for the job");
+        }
+    }
+
     std::vector<std::pair<int, int>> ref_grids_i;
     for (const auto& g : inputs.ref_grids) ref_grids_i.emplace_back(static_cast<int>(g.first), static_cast<int>(g.second));
     // The joint rope table. The text-to-image route asks the host rope module for it; the edit route

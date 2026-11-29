@@ -279,8 +279,9 @@ int main() {
                 check(free_yield - free_full > kGiB / 2, "driver free VRAM rose across the yield");
                 ledger("inside the yield (before the job)");
 
-                const qi::GeneratedImage out =
-                    qi::run_image_job(reader, dit, vae, inputs, static_cast<cudaStream_t>(ctx.image_stream));
+                const qi::GeneratedImage out = qi::run_image_job(
+                    reader, dit, vae, inputs, qi::predicted_peak_bytes_for(dit, vae, inputs),
+                    static_cast<cudaStream_t>(ctx.image_stream));
 
                 ledger("inside the yield (after run_image_job)");
                 // WHY THE GATE LOOKS AFTER A SYNC: the job's last frees are stream-ordered on the image
@@ -342,6 +343,7 @@ int main() {
                 bool threw = false;
                 try {
                     static_cast<void>(qi::run_image_job(reader, broken, vae, inputs,
+                                                        qi::predicted_peak_bytes_for(broken, vae, inputs),
                                                         static_cast<cudaStream_t>(ctx.image_stream)));
                 } catch (const std::exception& error) {
                     threw = true;

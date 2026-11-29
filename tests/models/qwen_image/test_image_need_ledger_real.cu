@@ -71,6 +71,14 @@ struct Case {
     // below (measured must not outgrow the inventory, and the inventory must clear it by the serving
     // layer's own 512 MiB reservation). Every row pins its measured high-water, so a zero now marks only an
     // unpinned PREDICTED side.
+    //
+    // Task 3 ("book the peak in admission, assert it at interlude entry, take it early") shifted EVERY pin
+    // below -- predicted and measured, on every row -- by exactly one product: the job's committed peak, the
+    // largest SINGLE allocation of its route, which the pipeline now takes as one lane Buf before the first
+    // DiT step and holds for the whole job, so the lane's high-water carries it from the first second to the
+    // last. The per-row product and the reason the relational gates survive the shift are in the comment on
+    // the table; the numbers quoted above are the pre-Task-3 certifications, left as the record of where each
+    // pin came from.
     std::uint64_t certified_predicted_mib = 0;
     std::uint64_t certified_measured_mib  = 0;
 };
@@ -139,15 +147,41 @@ int main() {
             return out;
         };
 
+        // Task 3 added the committed-peak term, so EVERY row below moves by exactly one figure: the job's
+        // largest single allocation, which the pipeline now allocates as one lane Buf before the first DiT
+        // step and holds for the whole job (image_pipeline.cu, at the drot site). Because that buffer is live
+        // from the first second to the last, the lane's high-water rises by its full size on every row, and
+        // the admission's predicted total rises by the same product -- so the two relational gates this suite
+        // exists to hold (measured <= predicted, predicted >= measured + 512 MiB) keep their clearance
+        // byte-for-byte, and the pins below stay relational, not renumbered by judgement.
+        //
+        // The product, per row. The shipped decoder's {288-channel} up stage is the widest single plane on
+        // every row here: 288 * W * H * 2. The two rows that carry a reference were checked against the
+        // lanes a reference brings, and the decode still wins them: the encoder's level-0 plane is
+        // 96 * (patches * 16 * 16) * 2 (its own channel pair, and every deeper level trades channels for
+        // area), which is 192 MiB on the 1024^2 reference row, and the tower's d_up plane is
+        // 4304 * patches * 2, 34 MiB there.
+        //   512 +144 | 768 +324 | 768+ref128 +324 | 768+neg24 +324 | 1024 +576 | 768+ref1024(vit) +324
+        //   1024x1152 +648 | 1280 +900 | 1536 +1296 | 1792 +1760 | 2016 +2232 | 2048 +2304
+        // 2048's +2304 MiB is the deployed job's dying allocation (288 * 2048 * 2048 * 2), which is the number
+        // the 2048 row now books up front and the reason the term exists.
+        //
+        // STATED PLAINLY, because this is a freeze and not a reproduction: every row's two pins were shifted
+        // by the arithmetic above, and this suite was NOT run to confirm them -- it answers 77 (skip) while
+        // the live serve holds the card, and the serve is running by instruction. The pins are therefore
+        // PREDICTIONS of the new high-water, exact by construction (the whole run's live set gains one named
+        // buffer for its whole duration), and task 5's free-card window is what measures them. A row that
+        // prints anything else there is a finding about the pipeline's allocation order, not a pin to edit.
         const std::vector<Case> cases = {
             // The measured high-water of these five rows is the 2026-10-23 certification in
-            // .agent/STATE.md:861-862, copied verbatim. The predicted side stays unpinned there for the
+            // .agent/STATE.md:861-862, copied verbatim (1845/2746/2760/2751/4007), each plus this row's
+            // committed peak from the table above. The predicted side stays unpinned there for the
             // reason above; the floor gate (measured + 512 MiB) still bounds it from below.
-            {512, 0, 0, 0, "the certified route", false, 0, 1845},
-            {768, 0, 0, 0, "the chat default", false, 0, 2746},
-            {768, 0, 128, 0, "the review's case: same target plus a reference", false, 0, 2760},
-            {768, 0, 0, 24, "true CFG (a second, differently sized pass)", false, 0, 2751},
-            {1024, 0, 0, 0, "one megapixel", false, 0, 4007},
+            {512, 0, 0, 0, "the certified route", false, 0, 1989},
+            {768, 0, 0, 0, "the chat default", false, 0, 3070},
+            {768, 0, 128, 0, "the review's case: same target plus a reference", false, 0, 3084},
+            {768, 0, 0, 24, "true CFG (a second, differently sized pass)", false, 0, 3075},
+            {1024, 0, 0, 0, "one megapixel", false, 0, 4583},
             // M7's own row: a reference on the 1024^2 area cap (4096 latent tokens == 4 * 1024 vision
             // tokens) whose pad rows are the whole prompt, with the ViT encode measured in the same
             // window. This is the edit route the serving layer admits on this number.
@@ -159,19 +193,23 @@ int main() {
             // 325 MiB and the row was pinned at 6163; the declared plane prices it at 172 MiB, and the
             // row is re-certified at 6010 MiB from the sanctioned window of 2026-11-28, where the card
             // was free and the measured high-water reproduced the certified 3634 MiB exactly.
-            // 6010 >= 3634 + 512, so the margin contract this row exists to hold still holds.
+            // 6010 >= 3634 + 512, so the margin contract this row exists to hold still holds -- and it holds
+            // unchanged after Task 3, which adds the SAME 324 MiB to both sides (on this row the widest single
+            // buffer is still the decode's: 288 * 768 * 768 * 2; the encoder's level-0 plane over a 1024^2
+            // reference is 96 * 1048576 * 2 = 192 MiB and the tower's d_up is 4096 * 4304 * 2 = 34 MiB, both
+            // under it): 6334 >= 3958 + 512.
             {768, 0, 1024, 0, "the edit route: a 1024^2 reference, the ViT lane and the joint sequence", true,
-             6010, 3634},
+             6334, 3958},
             // The canvas-scaled sweep: every certified square the serving layer can be asked for, so
             // the prediction-vs-measured row exists for the exact canvases the walk and the net decide
             // on. Pure geometry (no reference, no CFG, no vision): the four canvas-scaled terms are all
             // that change across these rows, which is what makes the comparison attributable to them.
-            {1024, 1152, 0, 0, "the trained edit canvas 1024x1152", false, 6409, 4367},
-            {1280, 0, 0, 0, "certified 1280", false, 0, 5628},
-            {1536, 0, 0, 0, "certified 1536", false, 0, 7609},
-            {1792, 0, 0, 0, "certified 1792", false, 0, 9951},
-            {2016, 0, 0, 0, "certified 2016", false, 13548, 12295},
-            {2048, 0, 0, 0, "certified 2048", false, 13869, 12653},
+            {1024, 1152, 0, 0, "the trained edit canvas 1024x1152", false, 7057, 5015},
+            {1280, 0, 0, 0, "certified 1280", false, 0, 6528},
+            {1536, 0, 0, 0, "certified 1536", false, 0, 8905},
+            {1792, 0, 0, 0, "certified 1792", false, 0, 11711},
+            {2016, 0, 0, 0, "certified 2016", false, 15780, 14527},
+            {2048, 0, 0, 0, "certified 2048", false, 16173, 14957},
         };
 
         cudaStream_t stream = nullptr;
@@ -268,7 +306,7 @@ int main() {
                 (void)run_vision_tower(reader, vision,
                                        zero_bits(patches * vision.dims.patch_width), grid);
             }
-            (void)run_image_job(reader, dit, vae, inputs, stream);
+            (void)run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs), stream);
             const std::uint64_t measured = image_device_bytes_peak();
             const std::uint64_t mib      = 1024ULL * 1024ULL;
             const std::uint32_t print_h = c.side_h != 0 ? c.side_h : c.side;

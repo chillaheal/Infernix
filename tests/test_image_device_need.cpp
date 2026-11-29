@@ -246,7 +246,31 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // and no term reserved. Nothing was padded: a reviewer who wants the old number back has to stop billing
 // the time embedder's buffers, the prompt tower's nineteen Bufs and the latent the decode is handed -- which
 // is the under-billing this closes. The four cert rows (predicted >= measured peak) are re-pinned in task 5.
-constexpr std::uint64_t kGoldenT2I768Bytes = 5202075008ULL; // this test's own report line, in bytes
+//
+// It moved a third time on 2026-11-29, by +339,738,624 bytes (324 MiB), for one number: the ledger now bills
+// the job's largest SINGLE device allocation, which the pipeline takes as one lane Buf before the first DiT
+// step and holds for the whole job (Task 3; image_pipeline.cu at the drot site). On this row that buffer is
+// the {288-channel} decode stage's plane over the full canvas, 288 * 768 * 768 * 2 = 339,738,624 -- the same
+// product that reads 2304 MiB at 2048, which is the allocation the deployed job died on, 17 minutes in. The
+// per-term diff, in the terms of the report line above:
+//   predicted_peak       +339,738,624  the committed reservation: a term this row has never carried. It is
+//                                     the widest of the single allocations test_predicted_peak_is_the_
+//                                     largest_single_allocation restates from the sites, and is read off the
+//                                     artifact's own decoder table (decoder_base_dim 144 x dim_mult, so the
+//                                     up chain is 1152, 1152, 576, 288, 144 with four doublings).
+//   the seven terms before 0           nothing was re-priced, re-summed or moved between terms: the decode's
+//                                     simultaneous set (vae_peak, 972 MiB = three planes of that same stage)
+//                                     is untouched, which is why the topology suite's stage gates pass
+//                                     unchanged, and the resident term is Task 1's.
+// The term is SUMMED into total(), not maxed against it, because the pipeline holds the buffer for the whole
+// job: it is live beside the loop's steady state and beside the decode, so it is an addition to what the job
+// owns, not a rival estimate of it. That is also why the cert's relational gates survive the shift by
+// construction -- measured <= predicted and predicted >= measured + 512 MiB -- since the reservation is a
+// byte the lane really holds, so the predicted figure and the measured high-water move together (the four
+// rows are re-pinned in tests/models/qwen_image/test_image_need_ledger_real.cu, built not run here, and are
+// task 5's free-card window to re-measure). A reviewer who wants the old number back has to stop taking the
+// reservation, which sends the job back to asking the driver for its 2304 MiB at the end of the decode.
+constexpr std::uint64_t kGoldenT2I768Bytes = 5541813632ULL; // this test's own report line, in bytes
 
 // The device holds each RowScale FP8 role as [codes][scales] with one BF16 scale per row
 // (image_device_util.h:355-359 and the gate at :386-389). The ledger billed codes only, so a
@@ -364,7 +388,7 @@ static void test_resident_term_is_the_inventory_plus_the_slots() {
 
 // ---- the resident ledger's citations point at the code they name ----
 // The resident account is derived by reading allocation and geometry sites, and the comments say so by
-// naming the file and the line: "the eight resident Uploaded (image_pipeline.cu:764-771)", "the same two
+// naming the file and the line: "the eight resident Uploaded (image_pipeline.cu:843-850)", "the same two
 // calls the upload makes (object_device_bytes, image_device_util.h:355-360)". A citation that has rotted
 // is worse than none, because the next person audits the arithmetic against the code the comment no
 // longer describes -- which is exactly how the 3072 MiB constant came to be defended by a comment about
@@ -1013,6 +1037,183 @@ static void test_reference_vae_encode_is_billed() {
               std::to_string(widest_moment + tail));
 }
 
+// ---- the committed peak (Task 3) ---------------------------------------------------------------
+//
+// predicted_peak is the job's LARGEST SINGLE device allocation, and total() bills it. The pipeline takes it
+// as one lane Buf BEFORE the first DiT step and holds it for the whole job (image_pipeline.cu, at the drot
+// site), so the reservation is a byte the job owns for its entire run and is priced beside everything else
+// it owns. It is deliberately NOT the widest set of simultaneous buffers -- that is vae_peak's account, the
+// stage's `planes` buffers standing together, allocated one at a time -- and it is not padding.
+//
+// The number exists because of how the deployed job died: 1043 s in, at the LAST allocation of the decode,
+// "cudaMallocAsync (image buffer): out of memory (request 2304 MiB, image ledger live ..., driver free ...)".
+// 2304 MiB is 288 * 2048 * 2048 * 2: the {288-channel} decode stage's single plane at the full 2048 canvas,
+// ONE cudaMallocAsync, the widest single buffer the route makes. Admission booked the job, ran 17 minutes of
+// steps, and then asked the driver for a buffer the job had never reserved. A job that cannot pay for its
+// own peak has to fail in the first second of its interlude, which needs the peak to be a NUMBER admission
+// holds, and the same number the pipeline takes.
+//
+// These checks restate the peak from the allocation sites, one buffer at a time, so it is a max over the
+// ROUTE and not a formula over the decoder: the property that makes the reservation safe (never under a
+// site) is checked at four canvases and on an edit row, where the max moves to a different lane.
+struct SingleAlloc {
+    const char* what;
+    std::uint64_t bytes;
+};
+
+// The text-to-image route's single largest buffers, each stated as the byte count its allocation site hands
+// Buf::alloc. Nothing here is read from the ledger: the widths and channel counts are the shipped artifact's
+// own (decoder_base_dim 144 times dim_mult [8,8,4,2,1] = 1152,1152,576,288,144, out_channels 4 so the final
+// convolution is 148 wide, z_dim 64, the DiT dims named above, kTimeEmbedInputDim 256), the four doublings
+// the up chain performs, and the joint-sequence shapes the pipeline's own buffers have. The pair (this list,
+// predicted_peak) is the check: two independent accounts of the same buffers.
+std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_t text) {
+    const qi::DiTDims dims    = shipped_dims();
+    const std::uint64_t d     = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
+    const qi::ImageGeometry g = qi::ImageGeometry::derive(side, side);
+    const std::uint64_t all_img = g.hl * g.wl;
+    const std::uint64_t s_max   = text + all_img;
+    const std::uint64_t px      = g.width * g.height;
+    const auto bf16 = [](std::uint64_t elements) { return elements * qi::kImageElementBytes; };
+    return {
+        // The line numbers below are the CURRENT tree's (Task 3's insertions moved them; they are read off
+        // the file, not copied from the ledger's older comments, several of which cite a layout the file no
+        // longer has -- that drift predates this task and is disclosed in its report).
+        {"d_tproj, the widest of the time embedder's seven (image_pipeline.cu:879-886)",
+         bf16(2ULL * qi::kTimeEmbedInputDim)},
+        {"d_mod, 4*D*2 elements (:885)", bf16(4ULL * d * 2ULL)},
+        {"one of the sixteen sD joint planes (the per-block scratch at :853-862, the per-step d_joint, "
+         "d_hb, d_ln and d_norm_out at :877-888)",
+         bf16(s_max * d)},
+        {"one of the three sMlp planes (b_proj, b_gate, b_hidden, :862)", bf16(s_max * mlp)},
+        {"the velocity output [s_max, Cin] (d_sample, :889)", bf16(s_max * cin)},
+        {"one text stage [text, D] (d_pe :891, d_txt :875)", bf16(static_cast<std::uint64_t>(text) * d)},
+        {"d_vae, the latent the decode is handed (Cin*Hl*Wl, :1273)", bf16(all_img * cin)},
+        {"one rope-table plane at the widest (the shared d_ones, d_zeros, d_tnorm set, :706-715)",
+         bf16(s_max * 64ULL * 2ULL)},
+        {"one I32 [S,1,1,1] layout array, 4 bytes a row (upload_layout, :835-837)", s_max * 4ULL},
+        {"the decoder's mid stage, one plane at 1152 channels over the latent grid",
+         bf16(1152ULL * all_img)},
+        {"up stage 0, one plane at 1152 channels at 2x the latent side",
+         bf16(1152ULL * (2ULL * g.hl) * (2ULL * g.wl))},
+        {"up stage 1, one plane at 1152 channels at 4x",
+         bf16(1152ULL * (4ULL * g.hl) * (4ULL * g.wl))},
+        {"up stage 2, one plane at 576 channels at 8x",
+         bf16(576ULL * (8ULL * g.hl) * (8ULL * g.wl))},
+        {"up stage 3, one plane at 288 channels at the FULL canvas (the deployed 2304 MiB at 2048)",
+         bf16(288ULL * px)},
+        {"up stage 4, one plane at 144 channels at the full canvas", bf16(144ULL * px)},
+        {"the final convolution, one plane at 148 channels (144 + out_channels 4) over the canvas",
+         bf16(148ULL * px)},
+    };
+}
+
+static void test_predicted_peak_is_the_largest_single_allocation() {
+    constexpr std::uint32_t kText = 32; // the certified row's kept prompt rows
+    const std::uint64_t MiB = 1024ULL * 1024ULL;
+    const auto certified = need_struct(768, kText, 0, 0, 0, false);
+    const auto cands = t2i_single_allocations(768, kText);
+
+    std::uint64_t widest = 0;
+    const char* widest_name = "";
+    for (const SingleAlloc& c : cands) {
+        if (c.bytes > widest) { widest = c.bytes; widest_name = c.what; }
+    }
+    check(certified.predicted_peak == widest,
+          "the certified row's peak is the widest single buffer the route allocates",
+          "predicted_peak " + std::to_string(certified.predicted_peak) + " bytes (" +
+              std::to_string(certified.predicted_peak / MiB) + " MiB), the widest restated buffer is " +
+              std::to_string(widest) + " bytes (" + std::to_string(widest / MiB) + " MiB): " + widest_name);
+    // THE SAFETY PROPERTY, per buffer: the reservation must clear every single allocation the lane makes,
+    // so a peak narrowed at any site (a decoder stage that gains a wider plane, a tower buffer, the latent
+    // upload) fails here with that buffer named and sized, not 17 minutes into a served draw.
+    for (const SingleAlloc& c : cands) {
+        check(certified.predicted_peak >= c.bytes,
+              "the peak covers every single allocation the route makes",
+              std::string(c.what) + " is " + std::to_string(c.bytes) + " bytes (" +
+                  std::to_string(c.bytes / MiB) + " MiB) and the ledger reserves " +
+                  std::to_string(certified.predicted_peak) + " (" +
+                  std::to_string(certified.predicted_peak / MiB) + " MiB)");
+    }
+    check(certified.predicted_peak < 2ULL * widest,
+          "the peak is the site's own widest buffer, not a padded ceiling",
+          "predicted_peak " + std::to_string(certified.predicted_peak) + " vs twice the widest restated "
+          "buffer " + std::to_string(2ULL * widest) + " (" + widest_name + ")");
+
+    // The deployed figure, exactly: the buffer that killed the job, by name and by product.
+    const auto big = need_struct(2048, kText, 0, 0, 0, false);
+    check(big.predicted_peak == 2304ULL * MiB && 288ULL * 2048ULL * 2048ULL * qi::kImageElementBytes == 2304ULL * MiB,
+          "the peak at 2048 is exactly the allocation the deployed job died on: 2304 MiB = 288 * 2048 * 2048 * 2",
+          "predicted_peak at 2048 is " + std::to_string(big.predicted_peak / MiB) + " MiB, want 2304 MiB");
+
+    // It is a term of the bill, billed exactly once, and it is small enough to be a buffer: the vae term is
+    // the same stage's whole simultaneous set (three planes), so the peak is strictly under it.
+    const std::uint64_t seven = certified.dit_activations + certified.latent_and_velocity +
+                                certified.resident_weights + certified.vae_peak + certified.rope_and_tables +
+                                certified.vision_peak + certified.reference_encode_peak;
+    check(certified.total() == seven + certified.predicted_peak,
+          "total() bills the committed peak exactly once, beside the seven terms it billed before",
+          "total " + std::to_string(certified.total()) + ", seven terms " + std::to_string(seven) +
+              ", peak " + std::to_string(certified.predicted_peak));
+    check(certified.predicted_peak > 0 && certified.predicted_peak < certified.vae_peak &&
+              certified.predicted_peak < certified.resident_weights,
+          "the peak is one buffer: under the decoder's simultaneous set and far under the resident weights, "
+          "so it is not a second total in disguise",
+          "peak " + std::to_string(certified.predicted_peak) + ", vae_peak " +
+              std::to_string(certified.vae_peak) + ", resident " + std::to_string(certified.resident_weights));
+
+    // Monotone in the canvas, the way every other term is: the serving layer's canvas walk lowers the peak
+    // with the side it walks to, which is what makes a 503 that names it a card the client can answer.
+    const std::uint64_t p512  = need_struct(512, kText, 0, 0, 0, false).predicted_peak;
+    const std::uint64_t p1024 = need_struct(1024, kText, 0, 0, 0, false).predicted_peak;
+    check(p512 < certified.predicted_peak && certified.predicted_peak < p1024 && p1024 < big.predicted_peak,
+          "the peak grows with the canvas, so the canvas walk is a lever on it as it is on the rest",
+          "512 " + std::to_string(p512 / MiB) + " MiB, 768 " +
+              std::to_string(certified.predicted_peak / MiB) + " MiB, 1024 " + std::to_string(p1024 / MiB) +
+              " MiB, 2048 " + std::to_string(big.predicted_peak / MiB) + " MiB");
+
+    // The max MOVES LANES, which is the check that this is a route-wide max and not a decoder formula. On a
+    // 256^2 edit with the widest reference the tower allows (8192 patches), the single largest buffer is the
+    // VAE encoder's level-0 plane, not the decode and not the ViT's own widest plane.
+    const auto edit = need_struct(256, 32 + 1024, 0, 8192, 1024, true);
+    const std::uint64_t ref_area   = 8192ULL * 16ULL * 16ULL;  // 16x16 pixels per latent token
+    // The encoder's level 0, at its OWN channel pair (96 -> 96, the table beside the ledger's encoder
+    // term): the level's single widest plane is 96 channels over the whole reference area, and every
+    // deeper level trades channels for area (192 at a quarter, 384 at a sixteenth, 768 at a sixty-fourth
+    // and a two-hundred-fifty-sixth), so level 0 is the route's widest buffer on a reference row.
+    const std::uint64_t enc_level0 = 96ULL * ref_area * qi::kImageElementBytes;
+    const std::uint64_t vit_up     = 8192ULL * 4304ULL * qi::kImageElementBytes; // d_up, the tower's widest
+    const std::uint64_t dec_256    = 288ULL * 256ULL * 256ULL * qi::kImageElementBytes;
+    check(edit.predicted_peak == enc_level0 && enc_level0 > vit_up && vit_up > dec_256,
+          "on an edit row the peak follows the widest buffer of the ROUTE: the encoder's level-0 plane, above "
+          "the tower's d_up and above the 256 decode plane",
+          "peak " + std::to_string(edit.predicted_peak / MiB) + " MiB, encoder level 0 " +
+              std::to_string(enc_level0 / MiB) + " MiB, d_up " + std::to_string(vit_up / MiB) +
+              " MiB, decode plane " + std::to_string(dec_256 / MiB) + " MiB");
+
+    // The accessor the serve and the pipeline call is the field the cert reads: one implementation, so the
+    // price the admission books cannot drift from the reservation the job takes.
+    const qi::ResidentLedger ledger = shipped_resident();
+    const qi::ImageDeviceNeedRequest req{
+        .geometry        = qi::ImageGeometry::derive(768, 768),
+        .dims            = test_dims(),
+        .text_tokens     = kText,
+        .negative_tokens = 0,
+        .ref_tokens      = 0,
+        .blocks_resident = qi::kImageResidentBlocks,
+        .vision_tokens   = 0,
+        .vision          = qi::VisionLaneDims{},
+        .reference_lanes   = 0U,
+        .reference_patches = 0U,
+        .vae               = shipped_topology(),
+        .resident          = ledger,
+    };
+    check(qi::image_device_predicted_peak(req) == certified.predicted_peak,
+          "image_device_predicted_peak is the field, not a second implementation of it",
+          "accessor " + std::to_string(qi::image_device_predicted_peak(req)) + " field " +
+              std::to_string(certified.predicted_peak));
+}
+
 // The three monotonicities the missing terms made possible: the direction a client (and the serving
 // layer's canvas walk) is owed. A route that adds work must never be priced below the bytes that work
 // allocates, read straight off the sites above.
@@ -1106,19 +1307,19 @@ static void test_resident_ledger_citations_resolve_and_the_constant_is_gone() {
 
     // 2. the eight top-level uploads the ledger's dit_top_level_bytes bills.
     const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
-    const int uploads = count_in(pipe, 764, 771, "upload_ref(reader, dit.");
-    check(uploads == 8, "the eight resident top-level uploads are cited at image_pipeline.cu:764-771",
+    const int uploads = count_in(pipe, 843, 850, "upload_ref(reader, dit.");
+    check(uploads == 8, "the eight resident top-level uploads are cited at image_pipeline.cu:843-850",
           "found " + std::to_string(uploads) + " upload_ref lines in the cited range, want 8");
 
     // 3. the nine block roles compute_resident_ledger bills a slot from.
     std::string block9;
-    for (std::size_t i = 630; i <= 633; ++i) { block9 += pipe[i - 1]; }
+    for (std::size_t i = 685; i <= 688; ++i) { block9 += pipe[i - 1]; }
     int roles = 0;
     for (const char* role : {".q,", ".k,", ".v,", ".attention_output,", ".mlp_gate,", ".mlp_up,",
                              ".mlp_down,", ".query_norm,", ".key_norm"}) {
         if (block9.find(role) != std::string::npos) { ++roles; }
     }
-    check(roles == 9, "the nine block roles are cited at image_pipeline.cu:630-633",
+    check(roles == 9, "the nine block roles are cited at image_pipeline.cu:685-688",
           "found " + std::to_string(roles) + " of the nine roles in the cited range");
 
     // 4. the retired calibration is out of the tree, not out of the file and into a comment.
@@ -1170,6 +1371,7 @@ int main() {
     test_final_latent_upload_is_billed();
     test_prompt_text_tower_activations_are_billed();
     test_reference_vae_encode_is_billed();
+    test_predicted_peak_is_the_largest_single_allocation();
     test_the_ledger_is_monotone_in_the_work_it_adds();
 
     // The review's failure case: the same target size with a reference must cost more than without.
@@ -1237,18 +1439,19 @@ int main() {
     const auto need = qi::image_device_need(req);
     check(need.total() == need.dit_activations + need.latent_and_velocity + need.resident_weights +
                               need.vae_peak + need.rope_and_tables + need.vision_peak +
-                              need.reference_encode_peak,
-          "total is the sum of its seven terms");
+                              need.reference_encode_peak + need.predicted_peak,
+          "total is the sum of its eight terms: the seven it has always had and the committed peak");
     check(need.vae_peak > 0 && need.dit_activations > 0 && need.resident_weights > 0, "every term is set");
-    // The same invariant over a row that exercises all seven: an edit, whose reference encode is the
-    // seventh. A term added to the struct and quietly left out of total() fails here and not on the
-    // text-to-image row, where it is zero.
+    // The same invariant over a row that exercises all eight: an edit, whose reference encode is the
+    // seventh and whose committed peak (the encoder's widest plane, above the decode's) is the eighth. A
+    // term added to the struct and quietly left out of total() fails here and not on the text-to-image
+    // row, where it is zero.
     const auto seven = need_struct(768, 32U + 1024U, 0, 4096U, 1024U, true);
     check(seven.total() == seven.dit_activations + seven.latent_and_velocity + seven.resident_weights +
                                seven.vae_peak + seven.rope_and_tables + seven.vision_peak +
-                               seven.reference_encode_peak &&
-              seven.reference_encode_peak > 0,
-          "an edit row sums all seven terms, and its reference encode is one of them");
+                               seven.reference_encode_peak + seven.predicted_peak &&
+              seven.reference_encode_peak > 0 && seven.predicted_peak > 0,
+          "an edit row sums all eight terms, and its reference encode and committed peak are two of them");
 
     // ---- the edit route's ledger (M7) ----
     // The certified text-to-image route must not move a byte when the edit fields are absent.

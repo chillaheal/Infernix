@@ -111,10 +111,11 @@ public:
                                                std::span<const infernix::serve::ReferencePlanes> references,
                                                void* image_stream,
                                                const std::shared_ptr<infernix::serve::ImageJobProgress>& progress,
-                                               const infernix::serve::EditConditioning* edit) {
+                                               const infernix::serve::EditConditioning* edit,
+                                               std::uint64_t predicted_peak_bytes) {
         const auto t0 = std::chrono::steady_clock::now();
         auto picture  = inner_(request, seed, prompt_embeds, negative_embeds, references, image_stream,
-                               progress, edit);
+                               progress, edit, predicted_peak_bytes);
         last_device_ms = ms_since(t0);
         return picture;
     }
@@ -274,9 +275,10 @@ int main() {
                                         std::span<const infernix::serve::ReferencePlanes> references,
                                         void* image_stream,
                                         const std::shared_ptr<infernix::serve::ImageJobProgress>& progress,
-                                        const infernix::serve::EditConditioning* edit) {
+                                        const infernix::serve::EditConditioning* edit,
+                                        std::uint64_t predicted_peak_bytes) {
                 return (*executor_ptr)(request, seed, prompt_embeds, negative_embeds, references, image_stream,
-                                       progress, edit);
+                                       progress, edit, predicted_peak_bytes);
             }),
         // The ref row needs both of these: the admission sizes the ti2i prompt with the reference
         // renderer and reserves the vision lane from the artifact's own ViT dims, and a request that

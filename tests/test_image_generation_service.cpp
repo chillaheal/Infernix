@@ -271,7 +271,7 @@ ReferencePromptRendererProvider fixed_reference_renderer() {
 ImageJobExecutor fixed_executor() {
     return [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
               std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-              const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) {
+              const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
         return fake_picture(0x01U);
     };
 }
@@ -279,7 +279,7 @@ ImageJobExecutor fixed_executor() {
 ImageJobExecutor throwing_executor() {
     return [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
               std::span<const std::uint16_t>, std::span<const ReferencePlanes>,
-              void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) -> FinishedPicture {
+              void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
         throw std::runtime_error("image job exploded");
     };
 }
@@ -560,13 +560,13 @@ int main() {
         const ImageJobExecutor rejected_by_an_op = [](
             const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
             std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) -> FinishedPicture {
+            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
             throw std::invalid_argument("attn_dit_joint: S must be 1..20480");
         };
         const ImageJobExecutor artifact_unbound = [](
             const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
             std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) -> FinishedPicture {
+            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
             throw infernix::artifact::ArtifactError("text/embed_tokens is not bound");
         };
         ImageJobStore store(8, 1 << 20);
@@ -656,7 +656,7 @@ int main() {
         ImageJobExecutor watch =
             [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                             std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) {
+                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
                 executor_ran = true;
                 return fake_picture(0x01U);
             };
@@ -733,7 +733,7 @@ int main() {
         ImageJobExecutor watch =
             [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                             std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) {
+                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
                 executor_ran = true;
                 return fake_picture(0x01U);
             };
@@ -785,7 +785,7 @@ int main() {
         ImageJobExecutor watch  =
             [&](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                 std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) {
+                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
                 const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
                 during    = self->in_flight_jobs();
@@ -840,7 +840,7 @@ int main() {
                                        std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                        std::span<const ReferencePlanes> ref, void*,
                                        const std::shared_ptr<ImageJobProgress>&,
-                                       const EditConditioning* edit)
+                                       const EditConditioning* edit, std::uint64_t)
             -> FinishedPicture {
             saw_reference = !ref.empty();
             if (edit != nullptr) {
@@ -916,7 +916,7 @@ int main() {
             [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
                const std::shared_ptr<ImageJobProgress>&,
-               const EditConditioning*) { return fake_picture(0x01U); }, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+               const EditConditioning*, std::uint64_t) { return fake_picture(0x01U); }, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest request = sample_request();
         request.prompt_enhance = PromptEnhanceMode::On;
         const auto outcome = attempt([&] { return service.generate(request, 1000); });
@@ -1001,7 +1001,7 @@ int main() {
                                                  std::span<const std::uint16_t>,
                                                  std::span<const ReferencePlanes>, void*,
                                                  const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*) {
+                                                 const EditConditioning*, std::uint64_t) {
             drawn_prompt = req.prompt;
             return fake_picture(0x02U);
         };
@@ -1070,7 +1070,7 @@ int main() {
                                                    std::span<const std::uint16_t>,
                                                    std::span<const ReferencePlanes>, void*,
                                                    const std::shared_ptr<ImageJobProgress>&,
-                                                   const EditConditioning*) {
+                                                   const EditConditioning*, std::uint64_t) {
             rewritten_seen = req.prompt;
             return fake_picture(0x03U);
         };
@@ -1166,7 +1166,7 @@ int main() {
                                                  std::span<const std::uint16_t>,
                                                  std::span<const ReferencePlanes>, void*,
                                                  const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*) {
+                                                 const EditConditioning*, std::uint64_t) {
             own_words = req.prompt;
             return fake_picture(0x05U);
         };
@@ -1231,7 +1231,7 @@ int main() {
                                                             std::span<const std::uint16_t>,
                                                             std::span<const ReferencePlanes>, void*,
                                                             const std::shared_ptr<ImageJobProgress>&,
-                                                            const EditConditioning*) {
+                                                            const EditConditioning*, std::uint64_t) {
                 kept_prompt = req.prompt;
                 return fake_picture(0x04U);
             };
@@ -1320,7 +1320,7 @@ int main() {
                                                  std::span<const std::uint16_t>,
                                                  std::span<const ReferencePlanes>, void*,
                                                  const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*) {
+                                                 const EditConditioning*, std::uint64_t) {
                     drawn = req.prompt;
                     return fake_picture(0x06U);
                 };
@@ -1423,7 +1423,7 @@ int main() {
                                                     std::span<const std::uint16_t>,
                                                     std::span<const ReferencePlanes>, void*,
                                                     const std::shared_ptr<ImageJobProgress>&,
-                                                    const EditConditioning*) {
+                                                    const EditConditioning*, std::uint64_t) {
                 seen = req.prompt;
                 return fake_picture(0x04U);
             };
@@ -1483,7 +1483,7 @@ int main() {
                                        std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                        std::span<const ReferencePlanes> refs, void*,
                                        const std::shared_ptr<ImageJobProgress>&,
-                                       const EditConditioning*) -> FinishedPicture {
+                                       const EditConditioning*, std::uint64_t) -> FinishedPicture {
             planes_at_executor = refs.size();
             if (!refs.empty()) {
                 first_w = refs.front().vae.width_px;
@@ -1592,7 +1592,7 @@ int main() {
             ImageJobExecutor watch =
                 [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                                 std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*) {
+                                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
                     executor_ran = true;
                     return fake_picture(0x01U);
                 };
@@ -1660,7 +1660,7 @@ int main() {
                                          std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                          std::span<const ReferencePlanes>, void*,
                                          const std::shared_ptr<ImageJobProgress>&,
-                                         const EditConditioning*) {
+                                         const EditConditioning*, std::uint64_t) {
                 drew_w = request.width;
                 drew_h = request.height;
                 FinishedPicture picture; // the size the job was SUBMITTED at, as the real executor returns
@@ -1722,7 +1722,7 @@ int main() {
                                             std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                             std::span<const ReferencePlanes>, void*,
                                             const std::shared_ptr<ImageJobProgress>&,
-                                            const EditConditioning*) {
+                                            const EditConditioning*, std::uint64_t) {
                     seen.w = request.width;
                     seen.h = request.height;
                     FinishedPicture picture;
@@ -1792,7 +1792,7 @@ int main() {
                                                   std::span<const std::uint16_t>,
                                                   std::span<const ReferencePlanes>, void*,
                                                   const std::shared_ptr<ImageJobProgress>&,
-                                                  const EditConditioning*) {
+                                                  const EditConditioning*, std::uint64_t) {
                     gave_w = request.width;
                     gave_h = request.height;
                     FinishedPicture picture;
@@ -1908,7 +1908,7 @@ int main() {
                                      std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                      std::span<const ReferencePlanes>, void*,
                                      const std::shared_ptr<ImageJobProgress>&,
-                                     const EditConditioning*) {
+                                     const EditConditioning*, std::uint64_t) {
             drew_w = request.width;
             drew_h = request.height;
             FinishedPicture picture; // the size the job was SUBMITTED at, as the real executor returns
@@ -1941,6 +1941,223 @@ int main() {
               "and the record no longer advertises the canvas the job was submitted at");
     }
 
+    // ---- the committed peak (Task 3) ----
+    //
+    // The deployed defect this closes: an admitted 2048x2048/40-step draw died 1043 s into its OWN
+    // allocation -- "cudaMallocAsync (image buffer): out of memory (request 2304 MiB, image ledger live
+    // 9199 MiB, peak 10351 MiB, driver free 878 of 32579 MiB)", the text Buf::alloc produces
+    // (models/qwen_image/image_device_util.h:263-269) -- and the same request answered 200 in 1134 s on
+    // an uncontended card. Seventeen minutes of a user's work, lost to a promise the admission made and
+    // nobody kept. The two halves of the fix, both judged here:
+    //
+    //   * the yield is ASSERTED at interlude entry against the job's largest single allocation (the
+    //     ledger's ImageDeviceNeed::predicted_peak) plus the margin, through the one need_at/step_down
+    //     net the walk already walks -- so a job that cannot pay for its own peak is refused with the
+    //     documented 503 image_vram_insufficient BEFORE its first DiT step, and the refusal names the
+    //     peak it refused on;
+    //   * the pipeline TAKES that buffer before its first step (image_pipeline.cu, at the drot site) and
+    //     holds it for the whole job, and it is handed the number the serve admitted -- the pipeline
+    //     never recomputes it, so the bytes the client's admission paid for are the bytes taken.
+    //
+    // The lane is the CUDA module, which no host suite can compile (sources.cmake keeps it out), so the
+    // two cases below run a fake lane in the executor's seat: it holds the loop's steady state and asks
+    // for its largest buffer, in the order it is handed. peak_committed is what the serve gave the job to
+    // take up front; 0 means the job was handed no reservation, and then the peak is asked for LAST --
+    // after every step, which is the order the deployed job died in.
+    {
+        // The largest single allocation the lane makes at this canvas, restated independently from the
+        // sites (the ledger's own derivation, with its per-site list, is pinned in
+        // tests/test_image_device_need.cpp -- this is the second reading, not a copy of the first).
+        const auto peak_at = [](std::uint32_t w, std::uint32_t h) {
+            namespace qi = infernix::models::qwen_image;
+            const qi::DiTDims dims = fixed_dims()();
+            const qi::VaeTopology vae = infernix::tests::qwen_image::qwen_image_2_1_topology();
+            const qi::ImageGeometry geom = qi::ImageGeometry::derive(h, w);
+            const std::uint64_t d = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
+            // The certified row of this file's renderer: 8 ids, 4 drop rows -> 4 kept prompt rows, no
+            // reference, no negative pass (the two requests below ask for neither).
+            const std::uint64_t s_max = 4ULL + geom.tokens;
+            std::uint64_t peak = 0;
+            const auto take = [&peak](std::uint64_t bytes) { if (bytes > peak) { peak = bytes; } };
+            // The decoder's final convolution plane, at the artifact's own final_channels and the full
+            // canvas (image_device_need.h's final_planes arm, image_pipeline.cu's conv_out).
+            take(static_cast<std::uint64_t>(vae.final_channels) * geom.height * geom.width *
+                 qi::kImageElementBytes);
+            // One plane of each decode stage: vae_peak prices `planes` of them standing together, so one
+            // of them is the stage's single largest allocation (image_device_need.h's stage_bytes).
+            std::uint32_t sh = geom.hl, sw = geom.wl;
+            take(static_cast<std::uint64_t>(vae.mid_stage.channels_out) * sh * sw *
+                 qi::kImageElementBytes);
+            for (const auto& stage : vae.up_stages) {
+                if (stage.doubles_side) { sh *= 2U; sw *= 2U; }
+                take(static_cast<std::uint64_t>(stage.channels_out) * sh * sw * qi::kImageElementBytes);
+            }
+            // The loop's widest single buffers: one of the sixteen sD planes, one of the three sMlp
+            // planes, the evolving latent, its hidden, a text stage (image_device_need.h's
+            // dit_activations and latent_and_velocity arms).
+            take(s_max * d * qi::kImageElementBytes);
+            take(s_max * mlp * qi::kImageElementBytes);
+            take(s_max * cin * qi::kImageElementBytes);
+            take(geom.tokens * d * qi::kImageElementBytes);
+            take(geom.tokens * cin * qi::kImageElementBytes);
+            take(4ULL * d * qi::kImageElementBytes);
+            take(cin * geom.hl * geom.wl * qi::kImageElementBytes);   // d_vae, the latent the decode is handed
+            take(s_max * 128ULL * qi::kImageElementBytes);             // one rope table, 128 floats a row
+            return peak;
+        };
+
+        struct Lane {
+            std::uint64_t peak_committed = 0; // the peak the serve handed the job to take up front
+            int steps = 0;                    // DiT steps the lane executed
+            int steps_before_peak = -1;       // steps executed before its largest allocation
+            std::string death;                // the OOM text the lane produced, empty when it survived
+        };
+
+        // The need the service's own arithmetic prices at this canvas, from a generous run (the same
+        // reading the walk cases above use: never a byte count written down here).
+        const auto need_at = [](std::uint32_t side) {
+            ImageJobStore store(8, 8ULL << 20);
+            auto runner = std::make_unique<FakeRunner>();
+            FakeRunner* eyes = runner.get();
+            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+                                           fixed_dims(), fixed_executor(), fixed_vision(),
+                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
+                                           fixed_resident_ledger());
+            OpenAIImagesRequest request = sample_request();
+            request.size_requested = true;
+            request.width          = side;
+            request.height         = side;
+            (void)service.generate(request, 2100U + side);
+            return eyes->probed_target;
+        };
+
+        constexpr std::uint64_t margin = 512ULL * 1024ULL * 1024ULL; // kInterludeMarginBytes
+        const std::uint32_t side = 256U; // kVramCanvasFloorPx: no canvas left to trade for bytes
+        const std::uint64_t total   = need_at(side);
+        const std::uint64_t peak    = peak_at(side, side);
+        check(peak > 0ULL && peak < total,
+              "the job's largest single allocation is a real buffer that fits inside the whole job");
+
+        // (A) probe() promises a card this job's yield does not deliver. The canvas is the walk's FLOOR,
+        // so the net has no smaller canvas to trade the shortfall for and the honest answer is the
+        // documented 503 -- and it must arrive before any step work, with the peak it refused on named.
+        {
+            ImageJobStore store(8, 8ULL << 20);
+            auto runner = std::make_unique<FakeRunner>();
+            FakeRunner* eyes = runner.get();
+            eyes->probe_answer = FakeRunner::Fit{.fits = true,
+                                                 .freed_bytes_expected = total + margin + 8ULL * FakeRunner::kGiB,
+                                                 .device_free_bytes    = 8ULL * FakeRunner::kGiB};
+            eyes->freed_for  = [](std::uint64_t) { return 1ULL << 30; }; // 1 GiB: nothing is payable
+            eyes->device_free = 0ULL;
+            Lane lane;
+            ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
+                                         std::span<const std::uint16_t>, std::span<const std::uint16_t>,
+                                         std::span<const ReferencePlanes>, void*,
+                                         const std::shared_ptr<ImageJobProgress>&,
+                                         const EditConditioning*, std::uint64_t predicted_peak_bytes) {
+                lane.peak_committed = predicted_peak_bytes;
+                if (lane.peak_committed == 0ULL) {
+                    for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
+                    lane.steps_before_peak = lane.steps;
+                    lane.death = "cudaMallocAsync (image buffer): out of memory (request " +
+                                 std::to_string(peak / FakeRunner::kMiB) + " MiB, image ledger live " +
+                                 std::to_string((total - peak) / FakeRunner::kMiB) + " MiB, peak " +
+                                 std::to_string(total / FakeRunner::kMiB) + " MiB, driver free " +
+                                 std::to_string(1024ULL) + " of 32579 MiB)";
+                    throw std::runtime_error(lane.death);
+                }
+                lane.steps_before_peak = 0; // the peak was taken before the loop opened
+                for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
+                return fake_picture(0x03U);
+            };
+            // lane.peak_committed is written by the executor's peak argument below: the lane reads the
+            // reservation the serve handed it, and today the serve hands none, so the lane asks for its
+            // largest buffer last -- after every step -- and dies there, as the deployed job did.
+            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+                                           fixed_dims(), watch, fixed_vision(),
+                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
+                                           fixed_resident_ledger());
+            OpenAIImagesRequest request = sample_request();
+            request.size_requested = true;
+            request.width          = side;
+            request.height         = side;
+            const auto outcome = attempt([&] { return service.generate(request, 2101); });
+            check(outcome.threw && outcome.status == 503 &&
+                      outcome.code == "image_vram_insufficient",
+                  "a yield that cannot pay for the job's own peak is a 503 image_vram_insufficient, "
+                  "not a 500 from inside the lane (got status " + std::to_string(outcome.status) +
+                  " code " + outcome.code + " steps " + std::to_string(lane.steps) + ")");
+            check(lane.steps == 0,
+                  "the refusal lands with ZERO DiT steps executed -- the step counter the lane records, "
+                  "not the message, is what proves no step work began (ran " +
+                  std::to_string(lane.steps) + " steps)");
+            check(outcome.message.find(std::to_string(peak / FakeRunner::kMiB) + " MiB") !=
+                      std::string::npos,
+                  "the refusal names the job's largest single allocation (" +
+                      std::to_string(peak / FakeRunner::kMiB) +
+                      " MiB) among the numbers it quotes, so a reader can see what the card could not pay");
+            check(eyes->runs == 1 && eyes->probes == 1,
+                  "the refusal is taken in the ONE interlude the job opened, after the yield delivered");
+        }
+
+        // (B) the generous card, where the job IS served: the serve must hand the pipeline the peak its
+        // own admission priced, and the lane must take it BEFORE its first step. Today the executor is
+        // handed no peak at all, so the lane asks for it last -- after all 40 steps -- which is the
+        // order the deployed job died in.
+        {
+            ImageJobStore store(8, 8ULL << 20);
+            auto runner = std::make_unique<FakeRunner>(); // generous: probe 24 GiB, yield 24 GiB
+            Lane lane;
+            ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
+                                         std::span<const std::uint16_t>, std::span<const std::uint16_t>,
+                                         std::span<const ReferencePlanes>, void*,
+                                         const std::shared_ptr<ImageJobProgress>&,
+                                         const EditConditioning*, std::uint64_t predicted_peak_bytes) {
+                lane.peak_committed = predicted_peak_bytes;
+                if (lane.peak_committed == 0ULL) {
+                    for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
+                    lane.steps_before_peak = lane.steps;
+                    lane.death = "cudaMallocAsync (image buffer): out of memory (request " +
+                                 std::to_string(peak / FakeRunner::kMiB) + " MiB, image ledger live " +
+                                 std::to_string((total - peak) / FakeRunner::kMiB) + " MiB, peak " +
+                                 std::to_string(total / FakeRunner::kMiB) + " MiB, driver free " +
+                                 std::to_string(24ULL * 1024ULL) + " of 32579 MiB)";
+                    throw std::runtime_error(lane.death);
+                }
+                lane.steps_before_peak = 0; // the peak was taken before the loop opened
+                for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
+                FinishedPicture picture;
+                picture.width  = request.width;
+                picture.height = request.height;
+                picture.rgba.assign(4ULL * request.width * request.height, 0x03U);
+                for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
+                return picture;
+            };
+            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+                                           fixed_dims(), watch, fixed_vision(),
+                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
+                                           fixed_resident_ledger());
+            OpenAIImagesRequest request = sample_request();
+            request.size_requested = true;
+            request.width          = side;
+            request.height         = side;
+            request.steps          = 40; // the deployed row's step count
+            const auto outcome = attempt([&] { return service.generate(request, 2102); });
+            check(!outcome.threw,
+                  "the served draw stays served (status " + std::to_string(outcome.status) +
+                      " code " + outcome.code + " " + lane.death + ")");
+            check(lane.peak_committed == peak,
+                  "the job is handed the peak its own admission priced: " +
+                      std::to_string(peak / FakeRunner::kMiB) + " MiB, got " +
+                      std::to_string(lane.peak_committed / FakeRunner::kMiB) + " MiB");
+            check(lane.steps_before_peak == 0 && lane.steps == 40,
+                  "the peak is taken BEFORE the first DiT step and the loop still runs all 40 of them "
+                  "(steps before the peak: " + std::to_string(lane.steps_before_peak) + ", steps: " +
+                      std::to_string(lane.steps) + ")");
+        }
+    }
+
     // True CFG: with true_cfg_scale above 1 the negative prompt goes through the same embeds provider
     // and arrives at the executor; without it the executor gets no negative embeds and the (empty)
     // negative prompt never reaches the text tower.
@@ -1955,7 +2172,7 @@ int main() {
         ImageJobExecutor capture = [&](const OpenAIImagesRequest& request, std::uint64_t,
                                        std::span<const std::uint16_t>,
                                        std::span<const std::uint16_t> negative,
-                                       std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*)
+                                       std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
             -> FinishedPicture {
             neg_size   = negative.size();
             seen_scale = request.true_cfg_scale;
@@ -1991,7 +2208,7 @@ int main() {
         const FinishedPicture picture = fake_picture(0x89U);
         ImageJobExecutor writer = [&](const OpenAIImagesRequest&, std::uint64_t,
                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*)
+                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
             -> FinishedPicture {
             return picture;
         };
@@ -2019,7 +2236,7 @@ int main() {
         const FinishedPicture picture = fake_picture(0x0DU);
         ImageJobExecutor writer = [&](const OpenAIImagesRequest&, std::uint64_t,
                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*)
+                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
             -> FinishedPicture {
             return picture;
         };
@@ -2063,7 +2280,7 @@ int main() {
         ImageJobExecutor stepping = [](const OpenAIImagesRequest&, std::uint64_t,
                                        std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                        std::span<const ReferencePlanes>, void*,
-                                       const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*)
+                                       const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*, std::uint64_t)
             -> FinishedPicture {
             progress->advance(24);
             progress->advance(97);
@@ -2083,7 +2300,7 @@ int main() {
         ImageJobExecutor stalled = [](const OpenAIImagesRequest&, std::uint64_t,
                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
                                       std::span<const ReferencePlanes>, void*,
-                                      const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*)
+                                      const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*, std::uint64_t)
             -> FinishedPicture {
             progress->stalled = true;
             if (!progress->advance(50)) {

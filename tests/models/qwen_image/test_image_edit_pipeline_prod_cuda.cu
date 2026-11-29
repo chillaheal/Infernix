@@ -606,7 +606,8 @@ int main() {
 #endif
         GeneratedImage out;
         reset_image_device_peak();
-        out = run_image_job(reader, dit, vae, inputs, stream);
+        out = run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs),
+                stream);
         cudaStreamDestroy(stream);
 
         // (c) what came back
@@ -916,7 +917,7 @@ int main() {
             try {
                 cudaStream_t s2 = nullptr;
                 if (cudaStreamCreate(&s2) != cudaSuccess) { throw std::runtime_error("no image stream"); }
-                const GeneratedImage bad = run_image_job(reader, dit, vae, short_mask, s2);
+                const GeneratedImage bad = run_image_job(reader, dit, vae, short_mask, predicted_peak_bytes_for(dit, vae, short_mask), s2);
                 (void)bad;
                 cudaStreamDestroy(s2);
             } catch (const std::exception& error) {
@@ -939,7 +940,7 @@ int main() {
             try {
                 cudaStream_t s3 = nullptr;
                 if (cudaStreamCreate(&s3) != cudaSuccess) { throw std::runtime_error("no image stream"); }
-                const GeneratedImage bad = run_image_job(reader, dit, vae, few_slots, s3);
+                const GeneratedImage bad = run_image_job(reader, dit, vae, few_slots, predicted_peak_bytes_for(dit, vae, few_slots), s3);
                 (void)bad;
                 cudaStreamDestroy(s3);
             } catch (const std::exception& error) {
@@ -963,7 +964,7 @@ int main() {
             for (std::size_t s = 0; s < kImageSlots; ++s) front.prompt_image_pad_mask[s] = 1U;
             cudaStream_t s4 = nullptr;
             if (cudaStreamCreate(&s4) != cudaSuccess) { throw std::runtime_error("no image stream"); }
-            const GeneratedImage accepted = run_image_job(reader, dit, vae, front, s4);
+            const GeneratedImage accepted = run_image_job(reader, dit, vae, front, predicted_peak_bytes_for(dit, vae, front), s4);
             cudaStreamDestroy(s4);
             require(accepted.latent.size() == kTargetTokens * kCin,
                     "the repositioned-mask run did not complete");

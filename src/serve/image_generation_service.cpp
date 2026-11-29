@@ -144,7 +144,12 @@ enum class AutoWish : std::uint8_t { Rewrite, SkipNoReference, SkipAlreadyRewrit
 // once beside `vae` above and carried down the canvas walk: the walk prices a dozen canvases from one
 // reading of the artifact, and a resident term that moved between steps would make the walk's own
 // monotonicity a lie. An all-zero ledger is refused below, not billed as nothing -- see the refusal.
-std::uint64_t image_need_bytes(std::int64_t width, std::int64_t height, std::size_t text_tokens,
+// The whole account is returned, not just its sum: the walk and the net decide on `total()`, and the
+// SAME reading's `predicted_peak` is the job's committed reservation -- the largest single allocation
+// the lane will ask for. Both numbers come out of this one call, at the one canvas, so the bytes the
+// admission reserved and the buffer the pipeline is handed can never be priced from two readings.
+[[nodiscard]] qi::ImageDeviceNeed image_need_bytes(std::int64_t width, std::int64_t height,
+                              std::size_t text_tokens,
                               std::size_t negative_tokens, std::size_t ref_tokens,
                               const qi::DiTDims& dims, const qi::VaeTopology& vae,
                               const qi::ResidentLedger& resident,
@@ -196,7 +201,7 @@ std::uint64_t image_need_bytes(std::int64_t width, std::int64_t height, std::siz
                                     "the image job cannot be sized: " + *refused,
                                     "image", "image_need_unpriceable"}};
     }
-    return qi::image_device_need(req).total();
+    return qi::image_device_need(req);
 }
 
 // The one refusal the request can be told about in its own words: what the job needs, what the model
@@ -236,11 +241,22 @@ std::uint64_t image_need_bytes(std::int64_t width, std::int64_t height, std::siz
 // and a refusal that then tells the client to ask for a smaller size sends it shrinking into the same
 // refusal -- measured as five refusals in fifteen seconds while a model edited its own canvas down. The
 // sentence is chosen from the arithmetic that decided it, never from a guess about the request.
+// `predicted_peak_bytes` is the job's largest single allocation, from the same ledger reading as
+// `need` (ImageDeviceNeed::predicted_peak). It is named in the refusal because it is the number the
+// job is refused on when the ceiling covers the sum of the lane's buffers and still cannot pay for the
+// one buffer the lane asks for -- the deployed 2048x2048 death's 2304 MiB -- and a reader who is told
+// only the total cannot see that. Zero means the refusal is not about a job's buffers at all (the
+// rewriter's reserve is a fixed promise, not a lane), and the clause is left out.
 [[noreturn]] void throw_vram_insufficient(std::uint64_t need, const ImageInterludeRunner::Fit& fit,
-                                         bool canvas_is_the_lever) {
+                                         bool canvas_is_the_lever,
+                                         std::uint64_t predicted_peak_bytes = 0) {
+    const std::string peak_clause =
+        predicted_peak_bytes == 0
+            ? std::string{}
+            : "its largest single allocation is " + std::to_string(predicted_peak_bytes / kMiB) + " MiB; ";
     throw ApiException{ApiError{503, "server_error",
                                 "the image job needs " + std::to_string(need / kMiB) +
-                                    " MiB; the model can yield " +
+                                    " MiB; " + peak_clause + "the model can yield " +
                                     std::to_string(fit.freed_bytes_expected / kMiB) + " MiB with " +
                                     std::to_string(fit.device_free_bytes / kMiB) +
                                     " MiB already free and " +
@@ -374,7 +390,8 @@ public:
                                std::span<const std::uint16_t> negative_embeds,
                                std::span<const ReferencePlanes> references, void* image_stream,
                                const std::shared_ptr<ImageJobProgress>& progress,
-                               const EditConditioning* edit) {
+                               const EditConditioning* edit,
+                               std::uint64_t predicted_peak_bytes) {
         std::lock_guard lock(mutex_);
         ensure_locked();
 
@@ -506,8 +523,10 @@ public:
             }
         }
 
+        // The admitted number travels to the lane unchanged: the peak the client's admission paid for is
+        // the buffer the job takes before its first step, and the pipeline prices nothing of its own.
         const qi::GeneratedImage out = qi::run_image_job(
-            *reader_, dit_, vae_, inputs, static_cast<cudaStream_t>(image_stream),
+            *reader_, dit_, vae_, inputs, predicted_peak_bytes, static_cast<cudaStream_t>(image_stream),
             progress ? &view : nullptr, stage_logger());
 
         // Four channels in, four channels out: the alpha is the VAE's own fourth decoded channel.
@@ -629,9 +648,9 @@ ImageJobExecutor make_artifact_image_job_executor(const std::string& image_artif
                       std::span<const std::uint16_t> negative_embeds,
                                             std::span<const ReferencePlanes> references, void* image_stream,
                       const std::shared_ptr<ImageJobProgress>& progress,
-                      const EditConditioning* edit) {
+                      const EditConditioning* edit, std::uint64_t predicted_peak_bytes) {
         return (*executor)(request, seed, prompt_embeds, negative_embeds, references, image_stream,
-                           progress, edit);
+                           progress, edit, predicted_peak_bytes);
     };
 
 }
@@ -1426,6 +1445,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     const std::uint32_t asked_height = effective.height;
     const std::uint32_t canvas_step  = qi::ImageGeometry::multiple_of();
     std::uint64_t need = 0;
+    std::uint64_t peak = 0;
     ImageInterludeRunner::Fit fit{};
     // The largest canvas whose PLAIN gate held, remembered in case nothing on the way down clears the
     // bar above: drawing at it is what this code did before the slack existed, and it is a better answer
@@ -1433,6 +1453,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     bool have_plain_fit = false;
     std::uint32_t plain_w = 0U, plain_h = 0U;
     std::uint64_t plain_need = 0U;
+    std::uint64_t plain_peak = 0U;
     ImageInterludeRunner::Fit plain_fit{};
     // The need and the one step of the walk, named ONCE: the shortfall net inside the interlude below
     // makes this same walk again, on the bytes the yield actually delivered, and two copies of this
@@ -1461,6 +1482,17 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                                 resident_ledger,
                                 vision_tokens, vision, planes.size(), vision_patches_widest);
     };
+    // The two numbers the walk and the net decide on, set by ONE call at the canvas being decided on.
+    // `need` is the account's sum -- the yield gate, the walk's bar and the net's comparator all compare
+    // it, and it now INCLUDES the committed peak, because the pipeline holds that buffer for the whole
+    // job beside the loop's own live set. `peak` is the same reading's largest single allocation: it is
+    // named in the refusal and it is the number the pipeline is handed, so the bytes the admission
+    // reserved for the peak and the bytes the lane allocates are one figure, read once.
+    const auto price = [&](std::uint32_t w, std::uint32_t h) {
+        const qi::ImageDeviceNeed priced = need_at(w, h);
+        need = priced.total();
+        peak = priced.predicted_peak;
+    };
     const auto step_down = [canvas_step](std::uint32_t& side) {
         side = side > kVramCanvasFloorPx + canvas_step ? side - canvas_step : kVramCanvasFloorPx;
     };
@@ -1471,9 +1503,9 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     // both need 3701 MiB.
     const std::uint32_t asked_w = effective.width, asked_h = effective.height;
     const bool canvas_is_the_lever =
-        need_at(kVramCanvasFloorPx, kVramCanvasFloorPx) < need_at(asked_w, asked_h);
+        need_at(kVramCanvasFloorPx, kVramCanvasFloorPx).total() < need_at(asked_w, asked_h).total();
     for (;;) {
-        need = need_at(effective.width, effective.height);
+        price(effective.width, effective.height);
         fit  = runner_->probe(need, kInterludeMarginBytes);
         if (fit.fits) {
             const std::uint64_t promise = fit.freed_bytes_expected + fit.device_free_bytes;
@@ -1484,6 +1516,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                 plain_w        = effective.width;
                 plain_h        = effective.height;
                 plain_need     = need;
+                plain_peak     = peak;
                 plain_fit      = fit;
             }
         } else if (fit.expert_pool_frozen_by_lease && !have_plain_fit) {
@@ -1499,7 +1532,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
             // is not a snapshot of somebody else's yielded card.
             effective.width  = asked_w;
             effective.height = asked_h;
-            need             = need_at(asked_w, asked_h);
+            price(asked_w, asked_h);
             break;
         }
         if ((effective.width <= kVramCanvasFloorPx && effective.height <= kVramCanvasFloorPx) ||
@@ -1508,10 +1541,11 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                 effective.width  = plain_w;
                 effective.height = plain_h;
                 need             = plain_need;
+                peak             = plain_peak;
                 fit              = plain_fit;
                 break;
             }
-            throw_vram_insufficient(need, fit, canvas_is_the_lever);
+            throw_vram_insufficient(need, fit, canvas_is_the_lever, peak);
         }
         if (effective.width >= effective.height) { step_down(effective.width); }
         else                                      { step_down(effective.height); }
@@ -1566,6 +1600,16 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                          // the walk cannot answer stops the job BEFORE its first allocation: the LLM
                          // restores through the ordinary failed-job path and stays healthy, instead of the
                          // job discovering the shortage in a kernel.
+                         //
+                         // The committed peak is asserted on the SAME comparison, because it is a term of
+                         // the number this comparison prices: ImageDeviceNeed::predicted_peak is summed by
+                         // total() (models/qwen_image/image_device_need.h), so a yield that lands here
+                         // short of the job's largest single allocation cannot clear `need + margin` and is
+                         // refused -- before the first DiT step, with the peak named in the message. That is
+                         // the deployed 1043 s death's 2304 MiB becoming a refusal instead of a late
+                         // cudaMallocAsync hope, and it is the same one need_at/step_down pair the host
+                         // walk above walks: no second comparator, so the canvas, the need and the peak
+                         // cannot learn to disagree.
                          const std::uint64_t available = context.freed_bytes + context.device_free_bytes;
                          for (;;) {
                              if (available >= need + kInterludeMarginBytes + fit.headroom_bytes) { break; }
@@ -1578,11 +1622,11 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                                                                       .device_free_bytes =
                                                                           context.device_free_bytes,
                                                                       .headroom_bytes = fit.headroom_bytes},
-                                     canvas_is_the_lever);
+                                     canvas_is_the_lever, peak);
                              }
                              if (effective.width >= effective.height) { step_down(effective.width); }
                              else                                      { step_down(effective.height); }
-                             need = need_at(effective.width, effective.height);
+                             price(effective.width, effective.height);
                          }
                          store_.advance(record.id, JobUpdate{.to = ImageJobState::Running, .now = now});
                          job_started = true;
@@ -1615,11 +1659,16 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                              edit_route ? &prompt : nullptr,
                              (edit_route && request.true_cfg_scale > kMinimumImageCFGScale)
                                  ? &negative_prompt : nullptr};
+                         // `peak` is the committed reservation of the canvas this job is submitted on:
+                         // the net above re-priced it at every step it walked, so the number handed down
+                         // is the one this canvas was admitted on, and the pipeline allocates exactly it
+                         // before its first step rather than deriving a peak of its own.
                          finished = job_executor_(
                              effective, seed, positive, negative,
                              edit_route ? std::span<const ReferencePlanes>(planes)
                                         : std::span<const ReferencePlanes>{},
-                             context.image_stream, record.progress, edit_route ? &edit : nullptr);
+                             context.image_stream, record.progress, edit_route ? &edit : nullptr,
+                             peak);
                          store_.advance(record.id, JobUpdate{.to = ImageJobState::Restoring, .now = now});
                          return true;
                      });

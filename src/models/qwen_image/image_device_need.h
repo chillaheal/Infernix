@@ -346,10 +346,33 @@ struct ImageDeviceNeed {
     std::uint64_t rope_and_tables     = 0; // both rope tables and the shared constants
     std::uint64_t vision_peak         = 0; // the ViT lane: one streamed block + its live set
     std::uint64_t reference_encode_peak = 0; // #75: the reference VAE encode's own live set
+    // The job's LARGEST SINGLE ALLOCATION: the biggest count of bytes any one `Buf::alloc` is handed
+    // anywhere in the job (image_device_util.h:248), derived below from the same arms the seven terms
+    // above price, and every arm is an upper bound on the site it names.
+    //
+    // It is a term of the account, summed by total(), for one reason: the pipeline now TAKES this
+    // allocation at the top of the job (image_pipeline.cu, at the drot site, from the number the
+    // serving layer admitted) and HOLDS it for the whole draw, so those bytes stand beside every buffer
+    // the loop keeps live, and the lane's high-water is the seven terms PLUS this one. That is the
+    // committed reservation: the deployed 2048x2048/40-step draw died 1043 s in on exactly this
+    // allocation -- "cudaMallocAsync (image buffer): out of memory (request 2304 MiB, image ledger live
+    // 9199 MiB, peak 10351 MiB, driver free 878 of 32579 MiB)", and 2304 MiB is this term's own figure
+    // at that canvas (288 channels x 2048 x 2048 x BF16) -- because the ceiling the admission reserved
+    // paid for the job's steady state and nobody had booked the peak it would ask for last. A job that
+    // cannot pay for its own peak now fails at its first allocation, inside the first second, and the
+    // serving layer refuses it at interlude entry before its first DiT step.
+    //
+    // It is NOT a second charge for bytes already billed: the seven terms are the job's high-water over
+    // time, this is the high-water of a SINGLE allocation, and the reservation is the sum of the two
+    // because the takeover buffer is held across the loop. The GPU cert
+    // (tests/models/qwen_image/test_image_need_ledger_real.cu) compares predicted against the measured
+    // ledger peak, and both sides move by this term: the relational gates (predicted >= measured, and
+    // predicted >= measured + 512 MiB) are preserved by the shift.
+    std::uint64_t predicted_peak = 0;
 
     [[nodiscard]] std::uint64_t total() const noexcept {
         return dit_activations + latent_and_velocity + resident_weights + vae_peak + rope_and_tables +
-               vision_peak + reference_encode_peak;
+               vision_peak + reference_encode_peak + predicted_peak;
     }
 };
 
@@ -379,6 +402,13 @@ struct ImageDeviceNeed {
                                                                         : req.text_tokens);
 
     ImageDeviceNeed need;
+    // The largest SINGLE allocation of the job, arm by arm, in the same order the terms below are
+    // assembled. Every arm is the widest ONE Buf of the group its term prices (a term that bills N
+    // identical buffers prices them at N * this), so the pair is read together and a term that gains a
+    // wider buffer moves the peak with it. Upper bounds throughout, never under a site: a peak below
+    // what the pipeline asks for is the failure this term exists to make impossible.
+    std::uint64_t peak = 0;
+    const auto take = [&peak](std::uint64_t bytes) { if (bytes > peak) { peak = bytes; } };
     // The time-embedder's front end, allocated once for the whole loop and live beside every joint buffer
     // the whole time (image_pipeline.cu:800-807): d_tproj at 2*td elements (td is the artifact's
     // time_embed/linear_1 input width, kTimeEmbedInputDim), then d_temb_a, d_temb_a_silu, d_temb,
@@ -389,6 +419,8 @@ struct ImageDeviceNeed {
         2ULL * kTimeEmbedInputDim * kImageElementBytes +      // d_tproj.alloc(2 * td * 2)
         5ULL * (2ULL * d) * kImageElementBytes +              // the five buffers at s2 = 2*D
         4ULL * d * 2ULL * kImageElementBytes;                 // d_mod.alloc(4 * D * 2 * 2)
+    take(2ULL * kTimeEmbedInputDim * kImageElementBytes);     // d_tproj, the widest of the seven
+    take(4ULL * d * 2ULL * kImageElementBytes);               // d_mod
     // The edit route's per-token layout arrays, uploaded ONCE before the loop and live for all of it
     // (image_pipeline.cu:718-761): upload_layout takes target_token_mask at n bytes (a U8 [S,1,1,1] mask)
     // and image_block_ids, scatter_row and text_index at n*4 each (three I32 [S,1,1,1] selectors), so one
@@ -418,6 +450,7 @@ struct ImageDeviceNeed {
     const std::uint64_t layout_bytes =
         (edit_route ? 13ULL * s_pos : 0ULL) +
         (edit_route && req.negative_tokens != 0 ? 13ULL * s_neg : 0ULL);
+    take(s_max * 4ULL); // one of the four I32/U8 [S,1,1,1] arrays, at the widest (4 bytes a row)
     // The per-block scratch is allocated once for the whole loop: thirteen buffers at sD and three at
     // sMlp (image_pipeline.cu:412-420). The per-step buffers add the joint sequence, its ping-pong
     // partner and the two norm stages at sD, and the velocity output at [s_max,Cin] (:434-446).
@@ -425,6 +458,9 @@ struct ImageDeviceNeed {
                            3ULL * s_max * mlp * kImageElementBytes +
                            s_max * cin * kImageElementBytes +
                            time_embedder_bytes + layout_bytes;
+    take(s_max * d * kImageElementBytes);   // one of the sixteen sD planes (13 per-block + 4 per-step)
+    take(s_max * mlp * kImageElementBytes); // one of the three sMlp planes
+    take(s_max * cin * kImageElementBytes); // the velocity output
     // True CFG's second text pass allocates d_pe_neg(tp_neg*D*2) and d_txt_neg(tp_neg*D*2)
     // (image_pipeline.cu:814-819) and both live to the function's end, where the loop reads them every
     // step: two more [tp_neg, D] BF16 planes beside the three stages the term below already bills at
@@ -485,6 +521,13 @@ struct ImageDeviceNeed {
         all_img * cin * kImageElementBytes + all_img * d * kImageElementBytes +
         3ULL * text_max * d * kImageElementBytes + negative_text_stages + text_tower_activations +
         latent_upload;
+    take(all_img * d * kImageElementBytes);    // the hidden the loop evolves
+    take(all_img * cin * kImageElementBytes);  // the latent the loop evolves
+    take(text_max * d * kImageElementBytes);   // one of the three text stages
+    take(text_max * tower_mlp * kImageElementBytes);    // one of the tower's three sI planes
+    take(text_max * tower_hidden * kImageElementBytes); // one of the tower's ten sD planes
+    take(vision * tower_hidden * kImageElementBytes);   // one deepstack tap
+    take(latent_upload);                       // d_vae, the latent the decode is handed
     // The interleaved rope tables are S * 64 * 2 floats per pass, held as BF16 on device (:379-397),
     // plus the shared ones/zeros/tnorm constants (:366-376).
     need.rope_and_tables =
@@ -503,7 +546,14 @@ struct ImageDeviceNeed {
     const auto stage_bytes = [](const VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
         return static_cast<std::uint64_t>(stage.planes) * stage.channels_out * sh * sw * kImageElementBytes;
     };
+    // One plane of the same stage: the stage's `planes` buffers are allocated one at a time, so this is
+    // the single largest allocation the stage makes, and the widest one on the whole route at a big
+    // canvas (the deployed 2304 MiB at 2048 is the {288-channel} stage's plane at the full canvas).
+    const auto stage_plane_bytes = [](const VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
+        return static_cast<std::uint64_t>(stage.channels_out) * sh * sw * kImageElementBytes;
+    };
     need.vae_peak = stage_bytes(req.vae.mid_stage, hl, wl);
+    take(stage_plane_bytes(req.vae.mid_stage, hl, wl));
     for (const auto& stage : req.vae.up_stages) {
         if (stage.doubles_side) {
             hl *= 2;
@@ -511,12 +561,14 @@ struct ImageDeviceNeed {
         }
         const std::uint64_t bytes = stage_bytes(stage, hl, wl);
         if (bytes > need.vae_peak) { need.vae_peak = bytes; }
+        take(stage_plane_bytes(stage, hl, wl));
     }
     const std::uint64_t final_planes = req.vae.final_channels *
                                        static_cast<std::uint64_t>(req.geometry.height) *
                                        static_cast<std::uint64_t>(req.geometry.width) *
                                        kImageElementBytes;
     if (final_planes > need.vae_peak) { need.vae_peak = final_planes; }
+    take(final_planes); // the decoder's final convolution, one plane at the artifact's own final_channels
 
     // The ViT lane runs inside the same interlude as the DiT loop, before it: peak == one block's
     // roles + the per-item activation + one merger (vision_tower.h:15), and vision_tower.cu:207-232
@@ -552,6 +604,12 @@ struct ImageDeviceNeed {
             (req.vision.patch != 0 ? req.vision.patch : 1U) *
             (req.vision.patch != 0 ? req.vision.patch : 1U);
         const std::uint64_t merged = p / (merge * merge);
+        take(p * vmlp * kImageElementBytes);          // d_up, the widest activation plane the tower holds
+        take(p * vh * kImageElementBytes);            // one of the eleven live [vh, patches] planes
+        take(p * patch_width * kImageElementBytes);   // d_patches
+        take(merged * (req.vision.out_hidden != 0 ? req.vision.out_hidden : vh) * kImageElementBytes);
+        take(vmlp * vh + vmlp * 2ULL);                // one FP8 [vmlp, vh] block role with its scale rows
+        take(vh * vh + vh * 2ULL);                    // one FP8 [vh, vh] block role with its scale rows
         need.vision_peak =
             11ULL * p * vh * kImageElementBytes +                             // the eleven live planes
             p * vmlp * kImageElementBytes +                                    // d_up
@@ -612,6 +670,9 @@ struct ImageDeviceNeed {
             const std::uint64_t window = vae_encoder_level_window_bytes(
                 ci, co, level_area, b < kVaeEncoderDownsamples);
             if (window > widest_level) { widest_level = window; }
+            // One plane of this level, at its widest channel count: the level's window above is the set
+            // of these standing together, so this is the level's single largest allocation.
+            take((ci > co ? ci : co) * level_area * kImageElementBytes);
             divisor *= 4ULL;
         }
         std::uint64_t final_divisor = 1ULL;
@@ -638,6 +699,13 @@ struct ImageDeviceNeed {
             7ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // att: x + qkv_tok + qkv
             4ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes + // norm_out: x, pm, po, chan
             2ULL * kVaeEncoderQuantRows * final_area * kImageElementBytes;    // z with qt, qt with qo
+        // The tail's own single allocations: the mid attention's 3C-wide qkv (att :290/:295), one C-wide
+        // plane of norm_out's drms (:224-230), one 128-row plane of the quant head (:1422/:1435), and the
+        // reference's pixels, which are FP32 and 4-channel (d_img, :1351-1358).
+        take(3ULL * kVaeEncoderMidChannels * final_area * kImageElementBytes);
+        take(static_cast<std::uint64_t>(kVaeEncoderMidChannels) * final_area * kImageElementBytes);
+        take(static_cast<std::uint64_t>(kVaeEncoderQuantRows) * final_area * kImageElementBytes);
+        take(4ULL * area * 4ULL);
     }
 
     // The resident term is the artifact's inventory plus the resident block slots: every byte the binder
@@ -651,7 +719,25 @@ struct ImageDeviceNeed {
     need.resident_weights =
         req.resident.inventory_bytes() +
         static_cast<std::uint64_t>(req.blocks_resident) * req.resident.block_slot_bytes;
+    // The committed reservation, taken from every arm above. It is summed by total() because the
+    // pipeline holds this buffer from before its first DiT step to the end of the job, beside the loop's
+    // own live set, so the lane's high-water is the seven terms plus this one (see the field).
+    need.predicted_peak = peak;
     return need;
+}
+
+// The job's committed reservation on its own: the largest single allocation the lane will ask for,
+// read out of the same function that prices the whole account, so the figure the admission reserved
+// and the figure the pipeline allocates at its first step are ONE derivation and cannot drift.
+//
+// `resident` feeds the account's weight term only, and the peak is an activation question: a caller
+// that carries no inventory -- the CUDA suites that drive the pipeline directly and measure this
+// figure rather than price an admission from it -- hands a default-constructed one and gets the same
+// bytes. Every arm of the derivation is an upper bound on the allocation it names, exactly as the
+// terms above are, and tests/test_image_device_need.cpp pins the whole list.
+[[nodiscard]] constexpr std::uint64_t image_device_predicted_peak(
+    const ImageDeviceNeedRequest& req) noexcept {
+    return image_device_need(req).predicted_peak;
 }
 
 // The serving layer calls this BEFORE it prices a job and refuses on its words. It returns

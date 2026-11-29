@@ -128,7 +128,20 @@ qi::DiTDims certified_dims() {
 // prompt text tower's nineteen device buffers (text_tower.cu:196-242, 5,768,576 bytes at the certified
 // row's 32 kept prompt rows). Nothing this suite certifies about the decoder moved: a reviewer who wants
 // 5195863040 back has to stop billing buffers the pipeline allocates, not re-price a stage.
-constexpr std::uint64_t kCertifiedShippedTotal = 5202075008ULL; // the ledger suite's own pin
+// (5) Task 3 ("book the peak in admission, assert it at interlude entry, take it early") moved it by
+// +339,738,624 bytes = 324 MiB, ONE term, and this suite's own gates are the proof that it is one term:
+// vae_peak did not move. The certified row's widest SIMULTANEOUS decode set is still the 972 MiB the gates
+// below compute from the topology's stages (three planes of the {288-channel} stage at the full canvas), and
+// what was never billed is the LARGEST SINGLE one of them: 288 channels * 768 * 768 * 2 = 339,738,624, the
+// same product that reads 2304 MiB at 2048 -- the single cudaMallocAsync the deployed job died on, 17 minutes
+// into its draw, at the end of a decode admission had already booked. The pipeline now takes that buffer as a
+// lane Buf before the first DiT step and holds it for the whole job, so it is a byte the job owns for its
+// entire run and total() sums it with the rest of what the job owns (never maxes it: the buffer is live
+// beside the loop's steady state, not instead of it). The seven terms this row billed before are byte-for-
+// byte what they were; the diff has one line, and it is the new term. Read the per-site account beside
+// kGoldenT2I768Bytes in tests/test_image_device_need.cpp, whose report line printed both figures, and the
+// restated list of single allocations in its test_predicted_peak_is_the_largest_single_allocation.
+constexpr std::uint64_t kCertifiedShippedTotal = 5541813632ULL; // the ledger suite's own pin
 
 // The certified canvas, priced against the topology the caller names AND the resident inventory the caller
 // owns. Both are references: the request refers to them, so the ledger is not a temporary this function

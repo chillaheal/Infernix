@@ -209,13 +209,23 @@ struct EditConditioning {
     const TowerPrompt* prompt          = nullptr; // the raw ti2i render, pads expanded
     const TowerPrompt* negative_prompt = nullptr; // same images, own text; null without true CFG
 };
+// `predicted_peak_bytes` is the job's largest single device allocation, straight from the admission
+// ledger's ImageDeviceNeed::predicted_peak (models/qwen_image/image_device_need.h) at the canvas this
+// job was admitted on. The service asserts the bytes the yield delivered against it BEFORE the first
+// DiT step, and the production executor hands it to run_image_job, which allocates exactly that buffer
+// at the top of the job and holds it for the whole draw: a job whose own peak the yielded ceiling
+// cannot pay then fails at its first allocation, in the first second, instead of 17 minutes into the
+// loop (the deployed 2048x2048/40-step death). The pipeline never derives a peak of its own -- the
+// number the client's admission paid for is the number taken -- and a job handed 0 has no committed
+// reservation, which run_image_job refuses rather than hopes for.
 using ImageJobExecutor =
     std::function<FinishedPicture(const OpenAIImagesRequest& request, std::uint64_t seed,
                                    std::span<const std::uint16_t> prompt_embeds,
                                    std::span<const std::uint16_t> negative_embeds,
                                    std::span<const ReferencePlanes> references, void* image_stream,
                                    const std::shared_ptr<ImageJobProgress>& progress,
-                                   const EditConditioning* edit)>;
+                                   const EditConditioning* edit,
+                                   std::uint64_t predicted_peak_bytes)>;
 
 // prompt -> prompt_embeds, split in the two halves the VRAM handoff needs: rendering is host work the
 // service does BEFORE it probes the yield, the tower forward needs device memory and runs inside it.

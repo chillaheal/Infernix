@@ -523,7 +523,8 @@ int main() {
             if (cudaStreamCreate(&stream) != cudaSuccess) { throw std::runtime_error("no image stream"); }
             GeneratedImage out;
             try {
-                out = run_image_job(reader, dit, vae, inputs, stream);
+                out = run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs),
+                      stream);
             } catch (...) {
                 cudaStreamDestroy(stream);
                 require(image_device_bytes_live() == 0,
@@ -618,7 +619,8 @@ int main() {
             }
             GeneratedImage out;
             try {
-                out = run_image_job(reader, dit, vae, inputs, stream);
+                out = run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs),
+                      stream);
             } catch (...) {
                 cudaStreamDestroy(stream);
                 require(image_device_bytes_live() == 0,
@@ -788,7 +790,8 @@ int main() {
             }
             GeneratedImage out;
             try {
-                out = run_image_job(reader, dit, vae, inputs, stream);
+                out = run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs),
+                      stream);
             } catch (...) {
                 cudaStreamDestroy(stream);
                 require(image_device_bytes_live() == 0,
