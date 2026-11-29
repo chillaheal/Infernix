@@ -269,10 +269,15 @@ int main() {
         require_eq(t_hidden, billed_hidden,
                    "the width the ledger bills the tower's ten sD planes at IS the bound tower's hidden "
                    "(the DiT's context_in, the width bind_dit demands txt_in_in at)");
+        // t_kv is kv_heads*head_dim: a COLUMN count, the width of one plane's row. The bytes a row of it
+        // costs are t_kv * 2 (BF16), which is what the live-set figure below multiplies by, and the
+        // comparison here is width against width -- the label used to call the column count "bytes/row",
+        // which is a factor of two off and named the wrong thing in the failure line.
         require(t_kv <= billed_hidden,
                 "the ledger bills the tower's three sKV planes at the hidden; a tower whose "
                 "kv_heads*head_dim exceeds it is under-reserved: kv width " + std::to_string(t_kv) +
-                    " bytes/row, billed width " + std::to_string(billed_hidden));
+                    " columns, billed width " + std::to_string(billed_hidden) +
+                    " columns (a row of that plane is " + std::to_string(t_kv * 2ULL) + " bytes)");
         require(t_mlp <= billed_mlp,
                 "the ledger bills the tower's three sI planes at the wider of the DiT's intermediate and "
                 "the hidden; a tower with a wider MLP is under-reserved: tower intermediate " +
