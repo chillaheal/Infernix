@@ -854,8 +854,14 @@ std::int64_t unix_now() {
 // a service that was never handed one has no honest answer about whether a job fits and every job it
 // took would end in the refusal generate() raises below.
 bool ImageGenerationService::is_configured() const noexcept {
+    // The last two terms are in this conjunction for the same reason and neither is optional: every job is
+    // priced from them -- the decoder's channels, and the bytes the binding reports binding and leaving on
+    // the device for the job's lifetime -- and nothing compiled-in stands in for either answer. A serve that
+    // can never complete an image job must not advertise one: /v1/models and /v1/capabilities gate here
+    // (http_server.cpp:643), and generate() refuses such a job as unconfigured.
     return runner_ != nullptr && prompt_renderer_ != nullptr && prompt_embeds_ != nullptr &&
-           dit_dims_ != nullptr && job_executor_ != nullptr && vae_topology_ != nullptr;
+           dit_dims_ != nullptr && job_executor_ != nullptr && vae_topology_ != nullptr &&
+           resident_ledger_ != nullptr;
 }
 
 std::size_t ImageGenerationService::in_flight_jobs() const {

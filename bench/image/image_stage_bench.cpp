@@ -287,9 +287,12 @@ int main() {
         // No prompt enhancer for this tool (the documented absent sidecar), and then the artifact's own VAE
         // decoder geometry: every row here goes through the same admission a served request does, which
         // prices each job's decode from the topology the binding verified -- and refuses a job that has
-        // none rather than reserving for a decode nobody read.
+        // none rather than reserving for a decode nobody read. Last the same artifact's resident inventory:
+        // the admission prices the job's weights from what the binding reports binding and leaving on the
+        // device, so a row with no inventory is refused as unconfigured like any other missing answer.
         std::shared_ptr<infernix::serve::PromptEnhancer>{},
-        infernix::serve::make_artifact_vae_topology_provider(image_artifact));
+        infernix::serve::make_artifact_vae_topology_provider(image_artifact),
+        infernix::serve::make_artifact_resident_ledger_provider(image_artifact));
 
     std::printf("BENCH engine max_context=%u expert_ram_gib=%llu image_artifact=%s\n", max_context,
                 static_cast<unsigned long long>(expert_ram / (1024ULL * 1024ULL * 1024ULL)),
