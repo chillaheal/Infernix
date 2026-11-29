@@ -37,6 +37,20 @@ Open questions:
 `prompt_enhance: "auto"` is healthy (it falls back to the client's own words and the draw succeeds),
 so the lane works; only the rewrite is unreachable. `true` is refused on every canvas.
 
+**Status 2026-11-29, in the tree, not deployed.** The numbers above describe the deployed build; the
+working tree has moved. The real cause is that the enhancer is a **separate process**, so the only
+currency it can spend is what the *driver* reports free at the yield: measured on this card, the
+interlude unmaps 17984 MiB and lands at 18549 MiB of driver-free memory, while the BF16 PE-I2I
+checkpoint needs 17947 MiB of weights before its first activation and one rewrite peaks at 18840 MiB.
+A 19042 MiB need over a 20 GiB (later measured-peak) floor was therefore unreachable at every canvas,
+and the `yield 0 MiB` the refusal prints is honest for this gate - bytes the engine unmaps return to
+its own pools and are invisible to a foreign allocator. The tree now ships an int8 weight-only
+rewriter (`tools/prompt_enhancer/build_quantized.py`, `pe_worker._load_prequantized`, commit
+`2c4fa64d`) and `kEnhancerReserveBytes = 12800 MiB` (`image_generation_service.cpp:88`), so the floor
+is 12800 + 512 + 256 = 13568 MiB, 4.9 GiB under the 18549 MiB the card hands over. Outstanding for
+this item: build the quantized checkpoint, deploy, and measure `prompt_enhance: true` answering 200
+with `prompt_enhance_outcome: applied` on :8888.
+
 ## 2. An admitted 2048x2048 job died at its own allocation, 17 minutes in
 
 ```
@@ -51,6 +65,15 @@ co-resident process took the room mid-draw.
 Open question: where does that reservation belong, so admission cannot pass a job that then fails
 at `cudaMallocAsync` a quarter of an hour later? Losing 17 minutes of a user's work is the expensive
 failure mode here.
+
+Review verdict (independent read of this document, 2026-11-29): the reservation belongs in the
+**admission ledger** as a first-class term of the predicted peak - the same place the under-billings
+of item 4 live - not in a late `cudaMallocAsync` hope and not as a pinned floor under the driver's
+free number, which on Windows is shared with every other process and is not ours to keep. The concrete
+shape it endorses: charge the final image buffer in `image_device_need`, assert at interlude entry
+(after the yield) that `device_free_bytes + delivered_yield >= predicted_peak + kInterludeMarginBytes`
+and refuse before any step work, and take the buffer from the already-reserved peak early rather than
+opportunistically late.
 
 ## 3. The resident term is a hand-written calibration
 
@@ -84,6 +107,16 @@ non-derivable terms be measured by?
 
 Op scratch is genuinely zero on this lane (`ops/linear/linear.cpp:292-295` passes a `nullptr`
 WorkspaceArena), and the image lane has no CUDA graph.
+
+Review verdict (independent read, 2026-11-29): items 1-4 are **one root cause** - a resident set that
+is a hand-tuned constant plus a set of under-billed structural terms, instead of one computed ledger
+that is the sum of every allocation the pipeline actually holds. The owning seam is
+`ImageDeviceNeedRequest` in `src/models/qwen_image/image_device_need.h` plus the inventory walk in
+`image_pipeline.cu`: derive the uploaded/resident roles from the bound artifact geometries, measure
+the non-derivable terms once and stamp them (as the 3072 MiB residual is stamped today) with item 4
+closed so the residual shrinks, and keep `tests/models/qwen_image/test_image_need_ledger_real.cu` as
+the gate that predicted >= measured. Until that ledger is complete, the enhancer gate, admission and
+the late allocation are all compensating for the same missing inventory.
 
 ## 5. Comments that describe memory that is not there
 
