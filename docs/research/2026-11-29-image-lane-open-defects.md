@@ -77,15 +77,29 @@ the expert-cache interlude unmapped (`pe_int8_worker.log`, 10:26:07 and 10:34:59
   as deployed; it is not obviously generous. The cheap close is a worker-side driver `free_mib()` read
   before it touches the device, paired with the existing `before` at release.
 
-Quality against BF16, from the two saved `--rewrite-check` samples (same prompt, same 256x256 reference,
-same sampling; `parse_ok: true` and the `<image1>` tag in both): BF16 95.85 s / 3430 new tokens /
-2061 characters, int8 **223.21 s** / 2126 new tokens / **1166 characters**. So int8 is 2.3x slower and
-writes materially **shorter** instructions - a real behavioural difference, not an equal output. Word-set
-overlap recomputed independently gives symmetric Jaccard **0.305** (containment 0.45 of the BF16 set,
-0.49 of the int8 set); the reported gate figure was 0.317, which is not exactly reproducible from the
-two files, so treat the overlap as approximate and the length/latency difference as the finding. The
-rendered edit passed the context-free check: the reference montage came back as the same bird, pose,
-perch and framing with only the colour grade and background warmth changed.
+Quality against BF16, from the two saved `--rewrite-check` samples (same prompt, same system prompt,
+same 256x256 reference, same sampling; `parse_ok: true` and the `<image1>` tag in both). There is only
+one int8 sample to measure - `Infernix-data\Qwen-Image-2.1-PE-I2I-INT8\rewrite_sample.json` is the same
+file as the notes' `rewrite_int8.json` (SHA256 `f1909972132a55c0…`), and the BF16 baseline is
+`rewrite_bf16.json` (`b2779a704a262e96…`):
+
+- BF16 95.85 s / 3430 new tokens / 2061 characters; int8 **223.21 s** / 2126 new tokens /
+  **1166 characters**. So int8 is 2.33x slower and writes **56.6 %** of the baseline's length - a real
+  behavioural difference, not an equal output, and it must not be described as "comparable length".
+- Word-set overlap, symmetric Jaccard over `set(re.findall(r"[a-z0-9]+", text.lower()))`:
+  **0.3053 (58 shared of 190 distinct)**, containment 0.4496 of the BF16 set and 0.4874 of the int8
+  set. The `[a-z]+` alphabet the first report used gives 0.3167 (57 of 180) because it silently drops
+  every digit - the very tokens ("1024", "2x2", "16:9") that decide whether an instruction describes
+  the subject - so quote 0.3053 with the regex, not 0.317.
+- **The overlap gated nothing.** The deploy gate (`B_quality.py`) only *prints* it; exit 0 came from
+  seven contract checks: `ok`, `parse_ok`, the `<image1>` tag present, `ratio_follow` equal to the
+  baseline, length inside 0.4x..2.5x of the baseline, `new_tokens >= 200`, and fewer than two
+  duplicated sentences. The 0.4x floor is deliberately lenient, which is exactly why a 0.566x rewrite
+  passed it. What carries the quality claim is therefore the contract checks plus the context-free
+  picture check, not the overlap number.
+- The rendered edit did pass the picture check: the reference montage came back as the same bird, pose,
+  perch and framing with only the colour grade and background warmth changed, and the two live 1024x1024
+  answers (same seed, deterministic rewrite) were byte-identical at SHA256 `c3573674…f60f`.
 
 The measured healthy behaviours that this closure depends on are recorded under the sidecar's own
 release contract in item 7.
