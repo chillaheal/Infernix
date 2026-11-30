@@ -87,10 +87,13 @@ int main() {
         const DiTWeights dit = bind_dit(binder);
         require_eq(dit.blocks.size(), 32, "DiT block count");
 
-        // The entry links (image_pipeline.cu compiled into the runtime library) and is callable.
-        auto (*entry)(artifact::Reader&, const DiTWeights&, const VaeWeights&, const ImageJobInputs&,
-                      cudaStream_t, ImageJobProgressView*,
-                      std::function<void(const std::string&)>) = &run_image_job;
+        // The entry links (image_pipeline.cu compiled into the runtime library) and is callable. The
+        // signature is spelled out rather than deduced, so this line is also the pin on the public
+        // entry contract: the job is handed its booked peak (predicted_peak_bytes) alongside the job
+        // inputs, before the stream -- a caller that cannot name that argument does not build here.
+        GeneratedImage (*entry)(artifact::Reader&, const DiTWeights&, const VaeWeights&,
+                                const ImageJobInputs&, std::uint64_t, cudaStream_t, ImageJobProgressView*,
+                                std::function<void(const std::string&)>) = &run_image_job;
         require(entry != nullptr, "run_image_job entry resolved to null");
 
         // The #17 ledger is exported and readable with no job run: live and peak start at zero and
