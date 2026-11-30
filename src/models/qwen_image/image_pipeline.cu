@@ -180,17 +180,25 @@ struct VaeGraph {
     // machine, in models/qwen_image/image_device_need.h beside the arm list that prices the figure), and
     // binds it here: the first plane of EXACTLY that size the graph allocates is handed the reserved bytes, so
     // the job's largest single allocation is a plane of the decode -- xup, sc or tfin of the stage whose single
-    // plane wins the ledger's max (dup_up, image_pipeline.cu:371, :375, :379) -- and not a buffer beside the
+    // plane wins the ledger's max (dup_up, image_pipeline.cu:384, :388, :392) -- and not a buffer beside the
     // work. The stage writes it and reads it like any other plane of its stage; the bytes are billed once, by
     // the ledger's vae term, which prices that stage's planes.
     //
-    // The graph does not own them: the reservation's plane is a borrowed pointer into the caller's Buf, so it
-    // never enters `scratch` and retire() skips it. The reservation is held for the whole draw, which is the
-    // promise the early take makes, and the job's scope frees it.
-    PeakReservation* peak = nullptr;
+    // The graph OWNS the bytes the moment it claims them: `reservation` is moved into `scratch` as a real Buf,
+    // so the plane the stage wrote is retired (stream-ordered cudaFreeAsync) when its last consumer is enqueued,
+    // exactly like every other plane of the stage. Holding them for the whole draw instead -- which is what
+    // borrowing them did -- put the reservation beside the two siblings of the same stage (xup, sc and tfin are
+    // all Cout*HH*WW*2 at :384, :388, :392, and the first of them to be allocated is the one that claims), so
+    // the stage ran one plane over what vae_peak bills, on every canvas. The certified run measured that as
+    // +288*W*H*2 on every row (2304 MiB at 2048, 144 MiB at 512), which is what the three rows where the
+    // measured peak exceeded the predicted need came from. If no site ever claims them the caller's scope frees
+    // them, which is the unclaimed case the contract allows.
+    PeakReservation* peak          = nullptr;
+    Buf*             reservation   = nullptr;  // the caller's buffer, moved into `scratch` on the claim
 
-    // `res` must outlive every kernel this graph enqueues: the caller's job scope owns it.
-    void offer_peak_reservation(PeakReservation& res) { peak = &res; }
+    // `res` and `buf` must outlive every kernel this graph enqueues: `buf` is moved out of on the claim, so the
+    // caller keeps it only until the site that wins the reservation takes it.
+    void offer_peak_reservation(PeakReservation& res, Buf& buf) { peak = &res; reservation = &buf; }
 
     // Called once, after the decode's last plane exists: the reservation is accounted for at the site, which
     // is the machine's own refusal (PeakReservation::require_accounted, in
@@ -206,7 +214,13 @@ struct VaeGraph {
         if (peak != nullptr) {
             peak->observe(bytes);
             if (void* p = peak->take(bytes, PeakClaimSite::kDecodePlane)) {
-                return p;  // the reservation, written by the stage that needed it
+                // The reservation, written by the stage that needed it. The graph takes OWNERSHIP of the
+                // caller's buffer here, so retire() frees it when its last consumer is enqueued: the live set of
+                // the certified run is the set of planes the stage actually keeps, not that set plus the
+                // reservation. Nothing else ever holds these bytes after this line -- the caller's Buf is moved
+                // out of, and the claim machine serves only one claim.
+                scratch.push_back(std::move(*reservation));
+                return p;
             }
         }
         Buf b;
@@ -218,9 +232,8 @@ struct VaeGraph {
     // Every consumer of p is enqueued on this same stream before the retire, so the stream-ordered
     // free cannot precede a reader; retired Bufs own nothing and the scope-exit destructor skips them.
     void retire(void* p) {
-        if (peak != nullptr && p == peak->plane) {
-            return;  // the reservation: the job owns these bytes and frees them at the end of the draw
-        }
+        // A claimed reservation is an ordinary entry of `scratch` from the moment alloc() took ownership of it,
+        // so it retires like the plane it is: nothing here treats the reservation's pointer specially any more.
         for (auto& b : scratch) {
             if (b.d == p) {
                 b.retire(stream);
@@ -785,7 +798,9 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // The admission's committed reservation: the job's largest single allocation, at the number the
     // serving layer priced when it admitted this canvas (run_image_job's `predicted_peak_bytes`, from
     // ImageDeviceNeed::predicted_peak), taken HERE -- at the same point the rope table is allocated,
-    // before the first DiT step -- and held for the whole draw.
+    // before the first DiT step -- and held until the site the ledger priced takes it. The point of taking it
+    // early is the ceiling test in the first second, not a permanent hold: once the winning stage owns the
+    // plane, it retires with the rest of that stage's planes.
     //
     // Why it is taken early and not where it is used: the deployed 2048x2048/40-step job died 1043 s in,
     // on exactly this allocation, with 9199 MiB of the lane already live and 878 MiB of 32579 MiB left to
@@ -800,10 +815,12 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // widest plane (the b_proj site below, which is the max on a small canvas with a long joint sequence), and a
     // plane of the decode (VaeGraph::offer_peak_reservation at the graph's construction, the max on every
     // certified canvas): the site that asks for exactly these bytes writes them, so the job pays for the buffer
-    // it writes, billed once by the term that prices it. The graph's retire() leaves the bytes alone, this scope
-    // frees them at the end of the draw, and the graph's require_peak_reservation_accounted() refuses any site
-    // that asks for MORE than them -- which is what makes the early take a reservation and not a second
-    // allocation of the same shape.
+    // it writes, billed once by the term that prices it. The loop's site borrows them (its three sMlp planes live
+    // to the return anyway, so this scope frees them); the decode's site TAKES OWNERSHIP (VaeGraph::alloc moves
+    // this Buf into its scratch), because xup, sc and tfin are the same size and the plane that claimed them is
+    // retired long before the draw ends -- holding them past that made the stage run one plane over vae_peak on
+    // every canvas. The graph's require_peak_reservation_accounted() refuses any site that asks for MORE than
+    // them, which is what makes the early take a reservation and not a second allocation of the same shape.
     Buf d_peak;
     PeakReservation peak_res;
     {
@@ -1384,8 +1401,9 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     VaeGraph vg{reader, vae, stream};
     // The handover (Task 3): the bytes the admission priced and the drot site took become the decode's
     // widest plane, so the job pays for the planes it writes and the early take is a reservation, not a
-    // hoard. The graph does not own them; it retires them to nobody, and this scope frees them.
-    vg.offer_peak_reservation(peak_res);
+    // hoard. The graph owns them from the claim on -- it moves d_peak into its scratch and retires the plane
+    // when its last consumer is enqueued -- and this scope frees them only if no site ever claimed them.
+    vg.offer_peak_reservation(peak_res, d_peak);
 
     // run the decode: [Cin,Hl,Wl] -> post_quant -> conv_in -> mid -> the artifact's up chain -> norm_out ->
     // conv_out.

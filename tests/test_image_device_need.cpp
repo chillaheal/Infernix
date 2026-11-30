@@ -1526,10 +1526,12 @@ static void test_the_loop_site_refuses_its_own_plane_before_the_first_step() {
     void* const plane  = &plane_storage;
     const std::size_t loop_plane = 208404480ULL;  // 8,480 rows * 12288 * 2, the row pinned above
 
-    // 1. THE MACHINE, IN THE PIPELINE'S ORDER. image_pipeline.cu:950-955 is observe, take, and the two
-    // sibling allocs; the DiT loop opens at :1255-1256. An over-sized loop plane (the ledger's s_max model
-    // falling under the pipeline's layout.expanded_len, image_pipeline.cu:706/711 -- a negative prompt with
-    // fewer pad rows than the positive's is the reviewer's case) must be refused at the site.
+    // 1. THE MACHINE, IN THE PIPELINE'S ORDER. image_pipeline.cu:968-972 is observe, take, and the two
+    // sibling allocs; the DiT loop opens at :1282-1283. An over-sized loop plane (the ledger's s_max model
+    // falling under the pipeline's layout.expanded_len, image_pipeline.cu:714/723-724 -- a negative prompt
+    // with fewer pad rows than the positive's is the reviewer's case) must be refused at the site.
+    // (Re-pointed by Task 5's handover fix: the VaeGraph gained ownership of the reservation buffer beside
+    // these sites, which moved them again. The guard below is what catches that drift; this prose follows it.)
     qi::PeakReservation over;
     over.reserve(plane, loop_plane);                    // the bytes the admission booked
     const std::size_t over_sized = loop_plane + MiB;    // what the lane's sMlp plane really is
@@ -1580,8 +1582,8 @@ static void test_the_loop_site_refuses_its_own_plane_before_the_first_step() {
     const std::size_t guard_at = find_line("peak_res.require_accounted()");
     const std::size_t loop_at  = find_line("const std::size_t n_steps = inputs.timesteps.size();");
     check(take_at != 0ULL && guard_at != 0ULL && loop_at != 0ULL && take_at < guard_at && guard_at < loop_at,
-          "the loop site's require_accounted() sits between the reservation's take (image_pipeline.cu:952) "
-          "and the DiT loop's opening (:1265 on this tree), so an unaffordable loop plane is refused before "
+          "the loop site's require_accounted() sits between the reservation's take (image_pipeline.cu:969) "
+          "and the DiT loop's opening (:1283 on this tree), so an unaffordable loop plane is refused before "
           "the first step is issued, not after the last one",
           "take at line " + std::to_string(take_at) + ", require_accounted at " +
               std::to_string(guard_at) + ", the step loop at " + std::to_string(loop_at) +
@@ -1680,24 +1682,27 @@ static void test_resident_ledger_citations_resolve_and_the_constant_is_gone() {
     // 2. the eight top-level uploads the ledger's dit_top_level_bytes bills.
     const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
     // The range is the CURRENT tree's: Task 3's fix round 1 grew the VaeGraph reservation handover above these
-    // sites and moved them (+59, then +65 in all), and fix round 2 grew the file above them once more (the
-    // exported peak claim beside predicted_peak_bytes_for, and the reservation's take at the drot site) --
-    // 908-915 is 921-928 today. A citation that no longer resolves is the guard doing its job, not a citation to
-    // keep: it failed on the RED of round 2, which is the round that moved these sites.
-    const int uploads = count_in(pipe, 921, 928, "upload_ref(reader, dit.");
-    check(uploads == 8, "the eight resident top-level uploads are cited at image_pipeline.cu:921-928",
+    // sites and moved them (+59, then +65 in all), fix round 2 grew the file above them once more (the exported
+    // peak claim beside predicted_peak_bytes_for, and the reservation's take at the drot site) -- 908-915 was
+    // 921-928 there -- and Task 5's handover fix grew the VaeGraph again (it now owns the reservation buffer and
+    // retires it with its stage, which is what the certified run measured as the missing plane) to make today's
+    // range 938-945. A citation that no longer resolves is the guard doing its job, not a citation to keep: it
+    // failed on the RED of round 2, and again on the RED of Task 5's fix, which is the point of the guard.
+    const int uploads = count_in(pipe, 938, 945, "upload_ref(reader, dit.");
+    check(uploads == 8, "the eight resident top-level uploads are cited at image_pipeline.cu:938-945",
           "found " + std::to_string(uploads) + " upload_ref lines in the cited range, want 8");
 
     // 3. the nine block roles compute_resident_ledger bills a slot from (747-749 in the tree round 1 was
-    // written against, 753-755 today, moved by the same insertions).
+    // written against, 753-755 in round 2's, 765-768 today -- the declaration and its four value lines, moved
+    // by the same insertions as the uploads above).
     std::string block9;
-    for (std::size_t i = 753; i <= 755; ++i) { block9 += pipe[i - 1]; }
+    for (std::size_t i = 765; i <= 768; ++i) { block9 += pipe[i - 1]; }
     int roles = 0;
     for (const char* role : {".q,", ".k,", ".v,", ".attention_output,", ".mlp_gate,", ".mlp_up,",
                              ".mlp_down,", ".query_norm,", ".key_norm"}) {
         if (block9.find(role) != std::string::npos) { ++roles; }
     }
-    check(roles == 9, "the nine block roles are cited at image_pipeline.cu:753-755",
+    check(roles == 9, "the nine block roles are cited at image_pipeline.cu:765-768",
           "found " + std::to_string(roles) + " of the nine roles in the cited range");
 
     // 4. the retired calibration is out of the tree, not out of the file and into a comment.

@@ -402,9 +402,9 @@ struct ImageDeviceNeed {
     // (vision_peak, latent_and_velocity's text_tower_activations, reference_encode_peak), which total() sums.
     //
     // WHERE THE BYTES GO. The max has two handable arms, and the pipeline hands the buffer to the one that won:
-    // a plane of the DECODE (VaeGraph::alloc -- xup, sc, tfin of the winning stage at :371, :375, :379), and the
+    // a plane of the DECODE (VaeGraph::alloc -- xup, sc, tfin of the winning stage at :384, :388, :392), and the
     // DiT LOOP's widest plane, one of the three sMlp buffers the per-block scratch allocates (b_proj, b_gate and
-    // b_hidden at image_pipeline.cu:949-955), which wins on a small canvas with a long joint sequence: the loop
+    // b_hidden at image_pipeline.cu:968-972), which wins on a small canvas with a long joint sequence: the loop
     // arm beats the widest decode plane above s_max = H*W / 42.667 rows (1,536 at the 256 floor, 6,144 at 512,
     // 13,824 at 768, 98,304 at 2048). Fix round 2 added that second site, and the reason is the arithmetic this
     // field used to disclose as a residual: on those rows the loop allocated three planes of that size, the
@@ -426,7 +426,7 @@ struct ImageDeviceNeed {
     // says which arm the bytes were for, and kNone is a row the pipeline leaves the reservation unclaimed on.
     std::uint64_t predicted_peak = 0;
     // The arm that won it, read with the handover: kLoopPlane means the job's widest buffer is the per-block
-    // sMlp plane the reservation is handed to at image_pipeline.cu:949-955, kDecodePlane a plane of the decode,
+    // sMlp plane the reservation is handed to at image_pipeline.cu:968-972, kDecodePlane a plane of the decode,
     // kNone a row whose winner has no handover (the paragraph above). Every certified row is kDecodePlane, and
     // tests/test_image_device_need.cpp pins the pair (peak == the loop's plane, site == kLoopPlane) on the
     // floor-canvas row with the long joint sequence.
@@ -475,8 +475,8 @@ struct ImageDeviceNeed {
     // refuses such a plane at the site (VaeGraph::require_peak_reservation_accounted).
     //
     // Site numbers in the arm comments below, and in the ledger's tests, are re-pointed to the CURRENT tree for
-    // the sites this term's rounds touch -- the three dup_up planes (image_pipeline.cu:371, :375, :379), the
-    // loop's three sMlp planes (:949-955), the drot/reservation site (:810-811) and the d_vae upload
+    // the sites this term's rounds touch -- the three dup_up planes (image_pipeline.cu:384, :388, :392), the
+    // loop's three sMlp planes (:968-972), the drot/reservation site (:824-828) and the d_vae upload
     // (:1365-1368) -- and the two guards that CHECK a citation mechanically (tests/test_image_device_need.cpp:
     // the eight resident uploads, the nine block roles) are re-pointed too, so a citation that stops resolving
     // is a failing check rather than a comment that quietly ages. Task 3's fix round 2 grew the file above those
@@ -499,7 +499,7 @@ struct ImageDeviceNeed {
     PeakClaimSite peak_site = PeakClaimSite::kNone;
     // Every arm also says which site it bounds. Two arms carry a site, because two arms are buffers the job can
     // be HANDED the reservation from: one of the DiT loop's three sMlp planes (b_proj, b_gate, b_hidden at
-    // image_pipeline.cu:949-955) and a plane of the decode graph (VaeGraph::alloc). The arm that wins the max is
+    // image_pipeline.cu:968-972) and a plane of the decode graph (VaeGraph::alloc). The arm that wins the max is
     // the site the bytes go to, and predicted_peak_site records it, so the size the admission booked and the
     // site that writes it are one derivation. An arm with the default kNone is priced as an upper bound and has
     // no buffer to hand -- see the field's paragraph above for why none of those can win on the shipped family.
@@ -508,7 +508,7 @@ struct ImageDeviceNeed {
         if (bytes > peak) { peak = bytes; peak_site = site; }
     };
     // The time-embedder's front end, allocated once for the whole loop and live beside every joint buffer
-    // the whole time (image_pipeline.cu:932-951): d_tproj at 2*td elements (td is the artifact's
+    // the whole time (image_pipeline.cu:1001-1008): d_tproj at 2*td elements (td is the artifact's
     // time_embed/linear_1 input width, kTimeEmbedInputDim), then d_temb_a, d_temb_a_silu, d_temb,
     // d_temb_silu and d_nlin at s2 = 2*D elements each, and d_mod at 4*D*2 elements. Seven buffers, every
     // one of them derivable from the bound hidden width and td, and none of them billed by the term that
@@ -655,7 +655,7 @@ struct ImageDeviceNeed {
     std::uint64_t hl = req.geometry.hl, wl = req.geometry.wl;
     // The widest simultaneous planes of a stage are its OUTPUT-channel buffers: `dup_up` holds the
     // upsampled input, the duplicated shortcut and the conv output -- all `channels_out` wide -- at the
-    // doubled side (image_pipeline.cu:371, :375, :379), which is the stage's high-water and the largest
+    // doubled side (image_pipeline.cu:384, :388, :392), which is the stage's high-water and the largest
     // vae term on a big canvas. The previous max(channels_in, channels_out) charged the up-projection's
     // INPUT width to those planes, so on the {576,288} stage it doubled the peak: the measured ledger
     // high-water at 2016 (12295 MiB, image_device_bytes_peak()) sits under the max() figure's vae term
@@ -893,7 +893,10 @@ struct ImageDeviceNeed {
 //     handed here is SMALLER than the bytes offered, and the job's scope frees them. Refusing that row would
 //     kill a job the admission priced correctly.
 struct PeakReservation {
-    void*         plane       = nullptr;  // the job's own buffer holding the bytes: borrowed, its owner frees them
+    void*         plane       = nullptr;  // the job's buffer holding the bytes: the caller owns them until a
+                                          // site claims them; after a decode claim the graph owns them and
+                                          // retires them with that stage's planes (image_pipeline.cu,
+                                          // VaeGraph::alloc), after a loop claim the job's scope frees them
     std::size_t   bytes       = 0;        // the reservation, as the caller took it (ImageDeviceNeed::predicted_peak)
     std::size_t   largest_alloc = 0;      // the widest single allocation handed to this machine
     bool          claimed     = false;    // a site was served from `plane`
