@@ -87,7 +87,7 @@ struct Case {
     // The certified family's prompts are all 8 rows (plus a reference's pad rows), so EVERY certified row is a
     // DECODE winner: the longest joint sequence among them is s_max 16,392 at 2048 against the loop arm's
     // 98,304-row threshold there, and 6,400 on the edit row against 13,824 at 768. The loop's site -- the
-    // reservation handed to the loop's widest Buf, src/models/qwen_image/image_pipeline.cu:949-958 -- is
+    // reservation handed to the loop's widest Buf, src/models/qwen_image/image_pipeline.cu:966-975 -- is
     // therefore unreachable from a row that only sets the canvas, and a row that sets this field is what makes
     // it a gate: the ledger's max becomes one of the loop's three sMlp planes and the claim must read "loop".
     std::uint32_t text_tokens = 0;
@@ -161,16 +161,24 @@ int main() {
             return out;
         };
 
-        // Task 3's committed peak changes NOTHING in the two pins of these rows, which is the point of the
-        // round: the reservation is the decode's widest plane (288 * W * H * 2 on the shipped decoder, the
-        // deployed 2304 MiB at 2048), the pipeline takes those bytes at the drot site before its first DiT
-        // step, and the decode then WRITES them -- VaeGraph::offer_peak_reservation hands the buffer to the
-        // stage whose single plane wins the max, and that plane is one of the three the vae term bills for
-        // the stage. The live set of a certified run is therefore the set the pre-Task-3 certifications
-        // measured, and the predicted side is the seven-term total, unchanged. Round 1 of this task added the
-        // row's peak to both sides (predicted and measured, every row) as an eighth term; the review showed
-        // that charge bills four decode planes where the route allocates three, and the pins are back on the
-        // certifications above with it.
+        // Task 3's committed peak was said to change NOTHING in the two pins of these rows. The first run on a
+        // free card (Task 5's window, 2026-11-30) falsified that: every row's measured peak came in at the
+        // certified high-water PLUS exactly 288 * W * H * 2 -- 144 MiB at the 512 floor, 324 MiB at 768, 576 MiB
+        // at one megapixel, 2304 MiB at 2048, twelve rows, one plane each -- which is the reservation's own
+        // size. The handover handed the buffer to the graph but left the CALLER owning it and VaeGraph::retire()
+        // skipped that pointer, so the plane the stage wrote was never freed. xup, sc and tfin of one up-stage
+        // are all channels_out * HH * WW * 2 (image_pipeline.cu:384, :388, :392): the first of them claims the
+        // reservation, and the stage then held all three live beside it, one plane over what vae_peak bills, on
+        // every canvas -- enough of it on 1792/2016/2048 to put the MEASURED PEAK ABOVE THE PREDICTED NEED,
+        // which is the under-bill direction and the deployed late-OOM class. The fix is in the handover, not
+        // here: VaeGraph::alloc now MOVES the caller's Buf into its scratch when a claim succeeds, so the plane
+        // retires with the rest of its stage -- which is what this paragraph claimed the mechanism already did.
+        // So these pins stay the 2026-10-23 certifications UNCHANGED, and a measured side that prints anything
+        // else is the hoard coming back, not a figure to update.
+        //
+        // The predicted side moved on four rows and those are re-pinned beside their rows: +2 to +4 MiB on the
+        // canvas-scaled 1024x1152 / 2016 / 2048 (the seven-term ledger Tasks 1-2 landed) and +1229 MiB on the
+        // edit route, where the new seventh term reference_encode_peak is what moved.
         //
         // What the rows newly exercise is the handover: run_image_job refuses, at the site, a plane LARGER than
         // the reservation the caller handed it (the decode's graph, and the loop's widest Buf from round 2), so a
@@ -204,45 +212,89 @@ int main() {
             // instead of for kVisionWorstReferencePatches -- the 8192-patch plane the snap could never
             // actually exceed, which stays as the CEILING over the charge. The ceiling billed this lane
             // 325 MiB and the row was pinned at 6163; the declared plane prices it at 172 MiB, and the
-            // row is re-certified at 6010 MiB from the sanctioned window of 2026-11-28, where the card
-            // was free and the measured high-water reproduced the certified 3634 MiB exactly.
-            // 6010 >= 3634 + 512, so the margin contract this row exists to hold still holds, and Task 3
-            // leaves it exactly as it was: the reservation on this row is the decode's plane (288 * 768 *
-            // 768 * 2 = 324 MiB, the widest single plane the job's own scope allocates), and it is one of the
-            // three planes the vae term bills for that stage. The reference's other lanes are billed by their
-            // own terms and are not arms of the reservation, because no stage of the job writes a reserved
-            // buffer for them: the encoder's level-0 plane over a 1024^2 reference is 96 * 1048576 * 2 =
-            // 192 MiB (reference_encode_peak) and the tower's d_up is 4096 * 4304 * 2 = 34 MiB (vision_peak).
+            // row was re-certified at 6010 MiB from the sanctioned window of 2026-11-28 (its ground truth
+            // is .agent/STATE.md:6434, "edit 768 + 1024^2 ref predicted 6010 measured 3634").
+            //
+            // RE-PIN (disclosed, Task 5's sanctioned window of 2026-11-30): certified_predicted_mib
+            // 6010 -> 7239. What moved is one term, the seventh: reference_encode_peak, which Tasks 1-2
+            // added to bill the reference VAE encode's own live set (image_device_need.h:824-828 -- the
+            // widest level's planes plus the mid-attention, norm_out and quant-head tails; 1028 MiB of
+            // this row's 7239, and the figure the row now prints beside the other six so it can be added
+            // up). The lane this term prices was previously unbilled on this route, which is the
+            // under-bill direction; the row's earlier comment claimed the encode cost "96 * 1048576 * 2 =
+            // 192 MiB (reference_encode_peak)", and that figure is the encoder's SINGLE level-0 plane, not
+            // the live set the term charges (image_device_need.h:824-828 bills the level's planes and the
+            // three tails, and the row now prints the term so the addition is checkable). The measured pin
+            // stays 3634 -- the encode is not part of this row's measured side (the row is handed the
+            // latents; src/serve/image_generation_service.cpp:457 runs the encode in its own device scope
+            // before run_image_job), so the pin moves only where the ledger grew -- and the fixed run must
+            // reproduce it exactly, which its first run of this window did not (3958, the +324 MiB hoard).
+            // 7239 >= 3634 + 512, so the margin contract this row exists to hold holds.
+            //
+            // AND THE OTHER SIDE OF THE SAME COIN, stated instead of buried: the encode and the job are
+            // SEQUENTIAL device scopes inside one reserved window, so charging their peaks additively
+            // covers a concurrency that cannot happen, and this row pays 1028 MiB for it -- the capacity
+            // direction, the 503 image_vram_insufficient class this lane has already been burned by once.
+            // The independent review consulted on it (ChatGPT, 2026-11-30) rules max(reference_encode_peak,
+            // job_peak) with the burden of proof on whoever claims the scopes are exclusive, and the
+            // deciding measurement is the maximum simultaneous live footprint across the encode-to-job
+            // transition -- which is a ledger-semantics change in the frozen seven-term sum, not a cert pin,
+            // so it is carried as a finding for the whole-branch review rather than folded into this
+            // re-certification. Until it lands, this row is over-billed on purpose, in the safe direction.
             {768, 0, 1024, 0, "the edit route: a 1024^2 reference, the ViT lane and the joint sequence", true,
-             6010, 3634},
+             7239, 3634},
             // The canvas-scaled sweep: every certified square the serving layer can be asked for, so
             // the prediction-vs-measured row exists for the exact canvases the walk and the net decide
             // on. Pure geometry (no reference, no CFG, no vision): the four canvas-scaled terms are all
             // that change across these rows, which is what makes the comparison attributable to them.
-            {1024, 1152, 0, 0, "the trained edit canvas 1024x1152", false, 6409, 4367},
+            //
+            // RE-PIN (disclosed, Task 5's sanctioned window of 2026-11-30): three rows move by 2 to 4 MiB
+            // and nothing else does. 1024x1152 6409 -> 6411, 2016 13548 -> 13551, 2048 13869 -> 13873. The
+            // previous certified totals are the 2026-11-28 ground truth in .agent/STATE.md:6432-6435
+            // ("2048 predicted 13869 measured 12653"; the 512/768/1024 rows there moved by the same 2-3
+            // MiB and stay unpinned here, which is why the drift is not new to these three rows). What
+            // changed is the seven-term ledger Tasks 1-2 landed on the geometry arms -- the same commit
+            // family that put the reference encode into its own term and re-pointed the peak arms at the
+            // sites they price -- and on a row with no reference and no CFG, reference_encode_peak and
+            // vision_peak are provably 0 (image_device_need.h prices both inside the reference branch), so
+            // the whole delta sits in the four canvas-scaled terms the row prints beside it: dit_activations
+            // 938 / 3228 / 3331, latent_and_velocity 38 / 129 / 133, vae_peak 1944 / 6697 / 6912,
+            // rope_and_tables 2 / 7 / 8, resident_weights 3488 on every row. The measured side is NOT
+            // re-pinned: these rows must reproduce 4367 / 12295 / 12653 exactly, and the first run of this
+            // window (before the handover fix above) printed 5015 / 14528 / 14957 instead -- the same
+            // +288*W*H*2 hoard -- which is why the delta is attributable to the ledger and not to the lane.
+            // The green run of the fixed code is what certifies that, and it is recorded in the commit. Clearances the re-pin
+            // leaves, all above the serving layer's 512 MiB reservation floor: 6411 - 4367 = 2044 MiB,
+            // 13551 - 12295 = 1256 MiB, 13873 - 12653 = 1220 MiB.
+            {1024, 1152, 0, 0, "the trained edit canvas 1024x1152", false, 6411, 4367},
             {1280, 0, 0, 0, "certified 1280", false, 0, 5628},
             {1536, 0, 0, 0, "certified 1536", false, 0, 7609},
             {1792, 0, 0, 0, "certified 1792", false, 0, 9951},
-            {2016, 0, 0, 0, "certified 2016", false, 13548, 12295},
-            {2048, 0, 0, 0, "certified 2048", false, 13869, 12653},
+            {2016, 0, 0, 0, "certified 2016", false, 13551, 12295},
+            {2048, 0, 0, 0, "certified 2048", false, 13873, 12653},
             // THE LOOP-WINNER ROW (fix round 3, Open A): an 8,224-row prompt at the 256 floor, so s_max =
             // 8,224 + 256 = 8,480 rows, above the 1,536-row threshold at this canvas. The ledger's max is then
             // one of the loop's three sMlp planes -- 8,480 * 12288 * 2 = 208,404,480 bytes (198.75 MiB), pinned
             // below in bytes -- wider than the widest plane of the decode at this canvas (the 1152-channel mid
             // stage at 1152 * 256 * 256 * 2 = 150,994,944 bytes), and the claim this row asserts must read
             // "loop". This is the GATE for the handover round 2 added: delete peak_res.observe(smlp_plane) and
-            // peak_res.take(...) at image_pipeline.cu:951-952 and the lane allocates a FOURTH plane of that size
+            // peak_res.take(...) at image_pipeline.cu:968-969 and the lane allocates a FOURTH plane of that size
             // that no term of total() bills -- the under-bill of exactly the arm, the deployed late-OOM class --
             // and no other row here moves, because none of them reaches the loop's site.
             //
-            // Its measured side is UNPINNED, the only row of this table that is, and the reason is stated
-            // rather than hidden: the suite has never run this shape. Round 3 added it and was compiled-not-run
-            // (the live serve, PID 5584, holds the card by instruction), so there is no sanctioned run whose
-            // stdout names a high-water to copy. Task 5's free-card window records it here -- the row prints
-            // its own measured figure -- and the two relational bounds below (measured must not outgrow the
-            // prediction; the prediction must clear it by the serving layer's 512 MiB) govern it until then.
+            // Its measured side WAS unpinned, the only row of this table that was, because the suite had never
+            // run this shape. Task 5's sanctioned free-card window of 2026-11-30 ran it, so both sides are
+            // pinned now (disclosed): certified_predicted_mib 0 -> 6930 and certified_measured_mib 0 -> 3169,
+            // from that run's own stdout ("the loop-winner row: ... predicted 6930 MiB [dit 1723 lat 1608 vae
+            // 108 rope 2 res 3488 vision 0], measured peak 3169 MiB" -- build-windows\task7_logs\
+            // gpu_infernix_image_need_ledger_real_test_run.log:33). The handover fix above
+            // cannot move this row: the claim here belongs to the LOOP site (predicted_peak_site == kLoopPlane,
+            // the byte pin below), so VaeGraph::alloc never matches a plane of that size and the caller's Buf
+            // is still what frees the bytes -- which is why this row's figure was trustworthy while the ten
+            // decode rows were not. Clearance 6930 - 3169 = 3761 MiB, above the 512 MiB reservation floor;
+            // the two relational bounds below stay as the gate that catches a future change to either side.
             {256, 0, 0, 0, "the loop-winner row: the 256 floor with an 8,224-row joint sequence", false,
-             0, 0, 8224, 208404480ULL},
+             6930, 3169, 8224, 208404480ULL},
         };
 
         cudaStream_t stream = nullptr;
@@ -405,6 +457,10 @@ int main() {
                       << " rope " << need.rope_and_tables / mib
                       << " res " << need.resident_weights / mib
                       << " vision " << need.vision_peak / mib
+                      // The seventh term printed too (Task 5): it is the only one the row's re-pin has to
+                      // justify on its own, it is nonzero exactly on the rows that carry a reference, and a
+                      // breakdown that omits it makes "predicted" a figure no reader can add up.
+                      << " ref_encode " << need.reference_encode_peak / mib
                       << "], measured peak " << measured / mib << " MiB\n";
             // The certified equality, enforced here rather than eyeballed in a transcript. The two
             // bounds below cannot catch a shrinking prediction: "measured > predicted" only fails when
