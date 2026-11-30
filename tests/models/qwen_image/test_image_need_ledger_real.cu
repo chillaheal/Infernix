@@ -87,7 +87,7 @@ struct Case {
     // The certified family's prompts are all 8 rows (plus a reference's pad rows), so EVERY certified row is a
     // DECODE winner: the longest joint sequence among them is s_max 16,392 at 2048 against the loop arm's
     // 98,304-row threshold there, and 6,400 on the edit row against 13,824 at 768. The loop's site -- the
-    // reservation handed to the loop's widest Buf, src/models/qwen_image/image_pipeline.cu:966-975 -- is
+    // reservation handed to the loop's widest Buf, src/models/qwen_image/image_pipeline.cu:966-972 -- is
     // therefore unreachable from a row that only sets the canvas, and a row that sets this field is what makes
     // it a gate: the ledger's max becomes one of the loop's three sMlp planes and the claim must read "loop".
     std::uint32_t text_tokens = 0;

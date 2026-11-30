@@ -2005,7 +2005,7 @@ int main() {
             take(4ULL * d * qi::kImageElementBytes);
             take(cin * geom.hl * geom.wl * qi::kImageElementBytes);   // d_vae, the latent the decode is handed
             // The joint rope table: drot.alloc(bits.size() * 2) over bits_of(rot) of S * 128 floats, so 4
-            // bytes per float of row width (image_pipeline.cu:821, :828), at the constant the pipeline's own
+            // bytes per float of row width (image_pipeline.cu:851, :858), at the constant the pipeline's own
             // rope gate compares against.
             take(s_max * qi::kRopeC64HeadRowFloats * 4ULL);
             return peak;
@@ -2135,8 +2135,9 @@ int main() {
                 // reservation arrives as a parameter of THIS call, so the step counter read on entry is the
                 // counter at the moment the peak is handed to the lane. What this proves is the serve-side
                 // order -- the bytes reach the lane on the call that opens its loop, with no step of that loop
-                // yet run. The order INSIDE the lane (the reservation's alloc at image_pipeline.cu:810-811,
-                // before the loop's allocations at :933-984) is a card-side fact this fake cannot measure: it
+                // yet run. The order INSIDE the lane (the reservation's alloc at image_pipeline.cu:827-828,
+                // before the loop's allocations at image_pipeline.cu:948-1011) is a card-side fact this
+                // fake cannot measure: it
                 // is the CUDA cert's claim check (last_peak_claim, tests/models/qwen_image/
                 // test_image_need_ledger_real.cu), which Task 5's free-card window runs.
                 lane.steps_before_peak = lane.steps;

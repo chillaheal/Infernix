@@ -131,7 +131,7 @@ int main() {
         require_nonzero(ledger.unmodeled_bytes, "unmodeled_bytes");
 
         // (b) The eight resident top-level uploads plus d_tnorm, priced from the dims by the closed form
-        // the pipeline's allocation sites imply (image_pipeline.cu:764-771, :659-662). This is the
+        // the pipeline's allocation sites imply (image_pipeline.cu:938-945, image_pipeline.cu:795-796). This is the
         // independent account: it walks the shapes, not the bound references.
         const DiTDims& d = dit.dims;
         const std::uint64_t want_top =

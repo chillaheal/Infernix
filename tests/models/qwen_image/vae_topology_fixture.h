@@ -103,7 +103,7 @@ namespace infernix::tests::qwen_image {
 // against the same builder, which is what makes the two suites' goldens the same number.
 
 // The independent account of the eight resident top-level DiT uploads plus d_tnorm, stated from the dims
-// the way the pipeline allocates them (image_pipeline.cu:764-771, and :659-662 for txt_in_norm).
+// the way the pipeline allocates them (image_pipeline.cu:938-945, and image_pipeline.cu:795-796 for txt_in_norm).
 // Deliberately NOT a call into the binder's own loop: an inventory checked against the sum that produced it
 // checks nothing, so this is the closed form compute_resident_ledger has to agree with, and
 // tests/models/qwen_image/test_image_resident_ledger.cpp is what makes it agree on the real container.

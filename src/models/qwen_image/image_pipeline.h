@@ -164,8 +164,16 @@ public:
 // (models/qwen_image/image_device_need.h, PeakReservation): a plane of the decode
 // (VaeGraph::offer_peak_reservation, the max on every certified canvas) or the DiT loop's widest plane (the
 // per-block b_proj buffer, the max on a small canvas with a long joint sequence). The reservation is a buffer
-// the stage writes, billed once by the term that prices it, never a buffer beside the work that nothing reads,
-// and a site that asks for more than the reservation is refused at the site, claimed or not. A job whose own peak the yielded
+// the stage writes, billed once by the term that prices it, never a buffer beside the work that nothing reads.
+// What the guard actually covers, stated exactly: ONLY the two claim-bearing paths ever reach the machine --
+// the loop's three sMlp planes through peak_res.observe/take (src/models/qwen_image/image_pipeline.cu:968-969)
+// and every plane the decode allocates through VaeGraph::alloc (src/models/qwen_image/image_pipeline.cu:213-231)
+// -- and what refuses an over-sized ask is PeakReservation::require_accounted(), called at
+// src/models/qwen_image/image_pipeline.cu:982 and again at the end of the decode at
+// src/models/qwen_image/image_pipeline.cu:1492: it throws when the largest single allocation EITHER path
+// observed is bigger than the bytes the admission booked, claimed or not. No other allocation in the job is
+// measured against the reservation, so this is a guarantee about those two paths, not about every buffer in
+// the lane. A job whose own peak the yielded
 // ceiling cannot pay therefore fails at its first allocation, in the first second, instead of 17 minutes
 // into the loop. The pipeline never derives this figure from the inputs it is handed: the number the
 // admission reserved is the number taken, which is what makes the reservation a promise rather than a

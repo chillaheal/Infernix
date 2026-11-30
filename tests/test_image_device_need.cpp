@@ -224,7 +224,7 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // buffer the lane allocates (the activation-side under-billings). The per-term diff, each product read off
 // the allocation site it mirrors -- the terms are the named locals of image_device_need(), so every figure
 // below is traceable to the line that bills it:
-//   dit_activations       +148,480  the time embedder's seven buffers (image_pipeline.cu:944-951, the
+//   dit_activations       +148,480  the time embedder's seven buffers (image_pipeline.cu:1001-1008, the
 //                                   ledger's `time_embedder_bytes`): d_tproj 2*256*2 = 1,024, the five
 //                                   buffers at s2 = 2*hidden, 5*2*4096*2 = 81,920, d_mod 4*4096*2*2 =
 //                                   65,536. Sum 148,480.
@@ -252,7 +252,7 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // job's LARGEST SINGLE allocation -- on this row the {288-channel} decode stage's plane over the full canvas,
 // 288 * 768 * 768 * 2 = 339,738,624, the same product that reads 2304 MiB at 2048 and is the allocation the
 // deployed job died on 17 minutes in -- and that plane is ONE OF THE THREE the vae_peak term above already
-// bills for that stage (972 MiB = xup, sc and tfin standing together at image_pipeline.cu:371, :375, :379).
+// bills for that stage (972 MiB = xup, sc and tfin standing together at image_pipeline.cu:384, :388, :392).
 // Summing it into total() charged the row 1296 MiB of decode bytes for the 972 MiB of decode planes the route
 // ever allocates. The fix is the brief's own last clause: the pipeline hands the reservation to the stage that
 // allocates it, so the plane the decode writes IS the bytes taken at the drot site, the job owns three planes,
@@ -385,7 +385,8 @@ static void test_resident_term_is_the_inventory_plus_the_slots() {
 
 // ---- the resident ledger's citations point at the code they name ----
 // The resident account is derived by reading allocation and geometry sites, and the comments say so by
-// naming the file and the line: "the eight resident Uploaded (image_pipeline.cu:843-850)", "the same two
+// naming the file and the line: "the eight top-level operands the loop keeps resident for the whole job
+// (image_pipeline.cu:938-945)", "the same two
 // calls the upload makes (object_device_bytes, image_device_util.h:355-360)". A citation that has rotted
 // is worse than none, because the next person audits the arithmetic against the code the comment no
 // longer describes -- which is exactly how the 3072 MiB constant came to be defended by a comment about
@@ -426,7 +427,7 @@ std::string cited_source(const char* relative) {
 // The five down blocks' (channels_in, channels_out) pair in the order the encoder runs them: copied from
 // the table the binder binds these very roles from (vae_encoder_operands, image_weights.cpp:678-680,
 // under its RETAINED COMPILED LITERAL marker at :657), and mirrored by the encode route's own kCin/kCout
-// at image_pipeline.cu:1368. They are compiled literals, NOT artifact-owned -- the published VaeTopology
+// at image_pipeline.cu:1580. They are compiled literals, NOT artifact-owned -- the published VaeTopology
 // describes the DECODER -- and this suite states them independently of the ledger on purpose: the test
 // below is the account that catches a ledger that stopped matching the encoder, and it cannot do that job
 // by reading the ledger's own table.
@@ -435,15 +436,16 @@ constexpr std::uint32_t kEncCout[5] = {96, 192, 384, 768, 768};
 constexpr int kEncDown = 4;               // the four downsamplers (dcfg's four true `down` flags)
 constexpr std::uint32_t kEncMidChannels = 768; // mid_block: two resnets and one attention
 constexpr std::uint32_t kEncQuantRows = 128;   // conv_out/quant_conv: [mean | logvar], kEncoderLatentRows
-                                                // at image_pipeline.cu:1315, twice the plane sampled
+                                                // at image_pipeline.cu:1527, twice the plane sampled
 
 // ---- the reference encode, restated from the buffers the kernel allocates ----
 //
-// encode_reference_image (image_pipeline.cu:1300-1474) runs the encoder over the reference's OWN pixels:
-// the input pixels d_img (4 channels at the full side, retired at :1364 the moment conv_in's output
-// exists), conv_in 4 -> 96 at the full side (:1359), five ResidualDownBlocks on the table above
-// (:1369-1408), the mid block's resnet / single-head attention / resnet (:1410-1414), then norm_out,
-// conv_out to 128, the token-major transpose and quant_conv (:1417-1438). `vg.alloc` takes a fresh device
+// encode_reference_image (image_pipeline.cu:1512-1686) runs the encoder over the reference's OWN pixels:
+// the input pixels d_img (4 channels at the full side, retired at image_pipeline.cu:1576 the moment
+// conv_in's output exists), conv_in 4 -> 96 at the full side (image_pipeline.cu:1571-1574), five
+// ResidualDownBlocks on the table above (image_pipeline.cu:1581-1620), the mid block's resnet /
+// single-head attention / resnet (image_pipeline.cu:1622-1626), then norm_out, conv_out to 128, the
+// token-major transpose and quant_conv (image_pipeline.cu:1629-1652). `vg.alloc` takes a fresh device
 // buffer per plane and `vg.retire` frees it as soon as its last consumer is enqueued, so the cost is the
 // widest set of planes standing at ONE instant.
 //
@@ -457,13 +459,14 @@ constexpr std::uint32_t kEncQuantRows = 128;   // conv_out/quant_conv: [mean | l
 // independent source at all, it says so below and is labelled a wiring tripwire, not evidence: the
 // tower's WIDTHS, the rope row's 64 cos/sin pairs, and td.
 struct EncoderMoments {
-    std::uint64_t resnets0_norm1; // dresnet :258 (its norm through drms :222-234), shortcut built
-    std::uint64_t resnets_norm2;  // dresnet :266, over conv1's t1 (:261)
-    std::uint64_t tail;           // the resample tail :1375-1394, or b4's identity add :1400-1402
+    std::uint64_t resnets0_norm1; // dresnet :307 (its norm through drms :271-283), shortcut built
+    std::uint64_t resnets_norm2;  // dresnet :315, over conv1's t1 (:310)
+    std::uint64_t tail;           // the resample tail :1587-1609, or b4's identity add :1612-1614
 };
 
-// One down block's three widest instants, at the level's own area. drms (:222-234) allocates pm (:224)
-// and po (:226) together, retires pm at :229 and allocates chan (:230), so two of its three planes stand
+// One down block's three widest instants, at the level's own area. drms (image_pipeline.cu:271-283)
+// allocates pm (image_pipeline.cu:273) and po (image_pipeline.cu:275) together, retires pm at
+// image_pipeline.cu:278 and allocates chan (image_pipeline.cu:279), so two of its three planes stand
 // with the input at any instant, never three -- that is the plane count every moment below uses.
 // The three instants for an ARBITRARY (channels_in, channels_out) pair, so the check that prices the
 // ledger's window FORM can also ask about a channel table the shipped encoder does not have -- the case
@@ -472,22 +475,22 @@ struct EncoderMoments {
                                                 std::uint64_t level_area, bool has_resample) {
     const std::uint64_t e = qi::kImageElementBytes;
     EncoderMoments m{};
-    // resnets.0's norm1 (:258): the block input -- which IS this resnet's own x_dev, since the caller's
+    // resnets.0's norm1 (:307): the block input -- which IS this resnet's own x_dev, since the caller's
     // block_in at :1372 and the dresnet argument at :1373 name ONE device pointer -- at ci, drms' pm and
     // po at ci, and the shortcut's channel-major plane short_dev (:252, live to the retire at :277) at
     // co. When ci == co the shortcut is never built (has_sc is `ci != co` at :1373) and the instant is co
     // planes narrower, so this moment is an upper bound there.
     m.resnets0_norm1 = (3ULL * ci + 1ULL * co) * level_area * e; // x_dev(=block_in) + pm + po, + short_dev
-    // a resnet's norm2 (:266): the caller's block_in at ci (live to :1394, the avg_shortcut reads it at
-    // :1386), the resnet's own input at its Cin (resnets.0 shares the block_in plane; resnets.1 at :1374
-    // holds its own co-wide r beside it, retired inside dresnet at :278), conv1's t1 (:261) at Cout, and
-    // drms' pm + po at Cout. tfin (:270) is allocated only AFTER norm2 returns, and n2 retires at :276,
+    // a resnet's norm2 (:315): the caller's block_in at ci (live to :1598, the avg_shortcut reads it at
+    // :1598), the resnet's own input at its Cin (resnets.0 shares the block_in plane; resnets.1 at :1586
+    // holds its own co-wide r beside it, retired inside dresnet at :327), conv1's t1 (:310) at Cout, and
+    // drms' pm + po at Cout. tfin (:319) is allocated only AFTER norm2 returns, and n2 retires at :325,
     // so at most one of that pair stands with the transposes: four planes at Cout, not five.
     m.resnets_norm2 = (1ULL * ci + 4ULL * co) * level_area * e;
-    // the resample tail (:1375-1394), the only instant with two widths up at once: r at co -- retired at
-    // :1383, after the stride-2 conv at :1379-1381 is enqueued -- and the block_in at ci, both at the
-    // FULL level area, plus cs (:1377), av (:1384) and x2 (:1388) at the quartered area (:1376 halves the
-    // side). b4 has no downsampler (:1375 guards it); its identity-shortcut add at :1400-1402 holds r at
+    // the resample tail (:1587-1609), the only instant with two widths up at once: r at co -- retired at
+    // :1595, after the stride-2 conv at :1591-1593 is enqueued -- and the block_in at ci, both at the
+    // FULL level area, plus cs (:1589), av (:1596) and x2 (:1600) at the quartered area (:1588 halves the
+    // side). b4 has no downsampler (:1587 guards it); its identity-shortcut add at :1612-1614 holds r at
     // co, the block_in at ci and x2 at co, at the full area.
     m.tail = has_resample
                  ? (1ULL * ci + 1ULL * co) * level_area * e +
@@ -517,17 +520,17 @@ struct EncoderMoments {
 }
 
 // The stages that run AFTER the last level, so their own widest sets ADD to it:
-//   * the mid block's attention (att :283-324) at 7 planes of C = 768: the caller's x_dev (:285, retired
-//     at :322 by the residual add), the 3C qkv_tok (:290, retired at :297) and the 3C qkv (:295), which
-//     is allocated while qkv_tok is still up. Every later pair is narrower (att_buf :302 with qkv, ot_tok
-//     :307, prj_tok :310, prj :315, xn :318), and the block's two resnets (:1410, :1414) are the level
+//   * the mid block's attention (att :332-373) at 7 planes of C = 768: the caller's x_dev (:332, retired
+//     at :371 by the residual add), the 3C qkv_tok (:339, retired at :346) and the 3C qkv (:344), which
+//     is allocated while qkv_tok is still up. Every later pair is narrower (att_buf :351 with qkv, ot_tok
+//     :356, prj_tok :359, prj :364, xn :367), and the block's two resnets (:1622, :1626) are the level
 //     shape at Cin = Cout = 768, whose norm2 instant is 5 planes of C.
-//   * norm_out's drms (:1417) at 4 planes of C: the input x (retired at :1418), pm (:224), po (:226) and
-//     chan (:230). The instant is 3 (chan takes pm's place, :229/:230), so this is the tail's one
+//   * norm_out's drms (:1629) at 4 planes of C: the input x (retired at :1630), pm (:273), po (:275) and
+//     chan (:279). The instant is 3 (chan takes pm's place, :278/:279), so this is the tail's one
 //     disclosed over-bill, a plane of C; it is kept in BOTH accounts, so a norm that gains a plane cannot
 //     make the admission short, and the check below never claims the site is 4.
-//   * the quant head at 2 planes of the 128 rows: conv_out's z (:1422) with quant_conv's token transpose
-//     qt (:1432) -- z retires at :1434 -- then qt with qo (:1435), which retires at :1438. Two 128-wide
+//   * the quant head at 2 planes of the 128 rows: conv_out's z (:1634) with quant_conv's token transpose
+//     qt (:1644) -- z retires at :1646 -- then qt with qo (:1647), which retires at :1650. Two 128-wide
 //     planes up at a time, exactly.
 [[nodiscard]] std::uint64_t encoder_tail_live(std::uint64_t final_area) {
     const std::uint64_t e = qi::kImageElementBytes;
@@ -618,12 +621,12 @@ struct EncoderMoments {
 }
 
 // ---- the DiT's time-embedder front end, buffer by buffer ----
-// Allocated once for the whole step loop (image_pipeline.cu:944-951) and live beside every joint buffer
-// for all of it: d_tproj.alloc(2 * td * 2) at :944, then s2 = 2 * D at :945 with d_temb_a (:946),
-// d_temb_a_silu (:947), d_temb (:948), d_temb_silu (:949) and d_nlin (:951) at s2 * 2 each, and
-// d_mod.alloc(4 * D * 2 * 2) at :950.
+// Allocated once for the whole step loop (image_pipeline.cu:1001-1008) and live beside every joint buffer
+// for all of it: d_tproj.alloc(2 * td * 2) at :1001, then s2 = 2 * D at :1002 with d_temb_a (:1003),
+// d_temb_a_silu (:1004), d_temb (:1005), d_temb_silu (:1006) and d_nlin (:1008) at s2 * 2 each, and
+// d_mod.alloc(4 * D * 2 * 2) at :1007.
 //
-// td is the artifact's time_embed/linear_1 input width -- the site reads it as Wtl1.w.k (:916) -- and the
+// td is the artifact's time_embed/linear_1 input width -- the site reads it as Wtl1.w.k (:946) -- and the
 // ledger takes it from the published constant kTimeEmbedInputDim. That pairing is pinned where the
 // container is on hand: block (b) of tests/models/qwen_image/test_image_resident_ledger.cpp prices the
 // bound time_linear_1 at bf16_bytes(hidden, kTimeEmbedInputDim), so the width is the artifact's, not this
@@ -632,21 +635,21 @@ struct EncoderMoments {
     const std::uint64_t e = qi::kImageElementBytes;
     const char* const s2_buffers[] = {"d_temb_a", "d_temb_a_silu", "d_temb", "d_temb_silu", "d_nlin"};
     check(sizeof(s2_buffers) / sizeof(char*) == 5ULL,
-          "the time embedder holds five buffers at s2 = 2 * hidden (:946-951)");
+          "the time embedder holds five buffers at s2 = 2 * hidden (:1003-1008)");
     const std::uint64_t s2 = 2ULL * hidden;
-    return /* d_tproj, 2*td elements (:944) */ 2ULL * td * e +
+    return /* d_tproj, 2*td elements (:1001) */ 2ULL * td * e +
            (sizeof(s2_buffers) / sizeof(char*)) * s2 * e +
-           /* d_mod, 4*D*2 elements (:950) */ 4ULL * hidden * 2ULL * e;
+           /* d_mod, 4*D*2 elements (:1007) */ 4ULL * hidden * 2ULL * e;
 }
 
 // The rest of dit_activations: the per-block scratch and the per-step buffers that ride the joint
-// sequence, each named as image_pipeline.cu:933-984 names it, with the line that allocates it. The
+// sequence, each named as image_pipeline.cu:948-1011 names it, with the line that allocates it. The
 // coefficients 13, 4, 3 and 1 are the LENGTHS of these lists, not the ledger's numbers repeated.
-//   block scratch at sD (:920-922), one allocation for the whole loop: b_ln1, b_mod1, b_dq, b_dk, b_dv,
+//   block scratch at sD (:950-952), one allocation for the whole loop: b_ln1, b_mod1, b_dq, b_dk, b_dv,
 //     b_dqr, b_dkr, b_dattn, b_dattn_out, b_dx1, b_dln2, b_dmod2, b_dmlp_out;
-//   block scratch at sMlp (:782-783): b_proj, b_gate, b_hidden;
-//   per step at sD: d_joint (:942), d_hb (:943), d_ln (:952), d_norm_out (:953);
-//   per step at [s_max, Cin]: d_sample (:810).
+//   block scratch at sMlp (:966-972): b_proj, b_gate, b_hidden;
+//   per step at sD: d_joint (:999), d_hb (:1000), d_ln (:1009), d_norm_out (:1010);
+//   per step at [s_max, Cin]: d_sample (:1011).
 [[nodiscard]] std::uint64_t joint_buffers(std::uint64_t rows, std::uint64_t hidden, std::uint64_t mlp,
                                           std::uint64_t cin) {
     const std::uint64_t e = qi::kImageElementBytes;
@@ -655,18 +658,19 @@ struct EncoderMoments {
                                       "b_dmlp_out"};
     const char* const step_sd[]    = {"d_joint", "d_hb", "d_ln", "d_norm_out"};
     const char* const block_smlp[] = {"b_proj", "b_gate", "b_hidden"};
-    check(sizeof(block_sd) / sizeof(char*) == 13ULL, "thirteen per-block buffers ride sD (:920-922)");
-    check(sizeof(step_sd) / sizeof(char*) == 4ULL, "four per-step buffers ride sD (:798-809)");
-    check(sizeof(block_smlp) / sizeof(char*) == 3ULL, "three per-block buffers ride sMlp (:782-783)");
+    check(sizeof(block_sd) / sizeof(char*) == 13ULL, "thirteen per-block buffers ride sD (:950-952)");
+    check(sizeof(step_sd) / sizeof(char*) == 4ULL, "four per-step buffers ride sD (:996-1010)");
+    check(sizeof(block_smlp) / sizeof(char*) == 3ULL, "three per-block buffers ride sMlp (:966-972)");
     return (sizeof(block_sd) / sizeof(char*) + sizeof(step_sd) / sizeof(char*)) * rows * hidden * e +
            (sizeof(block_smlp) / sizeof(char*)) * rows * mlp * e +
-           1ULL * rows * cin * e; // d_sample at [s_max, Cin] (:810)
+           1ULL * rows * cin * e; // d_sample at [s_max, Cin] (:1011)
 }
 
 // The final latent the decode is handed. The site: vae_in is the [Cin, Hl, Wl] de-normalised latent -- the
-// loop at image_pipeline.cu:1181-1189 writes it as c * (Hl * Wl) + h * Wl + w over Cin channels, Hl rows
-// and Wl columns -- Buf d_vae is declared in the job's scope at :1335, d_vae.alloc(bits.size() * 2) at
-// :1338, and the VaeGraph that decodes from it is constructed six lines later (:1344), so the plane is
+// loop at image_pipeline.cu:1381-1390 writes it as c * (Hl * Wl) + h * Wl + w over Cin channels, Hl rows
+// and Wl columns -- Buf d_vae is declared in the job's scope at :1392, d_vae.alloc(bits.size() * 2) at
+// :1395 (with the h2d beside it at :1396), and the VaeGraph that decodes from it is constructed at
+// :1401, so the plane is
 // live across the whole decode, beside every plane vae_peak prices. The check ties the latent sides to
 // the artifact's own pixels-per-latent-row, so the upload cannot be priced at a side the decoder does not
 // use.
@@ -683,10 +687,10 @@ struct EncoderMoments {
     return static_cast<std::uint64_t>(latent_channels) * geo.hl * geo.wl * qi::kImageElementBytes;
 }
 
-// The eight edit-route layout arrays, as the four allocs that make them up (image_pipeline.cu:750-753),
-// with n = layout.expanded_len (:722): target_mask.alloc(n) -- a U8 [S,1,1,1] mask, one byte a joint
-// position (:750); image_ids.alloc(n * 4), scatter.alloc(n * 4) and text_idx.alloc(n * 4), the three I32
-// [S,1,1,1] selectors (:751-753). The negative pass carries its own four (_neg twins, declared at :719,
+// The eight edit-route layout arrays, as the four allocs that make them up (image_pipeline.cu:924-927),
+// with n = layout.expanded_len (:896): target_mask.alloc(n) -- a U8 [S,1,1,1] mask, one byte a joint
+// position (:924); image_ids.alloc(n * 4), scatter.alloc(n * 4) and text_idx.alloc(n * 4), the three I32
+// [S,1,1,1] selectors (:925-927). The negative pass carries its own four (_neg twins, declared at :893,
 // uploaded at :757-759) at its own expanded length. 13 bytes a joint row is 1 + 4 + 4 + 4 of these, not a
 // constant this file adopts.
 struct LayoutArrays {
@@ -703,7 +707,8 @@ struct LayoutArrays {
 }
 
 // True CFG's own two text stages, named as the pipeline allocates them: d_pe_neg.alloc(tp_neg * D * 2)
-// (image_pipeline.cu:816) and d_txt_neg.alloc(tp_neg * D * 2) (:818), both under `if (use_cfg)` (:815),
+// (image_pipeline.cu:1017) and d_txt_neg.alloc(tp_neg * D * 2) (image_pipeline.cu:1019), both under
+// `if (use_cfg)` (image_pipeline.cu:1016),
 // both Bufs declared in the job's scope at :814 and never retired -- the txt_in front end is handed them
 // at :838 and the loop reads the projected rows every step. Two [tp_neg, D] BF16 planes; the figure is
 // the sum of the two named allocs, each written from its own line.
@@ -738,7 +743,7 @@ struct CfgNegativeStages {
 //
 // (1) The CFG-negative text stages. latent_and_velocity bills the three text stages of ONE pass
 // (d_txt, d_txt2, d_pe at text_max), but the negative pass allocates d_pe_neg(tp_neg*D*2) and
-// d_txt_neg(tp_neg*D*2) (image_pipeline.cu:816-818) and both live to the function's end, so with a
+// d_txt_neg(tp_neg*D*2) (image_pipeline.cu:1017-1019) and both live to the function's end, so with a
 // negative prompt the site allocates those two named planes on top of the stages of the shared text_max.
 // Both passes are pinned to the same
 // length below, which is what makes the assertion absolute: text_max and s_max do not move with the
@@ -751,14 +756,14 @@ static void test_cfg_negative_text_stages_are_billed() {
     constexpr std::uint32_t kSide = 768, kTp = 512;
     const auto no_cfg = need_struct(kSide, kTp, 0, 0, 0, false);
     const auto cfg    = need_struct(kSide, kTp, kTp, 0, 0, false);
-    // The two buffers, each from its own alloc line: d_pe_neg.alloc(tp_neg * D * 2) (:816) and
-    // d_txt_neg.alloc(tp_neg * D * 2) (:818), both Bufs of the job's scope (:814) and neither retired
+    // The two buffers, each from its own alloc line: d_pe_neg.alloc(tp_neg * D * 2) (:1017) and
+    // d_txt_neg.alloc(tp_neg * D * 2) (:1019), both Bufs of the job's scope (:1015) and neither retired
     // before the function returns.
     const CfgNegativeStages stages = cfg_negative_stages(kTp, d);
     const std::uint64_t want_negative_buffers = stages.pe_neg + stages.txt_neg;
     const std::uint64_t got_buffers = cfg.latent_and_velocity - no_cfg.latent_and_velocity;
     check(got_buffers == want_negative_buffers,
-          "true CFG bills the two negative text stages d_pe_neg + d_txt_neg (image_pipeline.cu:816-818)",
+          "true CFG bills the two negative text stages d_pe_neg + d_txt_neg (image_pipeline.cu:1017-1019)",
           "latent_and_velocity rose by " + std::to_string(got_buffers) + " bytes, want " +
               std::to_string(want_negative_buffers) + " = d_pe_neg (" + std::to_string(stages.pe_neg) +
               ", :816) + d_txt_neg (" + std::to_string(stages.txt_neg) +
@@ -770,11 +775,11 @@ static void test_cfg_negative_text_stages_are_billed() {
     // both rows), no layout array exists off the edit route, and the tower runs on the same text_max.
     // Anything the ledger forgets to reserve shows up here as a smaller difference.
     //
-    // The rope part: the site is drot_neg.alloc(bits.size() * 2) (:693) over the table whose length the
-    // job checks at S_neg * rope_row (:699-700), so the bytes are rows * rope_row * 2. The ROW count is
+    // The rope part: the site is drot_neg.alloc(bits.size() * 2) (:867) over the table whose length the
+    // job checks at S_neg * rope_row (:873-874), so the bytes are rows * rope_row * 2. The ROW count is
     // the request's own s_neg; the rope_row of 64 cos/sin pairs x 2 floats is the ledger's model (its
     // `64*2` in rope_and_tables) -- the request carries no rope width, and the site reads
-    // rope_row_floats(dit.rope) (:671). Labelled a wiring figure, not evidence: the artifact-side pin of
+    // rope_row_floats(dit.rope) (:845). Labelled a wiring figure, not evidence: the artifact-side pin of
     // the rope width is the lane's own gate at :671/:682, which no host suite can reach.
     const std::uint64_t want_total_delta =
         want_negative_buffers +
@@ -789,8 +794,9 @@ static void test_cfg_negative_text_stages_are_billed() {
 }
 
 // (2) The eight edit-route layout arrays. upload_layout takes target_token_mask at n bytes (U8) and
-// image_block_ids, scatter_row and text_index at n*4 each (image_pipeline.cu:750-753), and the negative
-// pass carries its own four _neg twins (:757-760) -- eight arrays, 13 bytes per joint row, unbilled while
+// image_block_ids, scatter_row and text_index at n*4 each (image_pipeline.cu:924-927), and the negative
+// pass carries its own four _neg twins (:893, uploaded at :931-933) -- eight arrays, 13 bytes per joint row,
+// unbilled while
 // every other joint-shaped buffer is. n is the layout's expanded length, which is the request's own
 // s_pos/s_neg (the pad rows expand to four each, and ref_tokens already counts 4 * vision_tokens).
 // Breaking change: a layout array added to upload_layout, or the _neg twins dropped from the ledger.
@@ -807,7 +813,7 @@ static void test_edit_route_layout_arrays_are_billed() {
     const auto pos = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
     const std::uint64_t got_pos = pos.dit_activations - joint_only.dit_activations;
     check(got_pos == edit_layout_bytes(s_pos),
-          "an edit bills the four layout arrays of its positive pass (image_pipeline.cu:750-753)",
+          "an edit bills the four layout arrays of its positive pass (image_pipeline.cu:924-927)",
           "the reference raised dit_activations by " + std::to_string(got_pos) + " bytes, want " +
               std::to_string(edit_layout_bytes(s_pos)) + " = 13 * s_pos (" + std::to_string(s_pos) +
               " joint rows: 1 byte for target_token_mask, 4 each for image_ids, scatter_row, text_index)");
@@ -816,21 +822,22 @@ static void test_edit_route_layout_arrays_are_billed() {
     const std::uint64_t s_neg = kNonPad + kRef + target;
     const std::uint64_t got_neg = both.dit_activations - pos.dit_activations;
     check(got_neg == edit_layout_bytes(s_neg),
-          "a CFG edit bills the four _neg layout arrays too (image_pipeline.cu:757-760)",
+          "a CFG edit bills the four _neg layout arrays too (image_pipeline.cu:931-933)",
           "the negative pass raised dit_activations by " + std::to_string(got_neg) + " bytes, want " +
               std::to_string(edit_layout_bytes(s_neg)) + " = 13 * s_neg (" + std::to_string(s_neg) + ")");
 }
 
 // (3) The time-embedder front end. Every step's d_tproj(2*td*2), the five buffers at s2 = 2*D (d_temb_a,
 // d_temb_a_silu, d_temb, d_temb_silu, d_nlin) and d_mod(4*D*2*2) are allocated once for the whole loop
-// (image_pipeline.cu:944-951) and live beside the joint sequence's buffers the entire time. Breaking
+// (image_pipeline.cu:1001-1008) and live beside the joint sequence's buffers the entire time. Breaking
 // change: a seventh s2-wide buffer in the time embedder, or d_mod widened.
 static void test_time_embedder_front_end_is_billed() {
     const qi::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
     constexpr std::uint32_t kSide = 512, kText = 200;
     const std::uint64_t s = qi::ImageGeometry::derive(kSide, kSide).tokens + kText;
-    // The joint part is the named buffer lists of image_pipeline.cu:920-954 (13 + 4 at sD, 3 at sMlp,
+    // The joint part is the named buffer lists of image_pipeline.cu:950-952 (the thirteen sD planes),
+    // image_pipeline.cu:966-972 (the three sMlp planes) and image_pipeline.cu:996-1011 (the per-step set),
     // d_sample at [s_max, Cin]); the time-embedder part is the seven named buffers of :944-951. Neither
     // is the ledger's expression: the coefficients are the lengths of the lists above.
     const std::uint64_t want =
@@ -838,7 +845,7 @@ static void test_time_embedder_front_end_is_billed() {
         time_embedder_live(d, qi::kTimeEmbedInputDim);      // d_tproj, the five s2 buffers, d_mod
     const auto plain = need_struct(kSide, kText, 0, 0, 0, false);
     check(plain.dit_activations == want,
-          "dit_activations is the joint buffers PLUS the time embedder's seven buffers (:786-819)",
+          "dit_activations is the joint buffers PLUS the time embedder's seven buffers (:950-1011)",
           "got " + std::to_string(plain.dit_activations) + " want " + std::to_string(want) + "; the "
           "time embedder's own share is " +
               std::to_string(time_embedder_live(d, qi::kTimeEmbedInputDim)) + " bytes (d_tproj 2*256*2, "
@@ -846,7 +853,7 @@ static void test_time_embedder_front_end_is_billed() {
 }
 
 // (4) The final latent upload. The canvas the decode is fed is de-normalised on the host and uploaded as
-// d_vae.alloc(Cin*Hl*Wl*2) (image_pipeline.cu:1335-1338); the Buf is declared in the job's scope, and the
+// d_vae.alloc(Cin*Hl*Wl*2) (image_pipeline.cu:1392-1396); the Buf is declared in the job's scope, and the
 // VaeGraph that decodes from it is constructed at :1344, so it stays live across the whole decode, beside every
 // plane vae_peak prices. The ledger priced the planes the upload FEEDS and not the upload. It is a latent,
 // so it is billed with the lane's other latents; vae_peak stays the decoder's stage planes alone, which is
@@ -881,7 +888,7 @@ static void test_final_latent_upload_is_billed() {
         3ULL * kText * dims.hidden * qi::kImageElementBytes +
         text_tower_live(kText, dims.context_in, dims.intermediate, 0) + upload;
     check(need.latent_and_velocity == want,
-          "the lane bills the [Cin,Hl,Wl] latent the decode is handed (:1335-1338)",
+          "the lane bills the [Cin,Hl,Wl] latent the decode is handed (:1392-1396)",
           "got " + std::to_string(need.latent_and_velocity) + " want " + std::to_string(want) +
               "; the upload alone is " + std::to_string(upload) + " = " + std::to_string(dims.image_in) +
               " * " + std::to_string(geo.hl) + " * " + std::to_string(geo.wl) + " * 2, live across the "
@@ -929,7 +936,7 @@ static void test_prompt_text_tower_activations_are_billed() {
               " bytes");
 }
 
-// (6) The reference VAE encode. encode_reference_image (image_pipeline.cu:1300-1474) had no ledger term at
+// (6) The reference VAE encode. encode_reference_image (image_pipeline.cu:1512-1686) had no ledger term at
 // all: the #75 encode of the reference runs its own VaeGraph over the reference's pixels, and its
 // high-water -- the first down block's resnet at 96 channels across the whole plane, five live planes of
 // 96*H*W*2 -- was reserved by nobody. Breaking change: a plane added to the encoder's dresnet/att window,
@@ -940,7 +947,7 @@ static void test_reference_vae_encode_is_billed() {
     const auto edit = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
     const std::uint64_t want = reference_encode_live(kRef, topo.spatial_downscale);
     check(edit.reference_encode_peak == want,
-          "the edit route bills the reference encode's own live set (image_pipeline.cu:1300-1474)",
+          "the edit route bills the reference encode's own live set (image_pipeline.cu:1512-1686)",
           "reference_encode_peak is " + std::to_string(edit.reference_encode_peak) + ", want " +
               std::to_string(want) + " (the widest resnet window at 96 channels over " +
               std::to_string(static_cast<std::uint64_t>(kRef) * topo.spatial_downscale *
@@ -969,7 +976,7 @@ static void test_reference_vae_encode_is_billed() {
             const char* const name = m == 0
                                          ? "resnets.0's norm1 with the shortcut built (:252, :258)"
                                          : (m == 1 ? "a resnet's norm2 over conv1's t1 (:261, :266)"
-                                                   : "the resample tail / the block's add (:1375-1402)");
+                                                   : "the resample tail / the block's add (:1587-1614)");
             check(edit.reference_encode_peak >= moment + tail,
                   "the encode term covers every instant of every level of the encoder",
                   "level " + std::to_string(b) + " (" + name + ") is " + std::to_string(moment) +
@@ -1010,7 +1017,7 @@ static void test_reference_vae_encode_is_billed() {
             const std::uint64_t moments[3] = {m.resnets0_norm1, m.resnets_norm2, m.tail};
             const char* const names[3] = {"resnets.0's norm1 with the shortcut (:252, :258)",
                                           "a resnet's norm2 over conv1's t1 (:261, :266)",
-                                          "the resample tail / the block's add (:1375-1402)"};
+                                          "the resample tail / the block's add (:1587-1614)"};
             for (int i = 0; i < 3; ++i) {
                 check(reserved >= moments[i],
                       "the encoder window's FORM covers every instant the block reaches, at every channel "
@@ -1039,7 +1046,7 @@ static void test_reference_vae_encode_is_billed() {
 // predicted_peak is the job's LARGEST SINGLE device allocation, and the pipeline HANDS IT TO THE STAGE THAT
 // ALLOCATES IT: the bytes are taken as one lane Buf BEFORE the first DiT step (image_pipeline.cu, at the drot
 // site) and are then the plane the decode writes -- xup, sc or tfin of the stage whose single plane wins the
-// max (image_pipeline.cu:371, :375, :379). It is therefore ONE OF THE PLANES vae_peak already bills for that
+// max (image_pipeline.cu:384, :388, :392). It is therefore ONE OF THE PLANES vae_peak already bills for that
 // stage, summed by total() exactly once, in the vae term -- never an eighth term, which is the double-bill
 // the review of Task 3's first round found and this file refuses. The checks below pin the three facts that
 // make the handover real: the peak equals one plane of the winning stage EXACTLY (so the graph can hand it
@@ -1087,27 +1094,30 @@ std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_
     const std::uint64_t px      = g.width * g.height;
     const auto bf16 = [](std::uint64_t elements) { return elements * qi::kImageElementBytes; };
     return {
-        // The line numbers below are the CURRENT tree's (Task 3's insertions moved them; they are read off
-        // the file, not copied from the ledger's older comments, several of which cite a layout the file no
-        // longer has -- that drift predates this task and is disclosed in its report).
-        {"d_tproj, the widest of the time embedder's seven (image_pipeline.cu:974-981)",
+        // The numbers below are claims, not prose: every image_pipeline.cu citation in src/models/qwen_image,
+        // src/serve and tests/ -- these labels included -- is swept by test_every_pipeline_citation_resolves,
+        // which fails the suite when a cited range has moved or no longer holds the statement it was cited
+        // for. That is what replaces the older "read off the file" promise, which no check enforced.
+        {"d_tproj, the widest of the time embedder's seven (image_pipeline.cu:1001)",
          bf16(2ULL * qi::kTimeEmbedInputDim)},
-        {"d_mod, 4*D*2 elements (:980)", bf16(4ULL * d * 2ULL)},
-        {"one of the sixteen sD joint planes (the per-block scratch at :933-935, the per-step d_joint at :972, "
-         "d_hb at :973, d_ln at :982 and d_norm_out at :983)",
+        {"d_mod, 4*D*2 elements (image_pipeline.cu:1007)", bf16(4ULL * d * 2ULL)},
+        {"one of the sixteen sD joint planes (the per-block scratch at image_pipeline.cu:950-952, the per-step "
+         "d_joint at image_pipeline.cu:999, d_hb at image_pipeline.cu:1000, d_ln at image_pipeline.cu:1009 "
+         "and d_norm_out at image_pipeline.cu:1010)",
          bf16(s_max * d)},
-        {"one of the three sMlp planes (b_proj, b_gate, b_hidden, :949-955: b_proj is the site the peak "
-         "reservation is handed to on a loop-winner row)", bf16(s_max * mlp)},
-        {"the velocity output [s_max, Cin] (d_sample, :984)", bf16(s_max * cin)},
-        {"one text stage [text, D] (d_pe :986, d_txt :970)", bf16(static_cast<std::uint64_t>(text) * d)},
-        {"d_vae, the latent the decode is handed (Cin*Hl*Wl, :1368)", bf16(all_img * cin)},
+        {"one of the three sMlp planes (b_proj, b_gate, b_hidden, image_pipeline.cu:966-972: b_proj is the "
+         "site the peak reservation is handed to on a loop-winner row)", bf16(s_max * mlp)},
+        {"the velocity output [s_max, Cin] (d_sample, image_pipeline.cu:1011)", bf16(s_max * cin)},
+        {"one text stage [text, D] (d_pe image_pipeline.cu:1013, d_txt image_pipeline.cu:997)",
+         bf16(static_cast<std::uint64_t>(text) * d)},
+        {"d_vae, the latent the decode is handed (Cin*Hl*Wl, image_pipeline.cu:1392-1396)", bf16(all_img * cin)},
         {"the joint rope table drot: bits_of(rot) over S * 128 floats uploaded as bits.size() * 2 = 4 bytes "
-         "per float of row width (image_pipeline.cu:834 edit route, :841 text-to-image route; the reservation "
-         "is allocated beside it, at :810-811)",
+         "per float of row width (image_pipeline.cu:851 edit route, :858 text-to-image route; the reservation "
+         "is allocated beside it, at :827-828)",
          s_max * qi::kRopeC64HeadRowFloats * 4ULL},
-        {"the shared device constants d_ones, d_zeros, d_tnorm, each 2*D elements (:773-782)",
+        {"the shared device constants d_ones, d_zeros, d_tnorm, each 2*D elements (image_pipeline.cu:787-796)",
          bf16(2ULL * d)},
-        {"one I32 [S,1,1,1] layout array, 4 bytes a row (upload_layout, :907-910)", s_max * 4ULL},
+        {"one I32 [S,1,1,1] layout array, 4 bytes a row (upload_layout, image_pipeline.cu:924-927)", s_max * 4ULL},
         {"the decoder's mid stage, one plane at 1152 channels over the latent grid",
          bf16(1152ULL * all_img)},
         {"up stage 0, one plane at 1152 channels at 2x the latent side",
@@ -1164,8 +1174,8 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
 
     // THE DOUBLE-BILL GUARD (the review's C1). total() is the SEVEN terms, and the reservation lives INSIDE
     // one of them: vae_peak bills the winning stage's whole simultaneous set, and the set is `planes` copies
-    // of the exact plane the reservation is -- dup_up allocates xup (image_pipeline.cu:371), sc (:375) and
-    // tfin (:379) one at a time and all three stand at :379. So the row pays for three planes of 324 MiB, not
+    // of the exact plane the reservation is -- dup_up allocates xup (image_pipeline.cu:384), sc (:388) and
+    // tfin (:392) one at a time and all three stand at :392. So the row pays for three planes of 324 MiB, not
     // four. A total() that sums the peak as an eighth term, a reservation that stops being the size of the
     // plane the decode allocates, or a stage whose plane count is not the three the graph really allocates,
     // all fail here with the numbers printed.
@@ -1197,8 +1207,8 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
               winning_planes == 3U && certified.vae_peak == 3ULL * certified.predicted_peak &&
               certified.predicted_peak < certified.resident_weights,
           "the reservation is the size of the plane the decode writes: it equals the winning stage's single "
-          "plane, that stage keeps exactly three of them live (xup, sc, tfin at image_pipeline.cu:371, :375, "
-          ":379), vae_peak is exactly 3 * the peak, and the peak is far under the resident weights, so it is "
+          "plane, that stage keeps exactly three of them live (xup, sc, tfin at image_pipeline.cu:384, :388, "
+          ":392), vae_peak is exactly 3 * the peak, and the peak is far under the resident weights, so it is "
           "one buffer and not a second total in disguise",
           "peak " + std::to_string(certified.predicted_peak) + ", winning stage plane " +
               std::to_string(winning_plane) + " with " + std::to_string(winning_planes) +
@@ -1233,7 +1243,8 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
     const std::uint64_t dec_256    = 288ULL * 256ULL * 256ULL * qi::kImageElementBytes;
     // The job's own scope on this row, restated from the sites: the joint sequence is the 32 non-pad prompt
     // rows over the [8192 reference + 256 target] latent tokens, so s_max = 8480 rows, and the loop's widest
-    // single buffer is one of the three sMlp planes (b_proj, b_gate, b_hidden at :949-955) at mlp wide.
+    // single buffer is one of the three sMlp planes (b_proj, b_gate, b_hidden at image_pipeline.cu:966-972) at
+// mlp wide.
     const qi::DiTDims dims = shipped_dims();
     const std::uint64_t e_d   = dims.hidden, e_mlp = dims.intermediate;
     const std::uint64_t e_smax = 32ULL + 8192ULL + qi::ImageGeometry::derive(256, 256).tokens;
@@ -1309,8 +1320,8 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
 // buffer the job WRITES: an unclaimed reservation is a hoard beside the work, unbilled and unread, the
 // deployed late-OOM class comes back, and every figure of the ledger stays right, because the ledger cannot
 // see where its bytes went. The pipeline performs the handover on the card -- run_image_job takes the bytes at
-// its drot site, the DiT loop's widest plane is the per-block b_proj Buf (image_pipeline.cu:949-955), and the
-// decode's planes go through VaeGraph::alloc (dup_up's xup/sc/tfin at :371, :375, :379) -- and all three drive
+// its drot site, the DiT loop's widest plane is the per-block b_proj Buf (image_pipeline.cu:966-972), and the
+// decode's planes go through VaeGraph::alloc (dup_up's xup/sc/tfin at :384, :388, :392) -- and all three drive
 // ONE machine, qi::PeakReservation (models/qwen_image/image_device_need.h), so its contract is testable here:
 // the ONE claim, the mutual exclusion of the two sites, and the under-bill guard being LIVE on a claimed row
 // (the review's Open 1: an early return on the claimed flag silences the refusal on exactly the rows where the
@@ -1383,7 +1394,7 @@ static void test_peak_reservation_is_claimed_by_the_site_that_wins() {
               std::to_string((288ULL * 256ULL * 256ULL * qi::kImageElementBytes) / MiB) + " MiB");
 
     // 4. THE LOOP WINS THE ROW, SO THE LOOP TAKES THE BYTES (Open 2). The pipeline reaches the loop's plane
-    // first (the per-block scratch is allocated before the loop, image_pipeline.cu:933-955) and the decode
+    // first (the per-block scratch is allocated before the loop, image_pipeline.cu:950-952) and the decode
     // afterwards, and the ledger's max is ONE buffer, so the two claims are mutually exclusive and the guard
     // stays live over the site that lost the claim.
     qi::PeakReservation joint;
@@ -1423,7 +1434,7 @@ static void test_peak_reservation_is_claimed_by_the_site_that_wins() {
               std::to_string(static_cast<int>(qi::PeakClaimSite::kLoopPlane)) + ")");
 
     // THE ALLOCATED-TWICE GUARD, in bytes (Open 2's arithmetic). dit_activations bills THREE sMlp planes -- the
-    // loop's b_proj, b_gate and b_hidden (image_pipeline.cu:949-955) -- and the job may not hold a FOURTH
+    // loop's b_proj, b_gate and b_hidden (image_pipeline.cu:966-972) -- and the job may not hold a FOURTH
     // buffer of that size that no term reads: on this row the reservation's 198.75 MiB was exactly that, an
     // under-bill the 512 MiB interlude margin only absorbs while s_max stays under 21,845 rows.
     check(edit.dit_activations >= 3ULL * loop_plane &&
@@ -1456,8 +1467,8 @@ static void test_the_ledger_is_monotone_in_the_work_it_adds() {
           "the reference raised the total by " + std::to_string(edit.total() - plain.total()) +
               " bytes, the encode alone is " + std::to_string(edit.reference_encode_peak));
 
-    // True CFG raises it by at least the two negative text buffers -- d_pe_neg (:816) and d_txt_neg
-    // (:818), each named by cfg_negative_stages above.
+    // True CFG raises it by at least the two negative text buffers -- d_pe_neg (:1017) and d_txt_neg
+    // (:1019), each named by cfg_negative_stages above.
     constexpr std::uint32_t kTp = 512;
     const auto no_cfg = need_struct(kSide, kTp, 0, 0, 0, false);
     const auto cfg    = need_struct(kSide, kTp, kTp, 0, 0, false);
@@ -1514,7 +1525,7 @@ bool any_file_names(const std::vector<std::string>& dir_paths, const std::vector
 
 // THE LOOP SITE REFUSES ITS OWN PLANE BEFORE THE FIRST STEP (fix round 3, Open B). Round 2 gave the loop's
 // widest Buf the reservation, and the re-review found the guard over it running only at
-// image_pipeline.cu:1464 -- after every step and the whole decode. On a row whose loop plane is over the
+// image_pipeline.cu:1492 -- after every step and the whole decode. On a row whose loop plane is over the
 // reservation the lane allocates the fourth plane, runs its 40 steps (the deployed row: ~17 minutes), and
 // throws only then, as a FAILED job: the class the plan exists to kill, in its own words "a job that cannot
 // pay for its own peak now fails in the first second instead of the last". The site's order is asserted two
@@ -1664,7 +1675,385 @@ static void test_every_peak_winner_has_a_site() {
     }
 }
 
+// ---- THE WHOLE-LANE CITATION SWEEP ----
+//
+// The branch's audit story is that a named line is a VERIFIABLE CLAIM, not prose: "the ledger and the graph
+// read one copy of the truth, and where they do not, a citation says so". The guard this section extends
+// checked the four ranges it happened to name -- and those four were correct -- which is precisely the shape
+// that lets the other fifty rot. The whole-branch review found citations walked a reader 212 lines into the
+// wrong function while the file asserting its numbers had been read off the current tree. So the sweep now
+// covers EVERY citation of the pipeline in src/models/qwen_image, src/serve and tests/, and each one has to
+// say what it claims lives there.
+//
+// The rule, stated so a reader can tell what a failure means:
+//   * every "image_pipeline.cu:<n>" or "image_pipeline.cu:<a>-<b>" in the swept directories, INCLUDING the
+//     bare ":<n>" continuations that follow one on the same line, must appear in kCitedPipelineRanges;
+//   * each declared range must still contain its needle, so a comment that survives a move is caught;
+//   * a declared range nothing cites any more is an offense too, so the table cannot quietly accumulate
+//     entries for comments somebody deleted.
+//
+// Keyed by the CITED range and not by the citing comment on purpose: re-flowing a comment must not break the
+// guard, while changing a citation's NUMBERS -- the exact way these things rot -- is a new undeclared key.
+struct CitedPipelineRange {
+    int         first;   // the first line the citation says the thing is on
+    int         last;    // the last one (== first for a single-line citation)
+    const char* needle;  // the text the citation claims lives there -- copied out of the file, never retyped
+};
+
+// EVERY cited range in the lane. The needles are the allocation or declaration statement each citation
+// points at, so the guard fails if the line moves out from under the comment or stops being what it was
+// cited for. This file is inside the swept directories, so the entries below are written as numbers and
+// code, never as "<file>:<n>" text: that would be found by its own sweep.
+const CitedPipelineRange kCitedPipelineRanges[] = {
+    // src/models/qwen_image/image_pipeline.h:170
+    {213, 231, "void* alloc(std::size_t bytes) {"},
+    {213, 231, "peak->observe(bytes);"},
+    {213, 231, "if (void* p = peak->take(bytes, PeakClaimSite::kDecodePlane)) {"},
+    {213, 231, "b.alloc(bytes);"},
+    // tests/test_image_device_need.cpp:467
+    {271, 283, "void* pm = alloc(tot * 2);"},
+    {271, 283, "void* po = alloc(tot * 2);"},
+    {271, 283, "void* chan = alloc(tot * 2);"},
+    // tests/test_image_device_need.cpp:468
+    {273, 273, "void* pm = alloc(tot * 2);"},
+    // tests/test_image_device_need.cpp:468
+    {275, 275, "void* po = alloc(tot * 2);"},
+    // tests/test_image_device_need.cpp:469
+    {278, 278, "retire(pm);"},
+    // tests/test_image_device_need.cpp:469
+    {279, 279, "void* chan = alloc(tot * 2);"},
+    // src/models/qwen_image/artifact_constants.h:84
+    {378, 381, "dresnet("},
+    // src/models/qwen_image/image_device_need.h:377, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+5 more)
+    {384, 384, "void* xup = alloc("},
+    // src/models/qwen_image/image_device_need.h:378, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+5 more)
+    {388, 388, "void* sc = alloc("},
+    // src/models/qwen_image/image_device_need.h:378, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+3 more)
+    {392, 392, "void* tfin = alloc("},
+    // src/models/qwen_image/image_device_need.h:9
+    {634, 634, "const std::size_t all_img = ref_tokens + img_tokens;"},
+    // src/models/qwen_image/image_device_need.h:534
+    {693, 693, "neg_edit = use_cfg;"},
+    // src/models/qwen_image/image_device_need.h:542
+    {700, 700, "layout_neg = build_joint_layout(dit.rope, mask_neg, shapes);"},
+    // tests/test_image_device_need.cpp:1542
+    {714, 714, "if (layout.expanded_len < static_cast<long long>(img_tokens)) {"},
+    // src/models/qwen_image/image_device_need.h:541
+    {720, 720, "S_neg = neg_edit ? static_cast<std::size_t>(layout_neg.expanded_len) : 0;"},
+    // src/models/qwen_image/image_device_need.h:8
+    {723, 724, "const std::size_t sD = s_max * D, sMlp = s_max * mlp0;"},
+    // src/models/qwen_image/image_weights.cpp:807, tests/test_image_device_need.cpp:2100
+    {765, 768, "dit.blocks[0].q,"},
+    // tests/test_image_device_need.cpp:1118
+    {787, 796, "Buf d_ones, d_zeros, d_tnorm, drot;"},
+    {787, 796, "d_ones.alloc(2 * D * 2);"},
+    {787, 796, "upload_ref(reader, dit.txt_in_norm);"},
+    // src/models/qwen_image/image_device_need.h:648
+    {791, 796, "d_ones.alloc(2 * D * 2);   h2d(d_ones.d, bits_o.data(), bits_o.size() * 2);"},
+    // src/models/qwen_image/image_weights.cpp:800, tests/models/qwen_image/test_image_resident_ledger.cpp:134, tests/models/qwen_image/vae_topology_fixture.h:106
+    {795, 796, "upload_ref(reader, dit.txt_in_norm);"},
+    // src/models/qwen_image/image_device_need.h:481, tests/test_image_generation_service.cpp:2138
+    {827, 828, "peak_res.reserve(d_peak.d,"},
+    // src/models/qwen_image/image_device_need.h:648
+    {850, 859, "const auto bits = bits_of(layout.rope);"},
+    // src/models/qwen_image/image_device_need.h:653, src/models/qwen_image/image_device_need.h:659, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
+    {851, 851, "drot.alloc(bits.size() * 2);"},
+    // src/models/qwen_image/image_device_need.h:653, src/models/qwen_image/image_device_need.h:659, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
+    {858, 858, "drot.alloc(bits.size() * 2);"},
+    // src/models/qwen_image/image_device_need.h:531
+    {893, 893, "Buf d_target_mask_neg, d_image_ids_neg, d_scatter_row_neg, d_text_index_neg;"},
+    // src/models/qwen_image/image_device_need.h:540
+    {896, 896, "const std::size_t n = static_cast<std::size_t>(ly.expanded_len);"},
+    // src/models/qwen_image/image_device_need.h:527, tests/test_image_device_need.cpp:1120, tests/test_image_device_need.cpp:690, tests/test_image_device_need.cpp:797 (+1 more)
+    {924, 927, "target_mask.alloc(n);"},
+    {924, 927, "image_ids.alloc(n * 4);"},
+    // src/models/qwen_image/image_device_need.h:534
+    {929, 933, "upload_layout(layout_neg,"},
+    // src/models/qwen_image/image_device_need.h:532, tests/test_image_device_need.cpp:825
+    {931, 933, "if (neg_edit) {"},
+    // src/models/qwen_image/image_weights.cpp:799, tests/models/qwen_image/test_image_resident_ledger.cpp:134, tests/models/qwen_image/vae_topology_fixture.h:106, tests/test_image_device_need.cpp:2087 (+1 more)
+    {938, 945, "upload_ref(reader, dit."},
+    // tests/test_image_device_need.cpp:646, tests/test_image_generation_service.cpp:2139
+    {948, 1011, "DiT per-block scratch (allocated once, reused every block and every step)."},
+    // src/models/qwen_image/image_device_need.h:560, tests/test_image_device_need.cpp:1104, tests/test_image_device_need.cpp:1397, tests/test_image_device_need.cpp:839
+    {950, 952, "for (Buf* b : {&b_ln1,"},
+    {950, 952, "Buf b_ln1, b_mod1, b_dq, b_dk, b_dv, b_dqr, b_dkr, b_dattn, b_dattn_out, b_dx1, b_dln2,"},
+    // tests/test_image_device_need.cpp:1902
+    {966, 966, "Buf b_proj, b_gate, b_hidden;"},
+    // src/models/qwen_image/image_device_need.h:560, tests/models/qwen_image/test_image_need_ledger_real.cu:90, tests/test_image_device_need.cpp:1108, tests/test_image_device_need.cpp:1246 (+3 more)
+    {966, 972, "Buf b_proj, b_gate, b_hidden;"},
+    {966, 972, "const std::size_t smlp_plane = sMlp * 2;"},
+    {966, 972, "peak_res.observe(smlp_plane);"},
+    {966, 972, "peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);"},
+    {966, 972, "b_gate.alloc(smlp_plane);"},
+    {966, 972, "b_hidden.alloc(smlp_plane);"},
+    {966, 972, "b_proj.alloc(smlp_plane);"},
+    // src/models/qwen_image/image_pipeline.h:169, tests/models/qwen_image/test_image_need_ledger_real.cu:290
+    {968, 969, "peak_res.observe(smlp_plane);  // the reservation bounds this site too"},
+    {968, 969, "peak_res.observe(smlp_plane);"},
+    {968, 969, "peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);"},
+    // src/models/qwen_image/image_device_need.h:408, src/models/qwen_image/image_device_need.h:430, src/models/qwen_image/image_device_need.h:480, src/models/qwen_image/image_device_need.h:506 (+1 more)
+    {968, 972, "peak_res.observe(smlp_plane);  // the reservation bounds this site too"},
+    // tests/test_image_device_need.cpp:1596
+    {969, 969, "peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);"},
+    // src/models/qwen_image/image_pipeline.h:172
+    {982, 982, "peak_res.require_accounted();"},
+    // src/models/qwen_image/image_device_need.h:562, tests/test_image_device_need.cpp:840
+    {996, 1011, "d_hs_img.alloc(all_img * D * 2);"},
+    {996, 1011, "d_txt.alloc(tp_max * D * 2);"},
+    {996, 1011, "d_txt2.alloc(tp_max * D * 2);"},
+    {996, 1011, "d_joint.alloc(sD * 2);"},
+    {996, 1011, "d_hb.alloc(sD * 2);"},
+    {996, 1011, "d_tproj.alloc(2 * td * 2);"},
+    {996, 1011, "d_mod.alloc(4 * D * 2 * 2);"},
+    {996, 1011, "d_ln.alloc(sD * 2);"},
+    {996, 1011, "d_norm_out.alloc(sD * 2);"},
+    {996, 1011, "d_sample.alloc(s_max * Cin * 2);"},
+    // tests/test_image_device_need.cpp:1111
+    {997, 997, "d_txt.alloc(tp_max * D * 2);"},
+    // tests/test_image_device_need.cpp:1105
+    {999, 999, "d_joint.alloc(sD * 2);"},
+    // tests/test_image_device_need.cpp:1105
+    {1000, 1000, "d_hb.alloc(sD * 2);"},
+    // tests/test_image_device_need.cpp:1101
+    {1001, 1001, "d_tproj.alloc(2 * td * 2);"},
+    // src/models/qwen_image/image_device_need.h:515, tests/test_image_device_need.cpp:227, tests/test_image_device_need.cpp:624, tests/test_image_device_need.cpp:832
+    {1001, 1008, "d_tproj.alloc(2 * td * 2);"},
+    // tests/test_image_device_need.cpp:1103
+    {1007, 1007, "d_mod.alloc(4 * D * 2 * 2);"},
+    // tests/test_image_device_need.cpp:1105
+    {1009, 1009, "d_ln.alloc(sD * 2);"},
+    // tests/test_image_device_need.cpp:1106
+    {1010, 1010, "d_norm_out.alloc(sD * 2);"},
+    // tests/test_image_device_need.cpp:1110
+    {1011, 1011, "d_sample.alloc(s_max * Cin * 2);"},
+    // tests/test_image_device_need.cpp:1111
+    {1013, 1013, "d_pe.alloc(tp_max * D * 2);"},
+    // tests/test_image_device_need.cpp:711
+    {1016, 1016, "if (use_cfg) {"},
+    // src/models/qwen_image/image_device_need.h:571, tests/test_image_device_need.cpp:710
+    {1017, 1017, "d_pe_neg.alloc(tp_neg * D * 2);"},
+    // tests/test_image_device_need.cpp:2167, tests/test_image_device_need.cpp:746, tests/test_image_device_need.cpp:766
+    {1017, 1019, "d_pe_neg.alloc(tp_neg * D * 2);"},
+    // src/models/qwen_image/image_device_need.h:571, tests/test_image_device_need.cpp:710
+    {1019, 1019, "d_txt_neg.alloc(tp_neg * D * 2);"},
+    // tests/test_image_device_need.cpp:670
+    {1381, 1390, "T vae_in(Cin * Hl * Wl);"},
+    // src/models/qwen_image/image_device_need.h:481, src/models/qwen_image/image_device_need.h:618, tests/models/qwen_image/test_image_vae_topology.cpp:126, tests/test_image_device_need.cpp:1113 (+1 more)
+    {1392, 1396, "d_vae.alloc(bits.size() * 2);"},
+    {1392, 1396, "Buf d_vae;"},
+    // src/models/qwen_image/image_device_need.h:619
+    {1401, 1401, "VaeGraph vg{reader, vae, stream};"},
+    // src/models/qwen_image/image_device_need.h:700
+    {1472, 1472, "vg.drms(vx, final_in, Hh * Ww,"},
+    // src/models/qwen_image/image_device_need.h:700
+    {1476, 1476, "void* fin = vg.alloc(static_cast<std::size_t>(final_out)"},
+    // src/models/qwen_image/image_pipeline.h:173, tests/test_image_device_need.cpp:1528
+    {1492, 1492, "vg.require_peak_reservation_accounted();"},
+    // src/models/qwen_image/image_device_need.h:762
+    {1512, 1512, "EncodedReference encode_reference_image(artifact::Reader& reader,"},
+    // tests/test_image_device_need.cpp:443, tests/test_image_device_need.cpp:939, tests/test_image_device_need.cpp:950
+    {1512, 1686, "EncodedReference encode_reference_image(artifact::Reader& reader,"},
+    // src/models/qwen_image/image_device_need.h:111, tests/test_image_device_need.cpp:439
+    {1527, 1527, "constexpr std::size_t kEncoderLatentRows = 128;"},
+    // src/models/qwen_image/image_device_need.h:768
+    {1563, 1652, "Buf d_img;"},
+    {1563, 1652, "d_img.alloc(bits.size() * 2);"},
+    {1563, 1652, "d_img.retire(stream);"},
+    {1563, 1652, "vae/encoder.conv_in.weight"},
+    {1563, 1652, "static constexpr int kCin[5]"},
+    {1563, 1652, "vae/encoder.down_blocks."},
+    {1563, 1652, "vae/encoder.mid_block.attentions.0."},
+    {1563, 1652, "vae/encoder.conv_out.weight"},
+    {1563, 1652, "vae/quant_conv.weight"},
+    // src/models/qwen_image/image_device_need.h:769
+    {1566, 1566, "d_img.alloc(bits.size() * 2);"},
+    // src/models/qwen_image/image_device_need.h:770, tests/test_image_device_need.cpp:445
+    {1571, 1574, "vae/encoder.conv_in.weight"},
+    // src/models/qwen_image/image_device_need.h:769, tests/test_image_device_need.cpp:444
+    {1576, 1576, "d_img.retire(stream);"},
+    // src/models/qwen_image/image_device_need.h:98, tests/test_image_device_need.cpp:430
+    {1580, 1580, "static constexpr int kCin[5] = {96, 96, 192, 384, 768}, kCout[5] = {96, 192, 384, 768, 768};"},
+    // src/models/qwen_image/image_device_need.h:771, tests/test_image_device_need.cpp:446
+    {1581, 1620, "vae/encoder.down_blocks."},
+    {1581, 1620, "for (int b = 0; b < 5; ++b) {"},
+    // src/models/qwen_image/image_device_need.h:772, tests/test_image_device_need.cpp:447
+    {1622, 1626, "vae/encoder.mid_block.attentions.0."},
+    // src/models/qwen_image/image_device_need.h:773
+    {1629, 1637, "vae/encoder.conv_out.weight"},
+    // tests/test_image_device_need.cpp:448
+    {1629, 1652, "void* n = vg.drms(x, 768, Hs * Ws, \"vae/encoder.norm_out.gamma\");"},
+    // src/models/qwen_image/image_device_need.h:773
+    {1641, 1652, "vae/quant_conv.weight"},
+};
+
+bool is_citation_ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '.' || c == '/' || c == '\\';
+}
+
+// The characters that make a preceding run part of a NAME. A path separator is deliberately NOT one of
+// them: the fully-qualified form "src/models/qwen_image/image_pipeline.cu:966" is the most common way the
+// lane cites the file, and excluding it from the sweep would let exactly the citations a reader follows
+// escape the guard. For a bare ":<n>" the wider set above still stands, so "text_tower.cu:640" is not
+// mistaken for a pipeline claim.
+bool is_citation_name_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '.';
+}
+
+// True when "image_pipeline.cu:" starts at `at` and is not the tail of a longer name.
+bool pipeline_citation_start(const std::string& line, std::size_t at) {
+    static const std::string kTag = "image_pipeline.cu:";
+    if (line.compare(at, kTag.size(), kTag) != 0) { return false; }
+    return at == 0 || !is_citation_name_char(line[at - 1]);
+}
+
+std::size_t scan_digits(const std::string& line, std::size_t at) {
+    while (at < line.size() && line[at] >= '0' && line[at] <= '9') { ++at; }
+    return at;
+}
+
+long scan_number(const std::string& line, std::size_t from, std::size_t to) {
+    long value = 0;
+    for (std::size_t i = from; i < to; ++i) { value = value * 10 + (line[i] - '0'); }
+    return value;
+}
+
+// Read "<digits>[-<digits>]" at `from`, or return (0,0) when there is no number there.
+std::pair<int, int> read_range(const std::string& line, std::size_t from) {
+    const std::size_t p = scan_digits(line, from);
+    if (p == from) { return {0, 0}; }
+    int first = static_cast<int>(scan_number(line, from, p));
+    int last = first;
+    if (p < line.size() && line[p] == '-') {
+        const std::size_t r = scan_digits(line, p + 1);
+        if (r > p + 1) { last = static_cast<int>(scan_number(line, p + 1, r)); }
+    }
+    return {first, last};
+}
+
+// Every pipeline citation on one line. Both shapes count: the explicit "image_pipeline.cu:<n>" and a bare
+// ":<n>" on a line that already carries the filename -- the bare continuations are the shape the
+// whole-branch review found the wrongest citations in, so they are not exempt. A bare number that sits at
+// the end of some OTHER file's citation ("text_tower.cu:640") has an identifier character before its
+// colon and is not this file's claim; the lane's comments spell the pipeline's filename on every line that
+// cites it, which is what makes the attribution sound.
+std::vector<std::pair<int, int>> citations_on_line(const std::string& line) {
+    std::vector<std::pair<int, int>> found;
+    static const std::string kTag = "image_pipeline.cu:";
+    bool names_pipeline = false;
+    for (std::size_t at = 0; at < line.size(); ++at) {
+        if (pipeline_citation_start(line, at)) { names_pipeline = true; break; }
+    }
+    if (!names_pipeline) { return found; }
+    for (std::size_t at = 0; at < line.size(); ++at) {
+        if (!pipeline_citation_start(line, at)) { continue; }
+        const std::size_t from = at + kTag.size();
+        const std::pair<int, int> range = read_range(line, from);
+        if (range.first == 0) { continue; }
+        found.push_back(range);
+        at = from - 1;
+    }
+    for (std::size_t at = 0; at < line.size(); ++at) {
+        if (line[at] != ':') { continue; }
+        if (at > 0 && is_citation_ident_char(line[at - 1])) { continue; }
+        const std::pair<int, int> range = read_range(line, at + 1);
+        if (range.first == 0) { continue; }
+        found.push_back(range);
+    }
+    return found;
+}
+
+bool range_declared(const std::vector<CitedPipelineRange>& table, int first, int last) {
+    for (const CitedPipelineRange& c : table) {
+        if (c.first == first && c.last == last) { return true; }
+    }
+    return false;
+}
+
+// Sweep every .h/.cpp/.cu under the four lane directories for pipeline citations and check each against the
+// table. Offenses are collected and reported together, so a reader sees the whole rotted set in one run
+// instead of one per rebuild.
+static void test_every_pipeline_citation_resolves() {
+    const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
+    const std::vector<CitedPipelineRange> table(std::begin(kCitedPipelineRanges),
+                                                std::end(kCitedPipelineRanges));
+    std::vector<std::string> offenses;
+
+    // 1. a declared range that no longer says what its citation claims, and a declared range nothing
+    //    cites any more (a comment deleted instead of re-pointed).
+    std::vector<std::pair<int, int>> seen;
+    const std::vector<std::string> dirs = {
+        cited_source("src/models/qwen_image"), cited_source("src/serve"),
+        cited_source("tests"), cited_source("tests/models/qwen_image"),
+    };
+    const std::vector<std::string> suffixes = {".h", ".cpp", ".cu"};
+    for (const std::string& dir : dirs) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file()) { continue; }
+            const std::string name = entry.path().filename().string();
+            bool wanted = false;
+            for (const std::string& suffix : suffixes) {
+                if (name.size() >= suffix.size() &&
+                    name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                    wanted = true;
+                }
+            }
+            if (!wanted) { continue; }
+            const std::vector<std::string> lines = read_lines(entry.path().string());
+            const std::string short_name = entry.path().filename().string();
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                for (const auto& range : citations_on_line(lines[i])) {
+                    seen.push_back(range);
+                    if (!range_declared(table, range.first, range.second)) {
+                        offenses.push_back(short_name + ":" + std::to_string(i + 1) + " cites the pipeline at " +
+                                           std::to_string(range.first) + "-" + std::to_string(range.second) +
+                                           ", which the table does not declare (a citation that drifted, or a"
+                                           " new one with no claim recorded for it)");
+                    }
+                }
+            }
+        }
+    }
+    for (const CitedPipelineRange& c : table) {
+        if (c.first < 1 || c.last < c.first || static_cast<std::size_t>(c.last) > pipe.size()) {
+            offenses.push_back("declared range " + std::to_string(c.first) + "-" + std::to_string(c.last) +
+                               " falls outside the file, which has " + std::to_string(pipe.size()) + " lines");
+            continue;
+        }
+        if (count_in(pipe, static_cast<std::size_t>(c.first), static_cast<std::size_t>(c.last), c.needle) == 0) {
+            offenses.push_back("the cited pipeline range " + std::to_string(c.first) + "-" +
+                               std::to_string(c.last) + " does not contain \"" + c.needle +
+                               "\": the code moved, or the citation was never about that");
+        }
+        bool used = false;
+        for (const auto& range : seen) {
+            if (range.first == c.first && range.second == c.last) { used = true; break; }
+        }
+        if (!used) {
+            offenses.push_back("nothing cites the pipeline at " + std::to_string(c.first) + "-" +
+                               std::to_string(c.last) + " any more: the comment that did was deleted rather"
+                               " than re-pointed");
+        }
+    }
+    std::string detail;
+    for (const std::string& offense : offenses) {
+        if (!detail.empty()) { detail += " | "; }
+        detail += offense;
+    }
+    check(offenses.empty(),
+          "every image_pipeline.cu citation in the lane resolves, and every cited range still holds the "
+          "statement it was cited for",
+          detail.empty() ? std::string("all ") + std::to_string(seen.size()) + " citations resolve"
+                         : std::to_string(offenses.size()) + " offense(s): " + detail);
+}
+
 static void test_resident_ledger_citations_resolve_and_the_constant_is_gone() {
+    // The whole-lane sweep runs first: it is the one that tells a reader whether the citations in the four
+    // checks below are the only ones that exist.
+    test_every_pipeline_citation_resolves();
     // 1. object_device_bytes is where image_block_bytes' comment says it is: the citation that makes the
     //    scale-plane figure authoritative, not a guess the ledger made up.
     const auto util = read_lines(cited_source("src/models/qwen_image/image_device_util.h"));
@@ -1769,7 +2158,7 @@ int main() {
     // Whichever pass is longer drives s_max, so the JOINT-shaped terms cannot care which one is the
     // negative: the two rows below share s_max (4096 + target) and share the rope total (both tables are
     // summed, s_pos + s_neg). What they do not share is the negative PASS: d_pe_neg and d_txt_neg are sized
-    // by the negative prompt's own length (image_pipeline.cu:816-818), so a run whose negative prompt is the
+    // by the negative prompt's own length (image_pipeline.cu:1017-1019), so a run whose negative prompt is the
     // long one holds two [4096, D] planes more than a run whose positive is. The blanket equality this check
     // used to assert was the symmetry the missing term manufactured -- with the negative pass billed as
     // nothing, the two rows priced identically, and the asymmetry the pipeline has was invisible to the

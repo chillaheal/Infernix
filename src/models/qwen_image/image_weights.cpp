@@ -796,15 +796,15 @@ ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiT
 
     ResidentLedger out;
 
-    // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:764-771)
-    // plus d_tnorm, the txt_in_norm upload that precedes the loop (:659-662).
+    // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:938-945)
+    // plus d_tnorm, the txt_in_norm upload that precedes the loop (image_pipeline.cu:795-796).
     for (const ParameterReference* ref : {&dit.img_in, &dit.txt_in_in, &dit.txt_in_out,
                                          &dit.time_linear_1, &dit.time_linear_2, &dit.modulation,
                                          &dit.norm_out, &dit.proj_out, &dit.txt_in_norm}) {
         out.dit_top_level_bytes += bytes_of(*ref);
     }
 
-    // One block slot, in the CopyLane's upload order (image_pipeline.cu:630-633): the nine roles the
+    // One block slot, in the CopyLane's upload order (image_pipeline.cu:765-768): the nine roles the
     // streamed block lands with. Every block is the same shape, so block 0 is the whole answer -- the
     // same figure make_block_copy_plan folds into plan.total.
     if (dit.blocks.empty()) { throw ArtifactError("compute_resident_ledger: the DiT bound no blocks"); }
