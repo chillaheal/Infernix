@@ -126,6 +126,41 @@ namespace infernix::tests::qwen_image {
            ctx * 2ULL;                                        // txt_in_norm   bf16 [context_in]
 }
 
+// The WIDEST SINGLE Buf that same list uploads. Each of the nine resident top-level operands is its own
+// Uploaded, and every Uploaded owns one Buf, so the lane asks the driver for one buffer of this size while
+// it brings the loop up (image_pipeline.cu:938-945, and image_pipeline.cu:795-796 for txt_in_norm) -- the
+// number the job's committed peak has to clear, and the reason the sum above is not enough: a reservation
+// sized at the route's widest ACTIVATION plane is no reservation at all for a job whose largest single
+// allocation is a weight it never writes until the upload fills it.
+//
+// It is max()'d over the SAME nine terms expected_dit_top_level_bytes sums, one by one, so the sum and this
+// bound cannot be two lists -- and it is the closed form the ledger's own arm
+// (image_device_need.h, dit_top_level_max_object_bytes) has to agree with, which is what
+// tests/models/qwen_image/test_image_resident_ledger.cpp checks against the bound objects' geometries on
+// the shipped container (the same two-accounts check image_block_bytes gets for a block slot).
+[[nodiscard]] inline std::uint64_t expected_dit_max_top_level_object_bytes(
+    const infernix::models::qwen_image::DiTDims& dims) {
+    namespace qi = infernix::models::qwen_image;
+    const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
+    const std::uint64_t ctx = dims.context_in;
+    const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) {
+        return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
+    };
+    std::uint64_t widest = 0;
+    for (const std::uint64_t one : {d * cin * 2ULL,                                   // img_in
+                                    fp8(d, ctx),                                      // txt_in_in
+                                    fp8(d, d),                                        // txt_in_out
+                                    d * qi::kTimeEmbedInputDim * 2ULL,                // time_linear_1
+                                    d * d * 2ULL,                                     // time_linear_2
+                                    4ULL * d * d * 2ULL,                              // modulation
+                                    d * d * 2ULL,                                     // norm_out
+                                    cout * d * 2ULL,                                  // proj_out
+                                    ctx * 2ULL}) {                                    // txt_in_norm
+        if (one > widest) { widest = one; }
+    }
+    return widest;
+}
+
 // The tower's bytes, stated as a literal because no host guard can derive them: the resident roles are the
 // dequantized embedding table, the final norm and ONE layer (text_tower.cu streams a layer at a time into the
 // same live set), and their shapes come from the artifact's "text" component config -- vocab 151936, GQA 32/8

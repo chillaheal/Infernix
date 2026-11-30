@@ -1132,6 +1132,23 @@ std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_
         {"up stage 4, one plane at 144 channels at the full canvas", bf16(144ULL * px)},
         {"the final convolution, one plane at 148 channels (144 + out_channels 4) over the canvas",
          bf16(148ULL * px)},
+        // ---- the buffers the job UPLOADS rather than computes (whole-branch review, Important 2) ----
+        // These are not activation planes, and they were nobody's arm: each is its own Buf, so each is a
+        // single cudaMallocAsync the lane asks the driver for (image_device_util.h's upload_streamed, one
+        // Buf per Uploaded; the CopyLane's slots at image_pipeline.cu:133-149), and a reservation under any
+        // of them is a job that cannot pay for its own peak -- the class the 256 floor died of at 37,748,736
+        // bytes while it asked for a 218,194,432-byte slot. They ARE billed, by resident_weights, through
+        // the inventory the binder reports (image_weights.cpp's compute_resident_ledger enumerates exactly
+        // these objects), which is why an arm for one is not a second total: the term bills the buffer, the
+        // peak says it is the widest of them, and the handover makes the reservation BE it.
+        {"the widest resident top-level operand the job uploads as its own Buf (the nine at "
+         "image_pipeline.cu:938-945 plus txt_in_norm at image_pipeline.cu:795-796, one cudaMallocAsync "
+         "each, refused at bind time if the artifact stores any of them at another shape)",
+         qt::expected_dit_max_top_level_object_bytes(dims)},
+        {"one CopyLane block slot, a single Buf of the whole streamed block plan (the lane's own slot loop "
+         "at image_pipeline.cu:133-149; the job runs two of them, and resident_weights bills them through "
+         "the ledger's block_slot_bytes)",
+         qi::image_block_bytes(dims)},
     };
 }
 
@@ -1315,6 +1332,91 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
           "image_device_predicted_peak is the field, not a second implementation of it",
           "accessor " + std::to_string(qi::image_device_predicted_peak(req)) + " field " +
               std::to_string(certified.predicted_peak));
+}
+
+// THE PEAK IS ALSO THE CEILING OVER THE JOB'S OWN UPLOADS (whole-branch review, Important 2).
+// test_predicted_peak_is_the_largest_single_allocation() certifies the peak against the route's activation
+// planes. The lane does not only write planes: it UPLOADS the weights it runs on -- the nine resident
+// top-level operands (image_pipeline.cu:938-945, txt_in_norm at :795-796), the two CopyLane block slots
+// (image_pipeline.cu:133-149), the decode graph's operands -- and every one of those is its own Buf, so its
+// own cudaMallocAsync, in the job's own device scope. A reservation that clears the widest plane but not the
+// widest upload is a job that cannot pay for its own peak: it gets the bytes anyway, from a driver the
+// admission never booked, and PeakReservation::observe never sees it, so require_accounted() has nothing to
+// refuse. That is the same "bytes the reservation owns, nobody writes" class Task 5 closed for the decode
+// plane, one scope over, and it is why the arm has to be handed to whoever owns the allocation.
+//
+// THE FLOOR CANVAS IS THE ROW THAT SHOWS IT, by the products the review itself quotes. At 256^2 the widest
+// plane any stage of the decode allocates is 288 * 256 * 256 * 2 = 37,748,736 bytes -- which is what the
+// reservation was, and the number admission booked the job for -- while the lane asks the driver for one
+// block slot of image_block_bytes(dims) = 218,194,432 bytes and one resident top-level operand of
+// 4 * D * D * 2 = 134,217,728 bytes (modulation, the widest of the nine). Both are resident_weights' bytes,
+// billed by the inventory the binder reports; neither was an arm of the peak. The check below is the
+// per-buffer safety property of the suite above, run where the max is NOT an activation plane.
+static void test_predicted_peak_covers_the_bytes_the_job_uploads() {
+    constexpr std::uint32_t kText = 32; // the certified row's kept prompt rows
+    const std::uint64_t MiB = 1024ULL * 1024ULL;
+    const qi::DiTDims dims = shipped_dims();
+
+    // The two buffers the review named, pinned by their own products before anything else: if either figure
+    // moves, the row below stops being the review's case and this line says so rather than quietly testing a
+    // shape nobody asked about.
+    const std::uint64_t slot          = qi::image_block_bytes(dims);
+    const std::uint64_t top_widest    = qt::expected_dit_max_top_level_object_bytes(dims);
+    const std::uint64_t modulation    = 4ULL * dims.hidden * dims.hidden * qi::kImageElementBytes;
+    const std::uint64_t decode_plane  = 288ULL * 256ULL * 256ULL * qi::kImageElementBytes;
+    check(slot == 218194432ULL && top_widest == 134217728ULL && modulation == top_widest &&
+              decode_plane == 37748736ULL,
+          "the floor canvas's weight buffers are the review's figures: one slot of 218,194,432 bytes, the "
+          "widest resident top-level operand 134,217,728 (modulation, 4 * D * D * 2), against the 256 decode "
+          "plane of 37,748,736 that used to be the whole reservation",
+          "slot " + std::to_string(slot) + ", top-level widest " + std::to_string(top_widest) +
+              ", modulation " + std::to_string(modulation) + ", decode plane " +
+              std::to_string(decode_plane));
+    check(top_widest > decode_plane && slot > top_widest,
+          "on this canvas the widest single allocation of the job is a buffer it UPLOADS, not a plane it "
+          "writes: the slot beats the modulation operand and both beat the widest decode plane, so the peak "
+          "cannot be an activation question only",
+          "slot " + std::to_string(slot / MiB) + " MiB, top-level widest " +
+              std::to_string(top_widest / MiB) + " MiB, decode plane " +
+              std::to_string(decode_plane / MiB) + " MiB");
+
+    // THE SAFETY PROPERTY, at the canvas where it was false: the reservation clears every single allocation
+    // the lane makes, weight uploads and slots included. Restated from the sites, never read from the ledger.
+    const auto floor256 = need_struct(256, kText, 0, 0, 0, false);
+    const auto cands    = t2i_single_allocations(256, kText);
+    std::uint64_t widest = 0;
+    const char* widest_name = "";
+    for (const SingleAlloc& c : cands) {
+        if (c.bytes > widest) { widest = c.bytes; widest_name = c.what; }
+    }
+    for (const SingleAlloc& c : cands) {
+        check(floor256.predicted_peak >= c.bytes,
+              "the peak covers every single allocation the route makes, INCLUDING the buffers it uploads",
+              std::string(c.what) + " is " + std::to_string(c.bytes) + " bytes (" +
+                  std::to_string(c.bytes / MiB) + " MiB) and the ledger reserves " +
+                  std::to_string(floor256.predicted_peak) + " bytes (" +
+                  std::to_string(floor256.predicted_peak / MiB) + " MiB) on the 256 floor: the job would ask "
+                  "the driver for a buffer the admission never booked");
+    }
+    check(floor256.predicted_peak == widest,
+          "and it is exactly the widest of them, not a padded ceiling: on the floor canvas that is a buffer "
+          "the job uploads",
+          "predicted_peak " + std::to_string(floor256.predicted_peak) + " bytes (" +
+              std::to_string(floor256.predicted_peak / MiB) + " MiB), the widest restated buffer is " +
+              std::to_string(widest) + " bytes (" + std::to_string(widest / MiB) + " MiB): " + widest_name);
+    check(floor256.predicted_peak < 2ULL * widest,
+          "the floor row's peak is the site's own widest buffer, not a padded ceiling",
+          "predicted_peak " + std::to_string(floor256.predicted_peak) + " vs twice the widest restated "
+          "buffer " + std::to_string(2ULL * widest) + " (" + widest_name + ")");
+    // Not a second total, either: the bytes of the buffer the reservation becomes are billed once by
+    // resident_weights, which is the term that prices the inventory the upload fills.
+    check(floor256.total() >= floor256.predicted_peak &&
+              floor256.resident_weights >= floor256.predicted_peak,
+          "the upload-sized reservation is inside the account: resident_weights bills the buffer the bytes "
+          "become, so the peak arm is not an eighth term",
+          "resident_weights " + std::to_string(floor256.resident_weights / MiB) + " MiB, peak " +
+              std::to_string(floor256.predicted_peak / MiB) + " MiB, total " +
+              std::to_string(floor256.total() / MiB) + " MiB");
 }
 
 // THE HANDOVER ITSELF, driven on the host. The reservation is a promise only while its bytes land on the
@@ -1706,6 +1808,10 @@ struct CitedPipelineRange {
 // cited for. This file is inside the swept directories, so the entries below are written as numbers and
 // code, never as "<file>:<n>" text: that would be found by its own sweep.
 const CitedPipelineRange kCitedPipelineRanges[] = {
+    // tests/test_image_device_need.cpp, the peak's upload arms: one CopyLane slot is a single Buf of the
+    // whole streamed block plan, allocated in the job's own scope. The needle is the statement beside the
+    // alloc that survives a change to the alloc's own form.
+    {133, 149, "slot_p[i] = slot[i].d;"},
     // src/models/qwen_image/image_pipeline.h:170
     {213, 231, "void* alloc(std::size_t bytes) {"},
     {213, 231, "peak->observe(bytes);"},
@@ -2151,6 +2257,9 @@ int main() {
     test_prompt_text_tower_activations_are_billed();
     test_reference_vae_encode_is_billed();
     test_predicted_peak_is_the_largest_single_allocation();
+    // The same safety property at the canvas where the job's widest single allocation is a buffer it UPLOADS
+    // rather than a plane it writes (whole-branch review, Important 2).
+    test_predicted_peak_covers_the_bytes_the_job_uploads();
     test_peak_reservation_is_claimed_by_the_site_that_wins();
     // Fix round 3: the loop site's refusal is at the site (Open B), and every arm that can win the peak is
     // handed to a site (Open C). The order guard reads image_pipeline.cu, which no host test links.
