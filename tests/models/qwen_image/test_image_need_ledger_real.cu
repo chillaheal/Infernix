@@ -196,13 +196,19 @@ int main() {
         // there is a finding about the pipeline's allocation order, not a pin to edit.
         const std::vector<Case> cases = {
             // The measured high-water of these five rows is the 2026-10-23 certification in
-            // .agent/STATE.md:1296, copied verbatim (1845/2746/2760/2751/4007). The predicted side stays
-            // unpinned there for the reason above; the floor gate (measured + 512 MiB) bounds it from below.
+            // .agent/STATE.md:1296, copied verbatim (1845/2746/2760/2751/4007). The predicted side of the
+            // 512/768 family stays unpinned for the reason above; the floor gate (measured + 512 MiB) bounds
+            // it from below. The 1024 row's predicted side is pinned by the whole-branch fix round (reviewer
+            // Task 5 M5), copied VERBATIM from the committed run of this suite --
+            // build-windows/task7_logs/gpu_infernix_image_need_ledger_real_test_run.log:5, "one megapixel:
+            // 1024x1024 ref=0 neg=0 predicted 6087 MiB [dit 834 lat 34 vae 1728 rope 2 res 3488 vision 0
+            // ref_encode 0], measured peak 4007 MiB" -- whose measured side is the 4007 this row already
+            // pinned, so the two sides of this row come from one run and nothing here is recomputed.
             {512, 0, 0, 0, "the certified route", false, 0, 1845},
             {768, 0, 0, 0, "the chat default", false, 0, 2746},
             {768, 0, 128, 0, "the review's case: same target plus a reference", false, 0, 2760},
             {768, 0, 0, 24, "true CFG (a second, differently sized pass)", false, 0, 2751},
-            {1024, 0, 0, 0, "one megapixel", false, 0, 4007},
+            {1024, 0, 0, 0, "one megapixel", false, 6087, 4007},
             // M7's own row: a reference on the 1024^2 area cap (4096 latent tokens == 4 * 1024 vision
             // tokens) whose pad rows are the whole prompt, with the ViT encode measured in the same
             // window. This is the edit route the serving layer admits on this number.
@@ -276,9 +282,14 @@ int main() {
             // leaves, all above the serving layer's 512 MiB reservation floor: 6411 - 4367 = 2044 MiB,
             // 13551 - 12295 = 1256 MiB, 13873 - 12653 = 1220 MiB.
             {1024, 1152, 0, 0, "the trained edit canvas 1024x1152", false, 6411, 4367},
-            {1280, 0, 0, 0, "certified 1280", false, 0, 5628},
-            {1536, 0, 0, 0, "certified 1536", false, 0, 7609},
-            {1792, 0, 0, 0, "certified 1792", false, 0, 9951},
+            // These three rows' predicted sides are pinned by the whole-branch fix round (reviewer Task 5 M5),
+            // copied VERBATIM from the committed run of this suite -- that same
+            // build-windows/task7_logs/gpu_infernix_image_need_ledger_real_test_run.log, lines 8 to 10, which
+            // print predicted 7547 / 9331 / 11440 MiB beside the measured 5628 / 7609 / 9951 each row already
+            // pins. Neither figure is recomputed here, and the pairings are one run's.
+            {1280, 0, 0, 0, "certified 1280", false, 7547, 5628},
+            {1536, 0, 0, 0, "certified 1536", false, 9331, 7609},
+            {1792, 0, 0, 0, "certified 1792", false, 11440, 9951},
             {2016, 0, 0, 0, "certified 2016", false, 13551, 12295},
             {2048, 0, 0, 0, "certified 2048", false, 13873, 12653},
             // THE LOOP-WINNER ROW (fix round 3, Open A): an 8,224-row prompt at the 256 floor, so s_max =
