@@ -111,8 +111,8 @@ struct BlockBytes {
 // that order the prefetch copies against the block compute enqueued on the job's (blocking) image
 // stream. A non-blocking stream does NOT implicitly serialize with a blocking stream the way the
 // legacy default stream does, which is what lets block i+1's H2D run while block i computes. The
-// slots live only for the DiT loop (freed before the VAE decode) and are owned by Buf, so the image
-// ledger still accounts them and the interlude's release gate sees them go to zero.
+// lane is function-scope and dies at the return (:1482), after the VAE decode, so the slots, the eight top-level
+// operands, per-block scratch and per-step Bufs live beside the whole VaeGraph: dit_activations, resident_weights.
 struct CopyLane {
     // The prefetch double-buffers exactly two slots (the [2] arrays and the i%2 parity below). This is
     // the resident-block count the need model reserves for; if it ever changes, update the parity AND
@@ -1004,7 +1004,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     log_mem("pre-loop resident");
 
     // Bring up the copy lane (non-blocking copy stream + two device block slots + events) for the
-    // DiT loop; the slots are freed by its destructor before the VAE decode.
+    // DiT loop; ~CopyLane (:150) frees them at the return (:1482), after the decode; qi::PeakReservation is the shared peak.
     lane.start(stream, block_plan.total);
 
     // txt_in front-end, computed once per prompt (it depends only on the embeds, not on t or the
