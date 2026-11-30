@@ -123,7 +123,7 @@ qi::DiTDims certified_dims() {
 // terms this suite owns: vae_peak did NOT move -- the widest simultaneous decode stage is still the
 // certified 972 MiB the gates below compute from the topology's own stages, which is why they pass
 // unchanged -- because the final latent upload the task added (d_vae.alloc(Cin*Hl*Wl*2),
-// image_pipeline.cu:1392-1396) is a latent and is billed in latent_and_velocity with the lane's other
+// image_pipeline.cu:1455-1459) is a latent and is billed in latent_and_velocity with the lane's other
 // latents. The rest of the diff is the time embedder's seven buffers (:800-807, 148,480 bytes) and the
 // prompt text tower's nineteen device buffers (text_tower.cu:196-242, 5,768,576 bytes at the certified
 // row's 32 kept prompt rows). Nothing this suite certifies about the decoder moved: a reviewer who wants

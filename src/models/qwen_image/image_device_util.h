@@ -11,6 +11,10 @@
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "core/weight_view.h"
+// The claim machine and the site labels, for the peak handover below (PeakReservation, PeakClaimSite). The
+// ledger's header is CUDA-free and includes no allocator, so this is the only direction the dependency runs:
+// the code that owns a device buffer is the code that can hand the reservation's bytes to whoever writes them.
+#include "models/qwen_image/image_device_need.h"
 
 #include <cuda_runtime.h>
 
@@ -314,6 +318,72 @@ private:
     }
 };
 
+// ---- THE HANDOVER, at every site the ledger's peak can be handed to ----
+//
+// The admission books the job's LARGEST SINGLE ALLOCATION before it lets the job start
+// (models/qwen_image/image_device_need.h, ImageDeviceNeed::predicted_peak and PeakReservation), and the job
+// takes those bytes at its drot site, in the first second, so a route the card cannot serve fails while the
+// interlude can still put the LLM back. A reservation is a promise only while somebody OWNS the bytes and
+// WRITES them: unclaimed, they are a hoard beside the work -- unbilled, unread, and invisible to every figure
+// of the ledger, which is the defect the last two rounds of this term were spent on. So exactly one site may
+// take them, the site the ledger's max came from, and it must take the BUFFER, not borrow a pointer into it.
+//
+// This is that one place. VaeGraph::alloc does it for a plane of the decode and the loop's own take does it
+// for a joint plane (both in image_pipeline.cu, unchanged); claim_reservation_into does it for the three
+// WEIGHT sites -- a resident top-level operand, a CopyLane block slot, an operand the decode graph uploads --
+// where the "write" is this file's own upload (fill_uploaded_weight and the h2d calls below) and the owner
+// afterwards is the Buf that was just filled. The rule the whole mechanism hangs on:
+//
+//   THE BYTES ARE HANDED TO WHOEVER ACTUALLY OWNS THE ALLOCATION, so no buffer is left written by nobody.
+//
+// Which is also why these arms are the sites' OWN byte counts: every one of them is the figure this file
+// hands Buf::alloc for the object in question (object_device_bytes for an upload, the copy plan's total for a
+// slot), taken from the same enumeration the billing walks in image_weights.cpp. An arm that no site matches
+// exactly could never be claimed, and its bytes would sit beside the job as a second, unbilled allocation of
+// the same size -- the dead-hoard regression the review of this lane named, and what
+// tests/test_image_device_need.cpp's test_every_peak_winner_has_a_site refuses on every certified row.
+[[nodiscard]] inline bool claim_reservation_into(Buf& dest, PeakReservation& reservation,
+                                                 std::size_t bytes, PeakClaimSite site) {
+    // Told to the guard FIRST, claimed or not: a buffer above the reservation is the under-bill the deployed
+    // 2048x2048 draw died of, and it is the same buffer whether or not it is the one that won the claim.
+    reservation.observe(bytes);
+    if (reservation.take(bytes, site) == nullptr) { return false; }
+    if (reservation.owned == nullptr) {
+        throw std::runtime_error(
+            "image peak reservation: a site claimed the reservation but the job never named the buffer that "
+            "holds it, so the bytes would be written by this site and freed by nobody: the job must call "
+            "reserve() with the Buf it allocated at the reserved size (image_pipeline.cu, beside the rope "
+            "table)");
+    }
+    Buf& reserved = *static_cast<Buf*>(reservation.owned);
+    if (reserved.d != reservation.plane || reserved.bytes != reservation.bytes) {
+        throw std::runtime_error(
+            "image peak reservation: the buffer the job named as its reservation is " +
+            std::to_string(reserved.bytes) + " bytes at " +
+            std::to_string(reinterpret_cast<std::uintptr_t>(reserved.d)) +
+            " while the claim machine says " + std::to_string(reservation.bytes) + " bytes at " +
+            std::to_string(reinterpret_cast<std::uintptr_t>(reservation.plane)) +
+            ": the pointer the reservation was taken at and the Buf that owns it have to be one allocation, "
+            "or handing the bytes over would orphan one of them");
+    }
+    dest = std::move(reserved);   // ownership moves; the job's Buf is empty afterwards and frees nothing
+    reservation.owned = nullptr;  // one claim, and the machine no longer points at bytes it does not own
+    return true;
+}
+
+// One allocation with the reservation in front of it: served from the job's reserved bytes when this is the
+// site the ledger priced (the caller's `dest` then OWNS them, and frees them the way any buffer of its kind is
+// freed), allocated from the pool when it is not, and refused at the site when it is ABOVE them -- which is
+// the ledger's arm having drifted under the buffer it prices, the direction that costs a served draw 17
+// minutes and then an OOM. A null reservation is the ordinary case: a scope that was offered nothing (the
+// reference encoder's graph, the ViT, the prompt tower) allocates exactly as it did before this existed.
+inline void alloc_accounted(Buf& dest, std::size_t bytes, PeakReservation* reservation,
+                            PeakClaimSite site) {
+    if (reservation == nullptr) { dest.alloc(bytes); return; }
+    if (!claim_reservation_into(dest, *reservation, bytes, site)) { dest.alloc(bytes); }
+    reservation->require_accounted();
+}
+
 inline void h2d(void* dst, const void* src, std::size_t bytes) {
     cuda_ok(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice), "H2D (image weight)");
 }
@@ -431,8 +501,18 @@ inline std::vector<std::byte> read_object(const artifact::Reader& reader, const 
 
 // Upload one streamed parameter from its already-read object bytes (a host cache) or straight from
 // the artifact. The Weight it returns addresses the device copy.
+//
+// `reservation` / `site` are the peak handover for the job's OWN weight uploads
+// (models/qwen_image/image_device_need.h, ResidentLedger's peak bounds and the arms beside resident_weights).
+// They are optional, and the default -- no reservation -- is every scope that was never offered one: the
+// reference encoder's graph, the ViT, the prompt tower, and the block-slot path (which does not come through
+// here at all). Where a reservation IS offered, the Buf the upload fills may become the job's reserved
+// allocation, which is what keeps the peak from being a hoard: the bytes the admission booked are the buffer
+// this function writes, owned by the Uploaded that returns it, and billed once by resident_weights.
 inline Uploaded upload_streamed(const artifact::Reader& reader, const artifact::ParameterReference& ref,
-                                const std::vector<std::byte>* object_bytes) {
+                                const std::vector<std::byte>* object_bytes,
+                                PeakReservation* reservation = nullptr,
+                                PeakClaimSite site = PeakClaimSite::kNone) {
     if (ref.binding.parts.size() != 1) {
         throw std::runtime_error(ref.name + ": an image weight must bind exactly one whole object");
     }
@@ -451,7 +531,11 @@ inline Uploaded upload_streamed(const artifact::Reader& reader, const artifact::
     if ((g.format == QType::BF16 && g.layout == QuantLayout::Contiguous) ||
         (g.format == QType::FP8_E4M3FN_ROW_BF16 && g.layout == QuantLayout::RowScale)) {
         const std::size_t total = object_device_bytes(g);
-        u.buf.alloc(total);
+        // THE SITE, in the ledger's words: `total` is the byte count the peak's weight arm prices, from the
+        // same object geometry the resident term bills (image_weights.cpp's resident_object_device_bytes), so
+        // a match here is the equality that makes the admission's reservation become this buffer rather than
+        // sit beside it. Observed either way, so the guard sees the allocation the lane really asked for.
+        alloc_accounted(u.buf, total, reservation, site);
         if (g.format == QType::BF16) {
             h2d(u.buf.d, obj->data(), static_cast<std::size_t>(g.bytes));
         } else {
@@ -467,6 +551,15 @@ inline Uploaded upload_streamed(const artifact::Reader& reader, const artifact::
 
 inline Uploaded upload_ref(const artifact::Reader& reader, const artifact::ParameterReference& ref) {
     return upload_streamed(reader, ref, nullptr);
+}
+
+// The same upload, offered the job's committed peak: the overload the resident top-level operands and the
+// decode graph's per-name operands go through (image_pipeline.cu, beside the loop and in VaeGraph::d3 / dl).
+// Passing a null reservation is the ordinary scope that was never offered one -- the reference encoder's
+// graph, the ViT, the prompt tower -- and behaves exactly as the overload above.
+inline Uploaded upload_ref(const artifact::Reader& reader, const artifact::ParameterReference& ref,
+                           PeakReservation* reservation, PeakClaimSite site) {
+    return upload_streamed(reader, ref, nullptr, reservation, site);
 }
 
 // ---- bundle B fas 2: pinned host cache + copy-stream block upload ----

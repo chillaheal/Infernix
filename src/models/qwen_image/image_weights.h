@@ -241,7 +241,7 @@ struct VaeDenorm {
 // took. Every field is plain data so the CUDA lane, pinned to C++20, reads it the same way.
 //
 // Each field is the sum, over the named bound references, of
-// object_device_bytes(object_geom(reader.geometry(part.object))) (image_device_util.h:326-360) -- the
+// object_device_bytes(object_geom(reader.geometry(part.object))) (image_device_util.h:466-500) -- the
 // bytes the DEVICE holds the object in, which for a RowScale FP8 role is [codes][one BF16 scale per
 // row] and not its stored size. No container walk, no re-read, no format guessed: the references are
 // the ones DiTWeights / VaeWeights / TextTowerWeights already hold, in the order the pipeline uploads
@@ -259,6 +259,23 @@ struct ResidentLedger {
     std::uint64_t vae_encoder_bytes   = 0; // every bound encoder operand (#75)
     std::uint64_t text_tower_bytes    = 0; // every bound prompt-tower operand (one layer live)
     std::uint64_t unmodeled_bytes     = 0; // the measured residual, one stamp
+    // ---- PEAK BOUNDS, not billing: the widest SINGLE Buf this group uploads ----
+    //
+    // These fields are NOT part of total() or inventory_bytes(), and must never join them. The sums above
+    // bill every byte the job holds; a job that holds them still asks the DRIVER for them ONE BUF AT A TIME
+    // (upload_streamed allocates one Buf per Uploaded, image_device_util.h), and the admission's committed
+    // reservation is the largest SINGLE allocation of that scope. So the peak needs a max where the account
+    // needs a sum, and the two must come from the same enumeration of the same bound references -- which is
+    // why this is a field the binder fills rather than a figure the ledger re-derives somewhere else.
+    //
+    // The top-level group needs no field: its nine shapes are refused at bind time unless they are exactly
+    // the dims' own (bind_dit's take() checks every stored shape against the derived one), so the ledger
+    // states that max as the closed form dit_top_level_max_object_bytes(dims) beside image_block_bytes, and
+    // the artifact-backed suite checks it against the bound objects. A block slot needs none either: the
+    // CopyLane allocates a whole slot as one Buf, so block_slot_bytes IS its single allocation. What is left
+    // is the decoder's operand set, whose roles the topology declares and the container stores: the widest
+    // single one of them is the figure below, computed by the same call that produces vae_decoder_bytes.
+    std::uint64_t vae_decoder_max_operand_bytes = 0; // the widest single operand the decode graph uploads
     // constexpr: image_device_need() is constexpr and calls this, and the ledger stays evaluable in a
     // constant expression (a static_assert over a request is how the lane checks its own arithmetic).
     [[nodiscard]] constexpr std::uint64_t total() const noexcept {
@@ -303,6 +320,19 @@ struct VaeEncoderOperand {
 // stamps a topology with it, and the artifact-backed suite pins the two accounts together.
 // Throws artifact::ArtifactError on a topology the chain's own rules refuse.
 [[nodiscard]] std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology);
+
+// The WIDEST single operand of that same table -- the largest one Buf the decode graph uploads, not their
+// sum. It is the decoder's arm of the committed peak (image_device_need.h, predicted_peak): the graph
+// uploads each operand through its own Uploaded (image_pipeline.cu, VaeGraph::d3 / dl), so the lane asks the
+// driver for one buffer of this size during the decode, and a reservation priced only over the activation
+// planes leaves it unbilled by the peak and invisible to the guard at the site.
+//
+// The container-free twin of what compute_resident_ledger fills the field with from the bound references:
+// one operand table, two customers, the same relationship vae_decoder_resident_bytes has to
+// bound_decoder_device_bytes. Every operand is direct BF16 (the same fact that makes the sum an elements
+// times two), so a shape's elements times the element width is the bytes its Buf carries.
+// Throws artifact::ArtifactError on a topology the chain's own rules refuse.
+[[nodiscard]] std::uint64_t vae_decoder_max_operand_bytes(const VaeTopology& topology);
 
 // The resident inventory of a bound image job, computed from the artifact the caller passed. Throws
 // artifact::ArtifactError when a bound object's geometry is not a representation this lane uploads

@@ -118,8 +118,8 @@ int current_device_or_fail() {
 
 // Every pool access below binds this thread to the pool's OWN device first and puts it back afterwards,
 // which is the ordering the production scope itself uses: cudaSetDevice(device_) at
-// src/models/qwen_image/image_device_util.h:198 before cudaDeviceGetDefaultMemPool at :202 and the
-// threshold write at :141, with the thread restored only after the pool work (:151-159). WHY, rather
+// src/models/qwen_image/image_device_util.h:206 before cudaDeviceGetDefaultMemPool at :206 and the
+// threshold write at :145, with the thread restored only after the pool work (:155-163). WHY, rather
 // than the alternative of reading the threshold while the thread happens to stand elsewhere: the CUDA
 // 13.4 runtime does not document cudaMemPoolGetAttribute / cudaMemPoolSetAttribute tolerating a calling
 // thread whose current device differs from the pool's, and cudaDeviceGetDefaultMemPool names a device the
@@ -309,7 +309,7 @@ private:
         // Consume the sticky flag ONLY when a call of this function's own refused, and report each such
         // refusal. Clearing it whenever the thread merely happened to move (an earlier version of this
         // line) silently ate a pending foreign error on every host with two devices, which is exactly the
-        // discipline the production lane had to be fixed to (src/models/qwen_image/image_device_util.h:168
+        // discipline the production lane had to be fixed to (src/models/qwen_image/image_device_util.h:176
         // clears only when self_produced_).
         bool ours = !thread_known;
         if (!thread_known) { std::printf("FAIL: the test never recorded the thread's own home device\n"); }

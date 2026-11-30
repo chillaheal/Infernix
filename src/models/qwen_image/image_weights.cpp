@@ -738,6 +738,29 @@ std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology) {
     return total;
 }
 
+// The same table read for ONE Buf instead of for the set: the widest single operand the decode graph
+// uploads, where the call above is their sum. Both walk vae_decoder_operand_shapes(topology) and both price
+// a role at its elements times the element width, so the account the resident term bills and the bound the
+// committed peak reserves are one enumeration read two ways -- not two lists that learn to disagree, which
+// is the failure mode this file refuses everywhere else.
+//
+// Why the peak needs a max at all: the graph uploads each operand through its own Uploaded (a Buf per name,
+// VaeGraph::d3 / dl in image_pipeline.cu), so during the decode the lane asks the driver for one buffer of
+// THIS size, and the reservation admission booked has to clear it. A peak priced over the activation planes
+// alone leaves that buffer unbilled by the peak and unobserved by the guard at the site.
+std::uint64_t vae_decoder_max_operand_bytes(const VaeTopology& topology) {
+    const auto operands = vae_decoder_operand_shapes(topology);
+    if (!operands.has_value()) { throw ArtifactError(operands.error()); }
+    std::uint64_t widest = 0;
+    for (const auto& operand : *operands) {
+        std::uint64_t elements = 1;
+        for (const std::uint64_t side : operand.shape) { elements *= side; }
+        const std::uint64_t bytes = elements * 2ULL; // BF16: every decoder role is stored direct
+        if (bytes > widest) { widest = bytes; }
+    }
+    return widest;
+}
+
 std::uint64_t vae_encoder_resident_bytes() {
     // Every operand above is bound direct BF16 (the recipe quantizes only dit/* and text/*), so the
     // device holds the stored object as-is: the shape's elements, two bytes each.
@@ -753,7 +776,7 @@ std::uint64_t vae_encoder_resident_bytes() {
 namespace {
 
 // The bytes the DEVICE holds one bound object in -- the same two calls the upload makes
-// (upload_streamed, image_device_util.h:434-466) and for the same reason: a RowScale FP8 role lands as
+// (upload_streamed, image_device_util.h:605-639) and for the same reason: a RowScale FP8 role lands as
 // [codes][one BF16 scale per row], so its stored size is not the number to bill. Nothing here walks the
 // container: every reference is one the binding already resolved and the pipeline uploads.
 std::uint64_t resident_object_device_bytes(const artifact::Reader& reader,
@@ -769,7 +792,12 @@ std::uint64_t resident_object_device_bytes(const artifact::Reader& reader,
 // (the field check_vae_topology refuses at zero, and the one the CUDA decode graph reads its geometry
 // beside) and the resident ledger's vae_decoder_bytes field. They are the same account by construction,
 // not two numbers that were checked to agree.
-std::uint64_t bound_decoder_device_bytes(const artifact::Reader& reader, const VaeWeights& vae) {
+// `widest_operand`, when the caller asks for it, comes back the bytes of the WIDEST single operand of the
+// same walk: the one Buf the decode graph uploads at that size, which is the committed peak's arm
+// (image_device_need.h, predicted_peak). Sum and max from one loop over one table, so the resident term and
+// the peak cannot be priced off different enumerations of the decode's operands.
+std::uint64_t bound_decoder_device_bytes(const artifact::Reader& reader, const VaeWeights& vae,
+                                        std::uint64_t* widest_operand = nullptr) {
     // The shapes entry point, not the gated one: this is the call that PRODUCES the stamp, so it cannot
     // be the call that refuses a missing one. See vae_decoder_operand_shapes above.
     const auto operands = vae_decoder_operand_shapes(vae.topology);
@@ -781,7 +809,9 @@ std::uint64_t bound_decoder_device_bytes(const artifact::Reader& reader, const V
             throw ArtifactError("the bound VAE plan has no \"" + operand.name +
                                 "\", which the decode chain this build runs consumes");
         }
-        total += resident_object_device_bytes(reader, found->second);
+        const std::uint64_t one = resident_object_device_bytes(reader, found->second);
+        total += one;
+        if (widest_operand != nullptr && one > *widest_operand) { *widest_operand = one; }
     }
     return total;
 }
@@ -796,15 +826,15 @@ ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiT
 
     ResidentLedger out;
 
-    // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:938-945)
-    // plus d_tnorm, the txt_in_norm upload that precedes the loop (image_pipeline.cu:795-796).
+    // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:989-996)
+    // plus d_tnorm, the txt_in_norm upload that precedes the loop (image_pipeline.cu:831-832).
     for (const ParameterReference* ref : {&dit.img_in, &dit.txt_in_in, &dit.txt_in_out,
                                          &dit.time_linear_1, &dit.time_linear_2, &dit.modulation,
                                          &dit.norm_out, &dit.proj_out, &dit.txt_in_norm}) {
         out.dit_top_level_bytes += bytes_of(*ref);
     }
 
-    // One block slot, in the CopyLane's upload order (image_pipeline.cu:765-768): the nine roles the
+    // One block slot, in the CopyLane's upload order (image_pipeline.cu:801-804): the nine roles the
     // streamed block lands with. Every block is the same shape, so block 0 is the whole answer -- the
     // same figure make_block_copy_plan folds into plan.total.
     if (dit.blocks.empty()) { throw ArtifactError("compute_resident_ledger: the DiT bound no blocks"); }
@@ -836,7 +866,28 @@ ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiT
     // looked up in the plan the binding built. The topology is the authority on WHICH roles, by_name on
     // the bytes -- check_vae_topology has already proved the two agree on every shape by the time the
     // binder hands this object over.
-    out.vae_decoder_bytes = bound_decoder_device_bytes(reader, vae);
+    std::uint64_t widest_decoder_operand = 0;
+    out.vae_decoder_bytes = bound_decoder_device_bytes(reader, vae, &widest_decoder_operand);
+    // The peak's arm for the decode graph's own uploads, refused the moment the two accounts of the same
+    // operands part company. The bound walk above is what the device holds; the topology-only twin
+    // (vae_decoder_max_operand_bytes) is what a host guard with the committed vae/config.json and no
+    // container prices it from -- the same pair of accounts vae_decoder_resident_bytes and
+    // bound_decoder_device_bytes are for the sum, and the same refusal image_block_bytes gets for a block
+    // slot. An artifact that stores one of the decode's operands wider than its own topology declares is
+    // refused here rather than admitted on a peak nobody can account for.
+    if (const std::uint64_t declared = vae_decoder_max_operand_bytes(vae.topology);
+        declared != widest_decoder_operand) {
+        throw ArtifactError(
+            "the bound VAE decoder operands reach a widest single upload of " +
+            std::to_string(widest_decoder_operand) + " device bytes, and the declared topology prices that "
+            "operand at " + std::to_string(declared) + " (the gap, " +
+            std::to_string(widest_decoder_operand > declared ? widest_decoder_operand - declared
+                                                            : declared - widest_decoder_operand) +
+            " bytes): the committed peak is derived from the topology the decode graph runs on, so an "
+            "operand the topology does not describe is refused rather than allocated above the reservation "
+            "the admission booked");
+    }
+    out.vae_decoder_max_operand_bytes = widest_decoder_operand;
     const auto bound_bytes = [&vae, &bytes_of](const std::string& name) {
         const auto found = vae.by_name.find(name);
         if (found == vae.by_name.end()) {

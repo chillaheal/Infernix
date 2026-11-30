@@ -130,7 +130,14 @@ struct CopyLane {
 
     CopyLane() = default;
 
-    void start(cudaStream_t compute, std::size_t slot_bytes) {
+    // THE SLOTS ARE ONE OF THE PEAK'S SITES (whole-branch review, Important 2). Each slot is ONE Buf of the
+    // whole streamed block plan -- a single allocation of block_slot_bytes, the widest single buffer of the job
+    // on the shipped shape -- so the reservation the admission booked is offered here and handed to the slot
+    // that matches it, through image_device_util.h's alloc_accounted: the bytes the job paid for up front
+    // become the lane's own slot, billed once by resident_weights, and the lane refuses at the site
+    // (require_accounted, called after every slot) when a plan is wider than the reservation it was admitted
+    // on. A null reservation is a lane brought up outside an admitted job, and allocates exactly as before.
+    void start(cudaStream_t compute, std::size_t slot_bytes, PeakReservation* reservation = nullptr) {
         cuda_ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "image copy stream");
         for (int i = 0; i < 2; ++i) {
             cuda_ok(cudaEventCreateWithFlags(&copy_done[i], cudaEventDisableTiming), "image copy event");
@@ -140,7 +147,7 @@ struct CopyLane {
         cuda_ok(cudaEventCreate(&cp0s), "image timing event"); // default timing flag
         cuda_ok(cudaEventCreate(&cp0e), "image timing event");
         for (int i = 0; i < 2; ++i) {
-            slot[i].alloc(slot_bytes); // stream-ordered on the compute lane's pool (g_image_stream)
+            alloc_accounted(slot[i], slot_bytes, reservation, PeakClaimSite::kBlockSlot); // stream-ordered on the compute lane's pool (g_image_stream)
             slot_p[i] = slot[i].d;
         }
         cuda_ok(cudaEventRecord(slot_ready, compute), "image slot ready record");
@@ -180,7 +187,7 @@ struct VaeGraph {
     // machine, in models/qwen_image/image_device_need.h beside the arm list that prices the figure), and
     // binds it here: the first plane of EXACTLY that size the graph allocates is handed the reserved bytes, so
     // the job's largest single allocation is a plane of the decode -- xup, sc or tfin of the stage whose single
-    // plane wins the ledger's max (dup_up, image_pipeline.cu:384, :388, :392) -- and not a buffer beside the
+    // plane wins the ledger's max (dup_up, image_pipeline.cu:399, :403, :407) -- and not a buffer beside the
     // work. The stage writes it and reads it like any other plane of its stage; the bytes are billed once, by
     // the ledger's vae term, which prices that stage's planes.
     //
@@ -219,7 +226,7 @@ struct VaeGraph {
                 // the certified run is the set of planes the stage actually keeps, not that set plus the
                 // reservation. Nothing else ever holds these bytes after this line -- the caller's Buf is moved
                 // out of, and the claim machine serves only one claim.
-                scratch.push_back(std::move(*reservation));
+                scratch.push_back(std::move(*reservation)); peak->owned = nullptr;  // one owner from here (image_device_util.h's claim site reads the same field)
                 return p;
             }
         }
@@ -250,10 +257,18 @@ struct VaeGraph {
             reinterpret_cast<const std::uint16_t*>(in), reinterpret_cast<std::uint16_t*>(dst), rows, cols);
         cuda_ok(cudaGetLastError(), "VAE transpose");
     }
+    // Both upload paths are PEAK SITES: each name is uploaded once into its own Uploaded, whose Buf is the
+    // lane's own single allocation of the artifact's bytes (image_weights.cpp's vae_decoder_max_operand_bytes
+    // prices the widest of them, at the same operand table check_vae_topology verified role by role), so the
+    // job's reserved bytes are handed to the upload that fills them -- see the peak's weight arms beside
+    // resident_weights in image_device_need.h, and image_device_util.h's claim_reservation_into. The reference
+    // encoder's graph is constructed WITHOUT a reservation offered (offer_peak_reservation is called only by
+    // run_image_job), and `peak` is null there, which is what keeps the encode a separate device scope: it
+    // claims nothing and observes nothing, and its bytes are billed by reference_encode_peak.
     Tensor d3(const std::string& name, int a, int b, int c, int dd) {
         auto it = va.find(name);
         if (it == va.end()) {
-            it = va.emplace(name, upload_ref(reader, vae.by_name.at(name))).first;
+            it = va.emplace(name, upload_ref(reader, vae.by_name.at(name), peak, PeakClaimSite::kDecodeOperand)).first;
         }
         return Tensor(it->second.buf.d, DType::BF16, {a, b, c, dd});
     }
@@ -262,7 +277,7 @@ struct VaeGraph {
     Weight dl(const std::string& name) {
         auto it = va.find(name);
         if (it == va.end()) {
-            it = va.emplace(name, upload_ref(reader, vae.by_name.at(name))).first;
+            it = va.emplace(name, upload_ref(reader, vae.by_name.at(name), peak, PeakClaimSite::kDecodeOperand)).first;
         }
         return it->second.w;
     }
@@ -456,8 +471,19 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
         const std::uint64_t patches = static_cast<std::uint64_t>(grid.first) * grid.second;
         if (patches > widest_plane) { widest_plane = patches; }
     }
-    // The peak is an activation question: no weight byte of the account enters it, so a caller with no
-    // binding to ask prices the same figure over an empty inventory.
+    // The peak is NOT an activation question, and this line is where that was corrected (whole-branch review,
+    // Important 2): the job's own weight uploads are single allocations of the scope this figure reserves for,
+    // so the one inventory figure the peak reads is filled here, from the topology the caller was handed.
+    // vae_decoder_max_operand_bytes is the widest operand the decode graph uploads by name (VaeGraph::d3 / dl
+    // below) -- the same public, container-free derivation compute_resident_ledger fills the billing field
+    // from and refuses to part company with on the bound artifact (image_weights.cpp). The other two weight
+    // arms need nothing from here: the resident top-level operands are the dims' own shapes, which bind_dit
+    // refuses any container that stores otherwise (image_device_need.h, dit_top_level_max_object_bytes), and a
+    // block slot is the ledger's own block_slot_bytes, which the serving layer's ledger carries.
+    //
+    // A CUDA caller that leaves this figure zero prices no decoder-operand arm, and that is not a free pass:
+    // the lane observes every upload it makes and refuses the job at the site when one is above the
+    // reservation (image_device_util.h's alloc_accounted), so a stale caller fails in the job's first second.
     //
     // `vision` is left default-constructed here, which switches off the ledger's vision block -- and that is
     // no longer a second peak for one job, because the peak has no vision arms at all (Task 3, fix round 1:
@@ -466,7 +492,14 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
     // this helper does not compute and no caller of it admits from. The reference's own counts --
     // reference_patches, vision_tokens, ref_tokens -- are still filled from the inputs above, because the
     // layout arms of the loop read them.
-    const ResidentLedger no_inventory{};
+    // The two figures the peak's weight arms read -- and nothing else of the inventory, because this helper
+    // prices the reservation and not the admission (the serving layer's ledger provider carries the sums).
+    // block_slot_bytes is not a sum here: ONE CopyLane slot is allocated as one Buf of the whole block plan,
+    // so the ledger's own derivation of a slot's bytes IS the single allocation the reservation has to clear
+    // (image_device_need.h's image_block_bytes, which compute_resident_ledger refuses to part company with).
+    ResidentLedger for_peak{};
+    for_peak.block_slot_bytes              = image_block_bytes(dit.dims);
+    for_peak.vae_decoder_max_operand_bytes = vae_decoder_max_operand_bytes(vae.topology);
     const ImageDeviceNeedRequest req{
         .geometry          = geometry,
         .dims              = dit.dims,
@@ -477,7 +510,7 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
         .reference_lanes   = static_cast<std::uint32_t>(inputs.ref_grids.size()),
         .reference_patches = static_cast<std::uint32_t>(widest_plane),
         .vae               = vae.topology,
-        .resident          = no_inventory,
+        .resident          = for_peak,
     };
     return image_device_predicted_peak(req);
 }
@@ -491,7 +524,9 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
 // (tests/models/qwen_image/test_image_need_ledger_real.cu) asserts the claim on every row it runs, which is
 // the detector Task 5's free-card window has; this is the export that check reads.
 std::atomic<std::uint64_t> g_peak_claim_bytes{0};
-std::atomic<int>           g_peak_claim_site{0};  // the int of PeakClaimSite: 0 unclaimed, 1 loop, 2 decode
+std::atomic<int>           g_peak_claim_site{0};  // the int of PeakClaimSite: 0 unclaimed, 1 loop, 2 decode,
+                                                   // 3 resident weight upload, 4 decode operand upload,
+                                                   // 5 copy-lane block slot
 
 void publish_peak_claim(const PeakReservation& r) {
     g_peak_claim_bytes.store(r.bytes);
@@ -499,11 +534,12 @@ void publish_peak_claim(const PeakReservation& r) {
 }
 
 PeakClaim last_peak_claim() {
+    // ONE spelling of the site, shared with the cert's expectation: image_device_need.h's
+    // peak_claim_site_name, so the name this job publishes and the name the ledger prices its arm under cannot
+    // be two ternaries that learned to disagree about a site one of them has never heard of.
     const int site = g_peak_claim_site.load();
     return PeakClaim{g_peak_claim_bytes.load(), site != 0,
-                     site == static_cast<int>(PeakClaimSite::kLoopPlane)    ? "loop"
-                     : site == static_cast<int>(PeakClaimSite::kDecodePlane) ? "decode"
-                                                                             : ""};
+                     peak_claim_site_name(static_cast<PeakClaimSite>(site))};
 }
 
 GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, const VaeWeights& vae,
@@ -825,7 +861,10 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     PeakReservation peak_res;
     {
         d_peak.alloc(static_cast<std::size_t>(predicted_peak_bytes));
-        peak_res.reserve(d_peak.d, static_cast<std::size_t>(predicted_peak_bytes));
+        // The BUF is named, not just the pointer: a site that wins the claim MOVES this buffer out of the job
+        // (image_device_util.h's claim_reservation_into), so the bytes have exactly one owner from the moment
+        // they are handed over, and the job's scope frees nothing under the site that took them.
+        peak_res.reserve(d_peak, static_cast<std::size_t>(predicted_peak_bytes));
         publish_peak_claim(peak_res);
         if (log_line) {
             log_line("image job: peak reservation | " +
@@ -935,14 +974,26 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     }
 
     // Toplevel/front-end weights: resident for the whole loop.
-    Uploaded Wimg  = upload_ref(reader, dit.img_in);
-    Uploaded Winl  = upload_ref(reader, dit.txt_in_in);
-    Uploaded Woutl = upload_ref(reader, dit.txt_in_out);
-    Uploaded Wtl1  = upload_ref(reader, dit.time_linear_1);
-    Uploaded Wtl2  = upload_ref(reader, dit.time_linear_2);
-    Uploaded Wmod  = upload_ref(reader, dit.modulation);
-    Uploaded Wnolin = upload_ref(reader, dit.norm_out);
-    Uploaded Wproj = upload_ref(reader, dit.proj_out);
+    //
+    // These nine (eight here, txt_in_norm beside the shared constants above) are the group resident_weights
+    // bills as dit_top_level_bytes, and each is ONE Buf: its own cudaMallocAsync, in the job's own scope, of
+    // as much as 134,217,728 bytes on the shipped shape (modulation). They are therefore PEAK SITES, and the
+    // reservation is offered to every one of them: the arm that wins the ledger's max is the operand whose
+    // upload matches those bytes exactly (image_device_need.h, dit_top_level_max_object_bytes, whose shapes
+    // bind_dit has already refused any artifact that stores otherwise), and the bytes then BECOME this
+    // Uploaded's buffer -- written here, by fill_uploaded_weight and the h2d that fills it, read by every step
+    // of the loop, and freed by this scope's RAII like any other Uploaded. Every one of the nine is observed
+    // whatever the outcome, so require_accounted() sees an upload above the reservation instead of never
+    // hearing of it (image_device_util.h, alloc_accounted). txt_in_norm stays a plain upload: at context_in
+    // BF16 it is 8,192 bytes, dominated by every arm of the peak, so a claim there could never land.
+    Uploaded Wimg  = upload_ref(reader, dit.img_in, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Winl  = upload_ref(reader, dit.txt_in_in, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Woutl = upload_ref(reader, dit.txt_in_out, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Wtl1  = upload_ref(reader, dit.time_linear_1, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Wtl2  = upload_ref(reader, dit.time_linear_2, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Wmod  = upload_ref(reader, dit.modulation, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Wnolin = upload_ref(reader, dit.norm_out, &peak_res, PeakClaimSite::kResidentWeight);
+    Uploaded Wproj = upload_ref(reader, dit.proj_out, &peak_res, PeakClaimSite::kResidentWeight);
     const std::size_t td = Wtl1.w.k; // the time embedder's input width the artifact stores
 
     // DiT per-block scratch (allocated once, reused every block and every step).
@@ -972,7 +1023,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     if (d_proj == nullptr) { b_proj.alloc(smlp_plane); }
     // THE REFUSAL AT THE SITE (fix round 3, Open B). Round 2 observed this plane and handed its bytes, but the
     // only require_accounted() was the graph's, at the end of the decode: on a row whose loop plane is over the
-    // reservation -- the ledger's s_max model (image_device_need.h:458-464, one vision_tokens field for both
+    // reservation -- the ledger's s_max model (image_device_need.h:544-550, one vision_tokens field for both
     // passes, disclosed at :536-546) falling under this function's layout.expanded_len (:706, sMlp :711), the
     // reviewer's case being a negative prompt with fewer pad rows than the positive's -- the lane allocated the
     // fourth plane, ran every step (the deployed row: 40 steps, ~17 minutes) and threw only then, as a FAILED
@@ -1022,7 +1073,19 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
 
     // Bring up the copy lane (non-blocking copy stream + two device block slots + events) for the
     // DiT loop; ~CopyLane (:150) frees them at the return (:1482), after the decode; qi::PeakReservation is the shared peak.
-    lane.start(stream, block_plan.total);
+    //
+    // THE SLOTS ARE A PEAK SITE, and the largest one of the whole job on the shipped shape: one slot is
+    // allocated as ONE Buf of the entire block plan (CopyLane::start's slot loop), image_block_bytes(dims) =
+    // 218,194,432 bytes at the certified dims, and it is asked for at the 256 floor where the widest plane any
+    // stage of the decode allocates is 37,748,736 -- the exact under-bill the review of this branch named, in
+    // the direction the deployed job died of. The reservation is offered to the lane, which hands it to the
+    // slot that matches its size (the first), and the lane REFUSES at the site: alloc_accounted calls
+    // require_accounted() after every slot, so a plan wider than the admission booked fails here, in the first
+    // second of the interlude, before the per-step buffers and before the first step is issued -- the same
+    // first-second rule the loop's site and the decode graph's site already hold themselves to.
+    // resident_weights bills the two slots through the ledger's block_slot_bytes, so the reserved bytes are
+    // one of the buffers the job holds and pays for, never a second allocation beside it.
+    lane.start(stream, block_plan.total, &peak_res);
 
     // txt_in front-end, computed once per prompt (it depends only on the embeds, not on t or the
     // latent): ZeroCenterRMSNorm -> in_layer -> gelu(Tanh) -> out_layer. Separate in/out buffers: an

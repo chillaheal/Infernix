@@ -160,20 +160,28 @@ public:
 // models/qwen_image/image_device_need.h). The serving layer prices it at the canvas it admits the job
 // on, asserts the bytes the yield delivered against it at interlude entry, and hands it down here: the
 // job allocates exactly that buffer at the top of its device scope -- before the first DiT step, beside
-// the rope table -- and HANDS IT TO THE SITE THE LEDGER PRICED, through one claim shared by two sites
+// the rope table -- and HANDS IT TO THE SITE THE LEDGER PRICED, through one claim shared by FIVE sites
 // (models/qwen_image/image_device_need.h, PeakReservation): a plane of the decode
-// (VaeGraph::offer_peak_reservation, the max on every certified canvas) or the DiT loop's widest plane (the
-// per-block b_proj buffer, the max on a small canvas with a long joint sequence). The reservation is a buffer
-// the stage writes, billed once by the term that prices it, never a buffer beside the work that nothing reads.
-// What the guard actually covers, stated exactly: ONLY the two claim-bearing paths ever reach the machine --
-// the loop's three sMlp planes through peak_res.observe/take (src/models/qwen_image/image_pipeline.cu:968-969)
-// and every plane the decode allocates through VaeGraph::alloc (src/models/qwen_image/image_pipeline.cu:213-231)
-// -- and what refuses an over-sized ask is PeakReservation::require_accounted(), called at
-// src/models/qwen_image/image_pipeline.cu:982 and again at the end of the decode at
-// src/models/qwen_image/image_pipeline.cu:1492: it throws when the largest single allocation EITHER path
-// observed is bigger than the bytes the admission booked, claimed or not. No other allocation in the job is
-// measured against the reservation, so this is a guarantee about those two paths, not about every buffer in
-// the lane. A job whose own peak the yielded
+// (VaeGraph::offer_peak_reservation, the max on every certified canvas), the DiT loop's widest plane (the
+// per-block b_proj buffer, the max on a small canvas with a long joint sequence), one resident top-level
+// weight upload, one CopyLane block slot (the widest single buffer of the whole job on the shipped shape), and
+// one operand the decode graph uploads by name. The reservation is a buffer the site OWNS and WRITES -- the
+// stage that computes into it, or the upload that fills it -- billed once by the term that prices it, never a
+// buffer beside the work that nothing reads. That is the rule every arm of the peak is held to: the bytes are
+// handed to whoever actually owns the allocation, so there is no buffer left written by nobody.
+// What the guard covers, stated exactly (and corrected where this header used to claim less than it now
+// guarantees): the machine is reached by every claim-bearing path -- the loop's three sMlp planes through
+// peak_res.observe/take (src/models/qwen_image/image_pipeline.cu:1019-1020), every plane the decode allocates
+// through VaeGraph::alloc (src/models/qwen_image/image_pipeline.cu:220-238), and, since the whole-branch
+// review's Important 2, the job's own weight allocations through image_device_util.h's alloc_accounted at the
+// eight upload_refs (txt_in_norm is far too small for a claim ever to land there), at VaeGraph::d3 / dl and
+// in CopyLane::start -- and what refuses an over-sized ask is
+// PeakReservation::require_accounted(), called at
+// src/models/qwen_image/image_pipeline.cu:1033, by the lane after each slot, and again at the end of the decode at
+// src/models/qwen_image/image_pipeline.cu:1555: it throws when the largest single allocation ANY of them
+// observed is bigger than the bytes the admission booked, claimed or not. The upload sites are the addition
+// that matters for what this term exists to prevent: before it, a job could ask the driver for a 218 MiB block
+// slot the reservation never covered, and no guard ever heard of the allocation. A job whose own peak the yielded
 // ceiling cannot pay therefore fails at its first allocation, in the first second, instead of 17 minutes
 // into the loop. The pipeline never derives this figure from the inputs it is handed: the number the
 // admission reserved is the number taken, which is what makes the reservation a promise rather than a
@@ -189,12 +197,22 @@ public:
 // directly (the ledger cert, the edit behaviour gates, the production interlude) price it from the very
 // inputs the job runs with, through the ledger's own function -- never a second arithmetic -- and hand
 // it to run_image_job exactly as serve hands the admitted one.
+//
+// It fills the ledger fields the peak's WEIGHT arms read (one block slot, the widest decode-graph operand) from
+// the bound dims and the bound topology the caller was handed -- the same public derivations the serving
+// layer's ledger provider carries through compute_resident_ledger -- because those arms are part of the
+// reservation and a caller that left them out would hand the job a peak under its own largest allocation,
+// which the lane then refuses at the site rather than silently over-allocating.
 [[nodiscard]] std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& vae,
                                                      const ImageJobInputs& inputs);
 
 // What became of the last job's committed reservation (image_device_need.h, PeakReservation): the bytes the
 // job took at its drot site, and the site that was SERVED FROM them -- "loop" for the DiT loop's widest plane
-// (the per-block b_proj site), "decode" for a plane of the VAE decode, "" for none. The handover is the part
+// (the per-block b_proj site), "decode" for a plane of the VAE decode, "weight" for one of the resident
+// top-level operands the job uploads, "operand" for one the decode graph uploads by name, "slot" for a
+// CopyLane block slot, "" for none. ONE spelling of those names, in image_device_need.h's
+// peak_claim_site_name, which the cert's expectation reads too: the pair is one fact seen from two sides, and
+// two files spelling it out separately is how a check starts passing for a site nobody added. The handover is the part
 // of the peak mechanism a host suite cannot reach, because it happens on the card inside run_image_job: a
 // suite that only measures the ledger's number cannot see the reservation stop being handed to the stage that
 // writes it. The CUDA cert asserts the claim on every row it runs

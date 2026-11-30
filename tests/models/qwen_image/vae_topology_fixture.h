@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "artifact/schema.h" // ArtifactError: what the operand table throws for a chain it cannot price
 #include "models/qwen_image/artifact_constants.h"
 #include "models/qwen_image/image_device_need.h"
 #include "models/qwen_image/image_weights.h"
@@ -103,7 +104,7 @@ namespace infernix::tests::qwen_image {
 // against the same builder, which is what makes the two suites' goldens the same number.
 
 // The independent account of the eight resident top-level DiT uploads plus d_tnorm, stated from the dims
-// the way the pipeline allocates them (image_pipeline.cu:938-945, and image_pipeline.cu:795-796 for txt_in_norm).
+// the way the pipeline allocates them (image_pipeline.cu:989-996, and image_pipeline.cu:831-832 for txt_in_norm).
 // Deliberately NOT a call into the binder's own loop: an inventory checked against the sum that produced it
 // checks nothing, so this is the closed form compute_resident_ledger has to agree with, and
 // tests/models/qwen_image/test_image_resident_ledger.cpp is what makes it agree on the real container.
@@ -128,7 +129,7 @@ namespace infernix::tests::qwen_image {
 
 // The WIDEST SINGLE Buf that same list uploads. Each of the nine resident top-level operands is its own
 // Uploaded, and every Uploaded owns one Buf, so the lane asks the driver for one buffer of this size while
-// it brings the loop up (image_pipeline.cu:938-945, and image_pipeline.cu:795-796 for txt_in_norm) -- the
+// it brings the loop up (image_pipeline.cu:989-996, and image_pipeline.cu:831-832 for txt_in_norm) -- the
 // number the job's committed peak has to clear, and the reason the sum above is not enough: a reservation
 // sized at the route's widest ACTIVATION plane is no reservation at all for a job whose largest single
 // allocation is a weight it never writes until the upload fills it.
@@ -200,6 +201,34 @@ inline constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
     r.vae_encoder_bytes   = qi::vae_encoder_resident_bytes();
     r.text_tower_bytes    = kShippedTextTowerBytes;
     r.unmodeled_bytes     = qi::kImageResidentUnmodeledBytes;
+    // A PEAK BOUND, not a billed byte: the widest single operand the decode graph uploads, which is one Buf
+    // of its own and so a single allocation the committed reservation has to clear
+    // (image_device_need.h, the arms beside resident_weights). It is filled from the same public,
+    // container-free derivation the binder's ledger fills the field with --
+    // vae_decoder_max_operand_bytes over the operand table the topology declares -- and
+    // tests/models/qwen_image/test_image_resident_ledger.cpp is what makes the bound and the bound objects
+    // agree on the shipped container. It moves total() and inventory_bytes() by nothing, which is the check
+    // this suite's own additivity guard holds every billed field to.
+    //
+    // Only for a chain THAT COULD BE BOUND, which is the same condition production prices under. Two of this
+    // tree's hand-made families are not: the four-up-block foreign family (whose weight_resident_bytes is 0 by
+    // that suite's own design, because bind_image_vae refuses it) and a shipped copy with one upsampler
+    // switched off, whose stamp it inherited rather than earned. For either, the operand table the max is read
+    // from is the one the binding would have refused, so there is no decoder to upload and the field stays 0
+    // exactly as compute_resident_ledger would leave it; the family's billed bytes still come from the stamp it
+    // carries, which is what those suites are testing (the ledger walks the stage vector it is handed).
+    // tests/test_image_device_need.cpp's additivity guard drives the nonzero case on the shipped table, and
+    // tests/models/qwen_image/test_image_resident_ledger.cpp is what ties the bound to the bound objects on the
+    // real container; PeakReservation::require_accounted is what refuses a CUDA caller that left it 0.
+    if (topology.weight_resident_bytes != 0) {
+        try {
+            r.vae_decoder_max_operand_bytes = qi::vae_decoder_max_operand_bytes(topology);
+        } catch (const infernix::artifact::ArtifactError& refusal) {
+            // Unbindable chain: no bound decoder, no operand bytes, nothing to price. Stated so a reader
+            // does not mistake the zero for a field the builder forgot.
+            (void)refusal;
+        }
+    }
     return r;
 }
 

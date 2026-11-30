@@ -81,7 +81,7 @@ struct DitRopeAxes {
 
 // The decoder chain THIS build runs, as far as more than one translation unit has to agree on it: five
 // up blocks whose last one does not upsample (four 2x doublings), and dup_up()'s three resnets per block
-// (resnets.0/.1/.2, image_pipeline.cu:378-381). Like the live-buffer planes and the resident calibration
+// (resnets.0/.1/.2, image_pipeline.cu:393-396). Like the live-buffer planes and the resident calibration
 // these are code-owned -- they are what this build's decode graph runs and what the ledger that prices it
 // charges for -- and they are published here rather than repeated per file so the strict reader that
 // VERIFIES the artifact's own claims (read_vae_topology compares "dim_mult"'s length against the block

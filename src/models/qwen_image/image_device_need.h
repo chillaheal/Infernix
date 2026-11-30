@@ -5,8 +5,8 @@
 // The serving layer asks for it before the LLM yields any VRAM, so a job that cannot be served is
 // refused with nothing moved. The two properties a scaled area guess cannot have: a reference image
 // and true CFG both raise the need, because the pipeline sizes every sequence-shaped buffer by the
-// longer of the two joint sequences (image_pipeline.cu:723-724) and carries the reference block ahead
-// of the target latent (image_pipeline.cu:634).
+// longer of the two joint sequences (image_pipeline.cu:759-760) and carries the reference block ahead
+// of the target latent (image_pipeline.cu:670).
 //
 // The image ledger (image_device_bytes_peak(), image_pipeline.h) is the oracle for this model:
 // the qualification test asserts the predicted total is never below the measured peak for the same
@@ -54,8 +54,8 @@ inline constexpr std::uint32_t kImageResidentBlocks = 2;
 // (the rope arm of the peak, and the rope_and_tables term) reads it.
 //
 // The upload is 2 bytes a FLOAT on the device: drot.alloc(bits.size() * 2) over bits_of(rot), where rot is
-// S * this many floats (image_pipeline.cu:851), so the buffer is 2 * this many = 256 bytes a row: two bytes
-// per float of row width, not four. bits_of gives exactly one uint16_t per element (image_device_util.h:47-51).
+// S * this many floats (image_pipeline.cu:890), so the buffer is 2 * this many = 256 bytes a row: two bytes
+// per float of row width, not four. bits_of gives exactly one uint16_t per element (image_device_util.h:55-59).
 inline constexpr std::uint64_t kRopeC64HeadRowFloats = 128;
 
 // Which site the committed reservation's ONE claim went to, and which arm of the peak's list won the max: the
@@ -63,14 +63,56 @@ inline constexpr std::uint64_t kRopeC64HeadRowFloats = 128;
 // arm the price came from), so the pair cannot drift. kNone is the unclaimed state: the bytes were taken at the
 // job's drot site and no site asked for exactly them, which is the normal shape of a row whose winning arm has
 // no buffer to hand them to (ImageDeviceNeed::predicted_peak, and PeakReservation below).
-enum class PeakClaimSite : unsigned char { kNone = 0, kLoopPlane = 1, kDecodePlane = 2 };
+//
+// FIVE HANDABLE SITES, one per arm that names a buffer the job itself owns. The two activation sites are the
+// ones the peak has always had: the loop's widest plane and a plane of the decode, both of which the lane
+// writes with its own kernels. The three upload sites are the job's WEIGHTS, which are not planes any stage
+// writes afterwards but are, on that account, exactly as much a single allocation of the job's scope -- the
+// upload itself is the write, through fill_uploaded_weight (image_device_util.h), and the bytes afterwards are
+// read by every step and every conv of the draw. So the reservation is handed to the Buf the upload fills
+// (image_device_util.h's claim_reservation_into, the one handover the sites call), the bytes are billed once
+// by resident_weights, and the pair of facts -- who owns the buffer, who pays for it -- is one derivation:
+//   * kResidentWeight: one of the nine resident top-level DiT operands (image_pipeline.cu, the upload_ref
+//     group beside the loop), each its own Uploaded, at dit_top_level_max_object_bytes(dims).
+//   * kBlockSlot: ONE CopyLane block slot, a single Buf of the whole streamed block plan
+//     (CopyLane::start's slot loop), at the ledger's own block_slot_bytes.
+//   * kDecodeOperand: one operand the decode graph uploads by name (VaeGraph::d3 / dl), at the widest of the
+//     table the artifact's topology declares (ResidentLedger::vae_decoder_max_operand_bytes).
+// An arm with no site is a buffer the job allocates that no term of total() bills, and the sweep in
+// tests/test_image_device_need.cpp (test_every_peak_winner_has_a_site) is the gate that refuses one.
+enum class PeakClaimSite : unsigned char {
+    kNone          = 0,
+    kLoopPlane     = 1,
+    kDecodePlane   = 2,
+    kResidentWeight = 3,
+    kDecodeOperand  = 4,
+    kBlockSlot      = 5,
+};
+
+// The ONE spelling of a site, for the cert's failure lines and for the claim the job publishes
+// (image_pipeline.h's PeakClaim::site, filled by last_peak_claim). It lives here because the cert compares the
+// published name against the name of the arm the ledger priced, and two ternaries in two files -- which is
+// what this was -- drift the first time a site is added: the cert then reports a handover that never happened,
+// or fails one that did, and the check stops being evidence. kNone is the empty string, which is what makes an
+// unclaimed reservation read as unclaimed rather than as some site's name.
+[[nodiscard]] constexpr const char* peak_claim_site_name(PeakClaimSite site) noexcept {
+    switch (site) {
+        case PeakClaimSite::kLoopPlane:      return "loop";
+        case PeakClaimSite::kDecodePlane:    return "decode";
+        case PeakClaimSite::kResidentWeight: return "weight";
+        case PeakClaimSite::kDecodeOperand:  return "operand";
+        case PeakClaimSite::kBlockSlot:      return "slot";
+        case PeakClaimSite::kNone:           break;
+    }
+    return "";
+}
 
 // One DiT block resident on device: the seven FP8 RowScale roles (four [hidden,hidden] and three
 // [intermediate,hidden]) plus the two BF16 head norms. Derived from the bound dims, so a recipe change
 // moves it with them.
 //
-// The authority for what a role costs is object_device_bytes (image_device_util.h:355-360), which is the
-// number Buf::alloc is handed for it, and fill_uploaded_weight's gate at :386-389 is what makes the
+// The authority for what a role costs is object_device_bytes (image_device_util.h:495-500), which is the
+// number Buf::alloc is handed for it, and fill_uploaded_weight's gate at :456-458 is what makes the
 // figure exact rather than likely: a RowScale FP8 object is accepted only when high_bytes == 0,
 // code_bytes == n*k, scale_bytes == n*2 and the scales follow the codes, so the device holds it as
 // [codes][one BF16 scale per row] -- n*k + n*2 bytes, and the scale plane is not a rounding error.
@@ -88,6 +130,50 @@ enum class PeakClaimSite : unsigned char { kNone = 0, kLoopPlane = 1, kDecodePla
     return codes + scales + norms;
 }
 
+// The WIDEST single Buf the job's resident top-level uploads allocate -- the peak's arm for the group that
+// `dit_top_level_bytes` bills as a sum (image_weights.h, ResidentLedger). Each of the nine operands the loop
+// keeps resident is uploaded as its own Uploaded, whose own Buf makes its own cudaMallocAsync
+// (image_device_util.h's upload_streamed, one call per weight; the eight at image_pipeline.cu:989-996 and
+// txt_in_norm at image_pipeline.cu:831-832), so the lane asks the driver for ONE buffer of this size while it
+// brings the loop up. That is the allocation the committed peak exists to clear, and at the 256 floor it was
+// the one the peak missed: 134,217,728 bytes (modulation, [4 * hidden, hidden] BF16) against a reservation of
+// 37,748,736, on a route whose admission had already been booked.
+//
+// It is a closed form over the dims, in the same relationship to the binder's account as
+// image_block_bytes above: bind_dit resolves every one of these nine references at the shape the dims derive
+// (image_weights.cpp, the take() calls at "dit/img_in" ... "dit/time_embed/linear_2") and refuses the
+// artifact the moment a stored object's shape differs from the derived one, so no shipped container can be
+// bound with a top-level operand this list does not describe. The same take() stamps the streaming bound the
+// ledger cross-checks, and tests/models/qwen_image/test_image_resident_ledger.cpp checks this figure against
+// the bound objects' geometries on the real artifact -- the gate that keeps it a derivation and not a guess.
+//
+// A RowScale FP8 role lands as [codes][one BF16 scale per row], so its device bytes are rows * cols +
+// rows * 2, not its stored size and not its element count: the same expression object_device_bytes gives
+// (image_device_util.h:495-500) and the same one the fixture restates independently
+// (tests/models/qwen_image/vae_topology_fixture.h, expected_dit_max_top_level_object_bytes).
+[[nodiscard]] constexpr std::uint64_t dit_top_level_max_object_bytes(const DiTDims& dims) noexcept {
+    const std::uint64_t d    = dims.hidden;
+    const std::uint64_t cin  = dims.image_in;
+    const std::uint64_t cout = dims.image_out;
+    const std::uint64_t ctx  = dims.context_in;
+    const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) {
+        return rows * cols + rows * 2ULL; // [codes][one BF16 scale per row]
+    };
+    std::uint64_t widest = 0;
+    for (const std::uint64_t one : {d * cin * 2ULL,                    // img_in        bf16 [hidden, image_in]
+                                    fp8(d, ctx),                       // txt_in_in     fp8  [hidden, context_in]
+                                    fp8(d, d),                         // txt_in_out    fp8  [hidden, hidden]
+                                    d * kTimeEmbedInputDim * 2ULL,     // time_linear_1 bf16 [hidden, 256]
+                                    d * d * 2ULL,                      // time_linear_2 bf16 [hidden, hidden]
+                                    4ULL * d * d * 2ULL,               // modulation    bf16 [4*hidden, hidden]
+                                    d * d * 2ULL,                      // norm_out      bf16 [hidden, hidden]
+                                    cout * d * 2ULL,                   // proj_out      bf16 [image_out, hidden]
+                                    ctx * 2ULL}) {                     // txt_in_norm   bf16 [context_in]
+        if (one > widest) { widest = one; }
+    }
+    return widest;
+}
+
 // The ENCODER chain the #75 reference route runs is the one geometry this ledger prices that the artifact
 // does not declare. The channel widths below (96/192/384/768, the mid block's 768, the 128-wide
 // conv_out/quant_conv) are RETAINED COMPILED LITERALS, not artifact-owned, and they are stated here with
@@ -96,7 +182,7 @@ enum class PeakClaimSite : unsigned char { kNone = 0, kLoopPlane = 1, kDecodePla
 // VaeTopology describes the DECODER -- the one geometry the CUDA decode graph and the ledger share -- and
 // that the encoder's geometry is not a claim the checkpoint's document answers for. What Task 1 changed is
 // the number of copies of the list (the binder binds it, compute_resident_ledger bills its bytes, and
-// image_pipeline.cu:1580 runs kCin/kCout over it); nothing in it became artifact-owned, and the reference
+// image_pipeline.cu:1643 runs kCin/kCout over it); nothing in it became artifact-owned, and the reference
 // encode chain the serve runs and the admission that pays for it are one table, not two guesses. Retiring
 // these literals means publishing the encoder as a second artifact-owned topology the binder reads and
 // verifies the way vae_decoder_operands does -- a task of its own, not a comment's job.
@@ -109,7 +195,7 @@ inline constexpr std::uint32_t kVaeEncoderDownOut[5]  = {96, 192, 384, 768, 768}
 inline constexpr int           kVaeEncoderDownsamples = 4;    // four stride-2 downsamplers, b4 has none
 inline constexpr std::uint32_t kVaeEncoderMidChannels = 768;  // mid_block: two resnets + one attention
 inline constexpr std::uint32_t kVaeEncoderQuantRows   = 128;  // [mean | logvar]: twice the plane sampled
-                                                                // (kEncoderLatentRows, image_pipeline.cu:1527)
+                                                                // (kEncoderLatentRows, image_pipeline.cu:1590)
 
 // The window one ResidualDownBlock occupies at its own area -- the three instants the block reaches its
 // widest, each the sum of the buffers that are LIVE at that instant (VaeGraph::dresnet :237-280, its norm
@@ -368,15 +454,32 @@ struct ImageDeviceNeed {
     std::uint64_t rope_and_tables     = 0; // both rope tables and the shared constants
     std::uint64_t vision_peak         = 0; // the ViT lane: one streamed block + its live set
     std::uint64_t reference_encode_peak = 0; // #75: the reference VAE encode's own live set
+
+    // ---- REPORTED FIGURES, not addends: total() above sums the seven terms and only those ----
+    //
+    // What follows is broken out of the terms above for one reason: a device scope that has no peak
+    // reservation of its own can only be checked against the term that bills it, and a reader needs the
+    // figure to read. Neither field joins total(), and the invariant in tests/test_image_device_need.cpp
+    // ("total() is the sum of the seven terms") is what refuses it.
+    //
+    // The prompt text tower's share of latent_and_velocity, exactly as the block that prices the tower's
+    // nineteen buffers assembles it (see text_tower_activations below, beside tower_forward's sites at
+    // text_tower.cu:196-242). run_conditioned_text_tower is its OWN device scope -- the serving layer runs
+    // it in the interlude, at src/serve/image_text_tower.cpp:189, before run_image_job, and tower_forward
+    // allocates and frees every plane inside its own call -- so the cert that measures it
+    // (tests/models/qwen_image/test_image_need_ledger_real.cu, the device scopes beside the rows) has no
+    // reservation to compare its high-water with and nothing else honest to compare it to. Billing it here
+    // as well as inside latent_and_velocity would charge every row the tower's planes twice.
+    std::uint64_t text_tower_activations = 0;
     // The job's LARGEST SINGLE ALLOCATION: the biggest count of bytes any one `Buf::alloc` is handed in the
-    // job's OWN device scope (image_device_util.h:248), derived below from the same arms the seven terms above
+    // job's OWN device scope (image_device_util.h:256), derived below from the same arms the seven terms above
     // price, and every arm is an upper bound on the site it names.
     //
     // It is NOT summed by total(), and it must not be. The pipeline takes these bytes at the top of the job
     // (image_pipeline.cu, at the drot site, at the number the serving layer admitted) and then HANDS THE
     // BUFFER TO THE STAGE THAT WRITES IT: VaeGraph::offer_peak_reservation gives it to the decode, whose
-    // widest single plane is exactly this size (the {288-channel} up stage's xup at image_pipeline.cu:384,
-    // its sc at image_pipeline.cu:388 and its tfin at image_pipeline.cu:392, one allocated at a time beside
+    // widest single plane is exactly this size (the {288-channel} up stage's xup at image_pipeline.cu:399,
+    // its sc at image_pipeline.cu:403 and its tfin at image_pipeline.cu:407, one allocated at a time beside
     // it). Those bytes are therefore one of
     // the planes vae_peak already bills for that stage -- billed once, in the term that prices the plane --
     // and adding the field to total() charged the row a fourth decode plane where the route allocates three.
@@ -406,7 +509,7 @@ struct ImageDeviceNeed {
     // WHERE THE BYTES GO. The max has two handable arms, and the pipeline hands the buffer to the one that won:
     // a plane of the DECODE (VaeGraph::alloc -- xup, sc, tfin of the winning stage at :384, :388, :392), and the
     // DiT LOOP's widest plane, one of the three sMlp buffers the per-block scratch allocates (b_proj, b_gate and
-    // b_hidden at image_pipeline.cu:968-972), which wins on a small canvas with a long joint sequence: the loop
+    // b_hidden at image_pipeline.cu:1019-1023), which wins on a small canvas with a long joint sequence: the loop
     // arm beats the widest decode plane above s_max = H*W / 42.667 rows (1,536 at the 256 floor, 6,144 at 512,
     // 13,824 at 768, 98,304 at 2048). Fix round 2 added that second site, and the reason is the arithmetic this
     // field used to disclose as a residual: on those rows the loop allocated three planes of that size, the
@@ -428,7 +531,7 @@ struct ImageDeviceNeed {
     // says which arm the bytes were for, and kNone is a row the pipeline leaves the reservation unclaimed on.
     std::uint64_t predicted_peak = 0;
     // The arm that won it, read with the handover: kLoopPlane means the job's widest buffer is the per-block
-    // sMlp plane the reservation is handed to at image_pipeline.cu:968-972, kDecodePlane a plane of the decode,
+    // sMlp plane the reservation is handed to at image_pipeline.cu:1019-1023, kDecodePlane a plane of the decode,
     // kNone a row whose winner has no handover (the paragraph above). Every certified row is kDecodePlane, and
     // tests/test_image_device_need.cpp pins the pair (peak == the loop's plane, site == kLoopPlane) on the
     // floor-canvas row with the long joint sequence.
@@ -477,9 +580,9 @@ struct ImageDeviceNeed {
     // refuses such a plane at the site (VaeGraph::require_peak_reservation_accounted).
     //
     // Site numbers in the arm comments below, and in the ledger's tests, are re-pointed to the CURRENT tree for
-    // the sites this term's rounds touch -- the three dup_up planes (image_pipeline.cu:384, :388, :392), the
-    // loop's three sMlp planes (image_pipeline.cu:968-972), the drot/reservation site
-    // (image_pipeline.cu:827-828) and the d_vae upload (image_pipeline.cu:1392-1396) -- and EVERY such
+    // the sites this term's rounds touch -- the three dup_up planes (image_pipeline.cu:399, :403, :407), the
+    // loop's three sMlp planes (image_pipeline.cu:1019-1023), the drot/reservation site
+    // (image_pipeline.cu:867) and the d_vae upload (image_pipeline.cu:1455-1459) -- and EVERY such
     // citation in src/models/qwen_image, src/serve and tests/ is checked mechanically by
     // tests/test_image_device_need.cpp (test_every_pipeline_citation_resolves), which sweeps the lane for
     // pipeline citations and requires the cited lines to still hold the statement each one makes. So a
@@ -492,28 +595,37 @@ struct ImageDeviceNeed {
     // the file by the test's restater, which names each buffer with the site it prices; they are not maintained
     // line by line here, and the disclosure of that is this paragraph.
     //
-    // THE SCOPE RULE, stated once and applied at every arm below: an arm is a buffer the JOB allocates --
-    // the DiT loop, the decode, the latents, the layout arrays, the rope table. The vision lane, the PROMPT
-    // TEXT TOWER and the reference encode are NOT armed, in their own scopes with their own terms, and nothing
-    // hands a reserved buffer to them (see their blocks): the field is the size of a buffer the pipeline takes
-    // at its drot site and hands to the stage that writes it, so an arm no stage can write is a dead hoard.
+    // THE SCOPE RULE, stated once and applied at every arm below: an arm is a buffer the JOB allocates, in
+    // the scope run_image_job owns -- the DiT loop, the decode, the latents, the layout arrays, the rope
+    // table, AND the weights the job uploads into that scope (the resident top-level operands, the CopyLane's
+    // block slots, the decode graph's operands: see the block beside resident_weights, which is where those
+    // three arms and their claim sites are stated). What is NOT armed is the vision lane, the PROMPT TEXT
+    // TOWER and the reference encode: each runs in its own device scope, outside run_image_job, with its own
+    // term in total(), and nothing hands a reserved buffer to them (see their blocks) -- so an arm there would
+    // be bytes the job holds and no stage of the job writes, which is a dead hoard and not a promise. The
+    // test of the rule is not who writes the bytes but whether the JOB can be handed the buffer: an upload
+    // qualifies (fill_uploaded_weight writes it, the job owns it, resident_weights bills it), a lane that runs
+    // before the job and frees inside its own call does not.
     // The graph's guard is one-directional for the same reason: it refuses a decode plane ABOVE the
     // reservation (the under-bill), and takes no position on an UNCLAIMED reservation, which is the normal
     // shape of a row where a loop arm won the max (see the disclosure at predicted_peak above).
     std::uint64_t peak      = 0;
     PeakClaimSite peak_site = PeakClaimSite::kNone;
-    // Every arm also says which site it bounds. Two arms carry a site, because two arms are buffers the job can
-    // be HANDED the reservation from: one of the DiT loop's three sMlp planes (b_proj, b_gate, b_hidden at
-    // image_pipeline.cu:968-972) and a plane of the decode graph (VaeGraph::alloc). The arm that wins the max is
-    // the site the bytes go to, and predicted_peak_site records it, so the size the admission booked and the
-    // site that writes it are one derivation. An arm with the default kNone is priced as an upper bound and has
-    // no buffer to hand -- see the field's paragraph above for why none of those can win on the shipped family.
+    // Every arm also says which site it bounds. FIVE arms carry a site, because five arms are buffers the job
+    // can be HANDED the reservation from: one of the DiT loop's three sMlp planes (b_proj, b_gate, b_hidden at
+    // image_pipeline.cu:1019-1023), a plane of the decode graph (VaeGraph::alloc), one resident top-level weight
+    // upload, one CopyLane block slot, and one operand the decode graph uploads by name (the three weight
+    // sites, at the block beside resident_weights below, all through image_device_util.h's
+    // claim_reservation_into). The arm that wins the max is the site the bytes go to, and predicted_peak_site
+    // records it, so the size the admission booked and the buffer that becomes are one derivation. An arm with
+    // the default kNone is priced as an upper bound and has no buffer to hand -- see the field's paragraph
+    // above for why none of those can win on the shipped family, and the sweep that keeps it a gate.
     const auto take = [&peak, &peak_site](std::uint64_t bytes,
                                           PeakClaimSite site = PeakClaimSite::kNone) {
         if (bytes > peak) { peak = bytes; peak_site = site; }
     };
     // The time-embedder's front end, allocated once for the whole loop and live beside every joint buffer
-    // the whole time (image_pipeline.cu:1001-1008): d_tproj at 2*td elements (td is the artifact's
+    // the whole time (image_pipeline.cu:1052-1059): d_tproj at 2*td elements (td is the artifact's
     // time_embed/linear_1 input width, kTimeEmbedInputDim), then d_temb_a, d_temb_a_silu, d_temb,
     // d_temb_silu and d_nlin at s2 = 2*D elements each, and d_mod at 4*D*2 elements. Seven buffers, every
     // one of them derivable from the bound hidden width and td, and none of them billed by the term that
@@ -525,22 +637,22 @@ struct ImageDeviceNeed {
     take(2ULL * kTimeEmbedInputDim * kImageElementBytes);     // d_tproj, the widest of the seven
     take(4ULL * d * 2ULL * kImageElementBytes);               // d_mod
     // The edit route's per-token layout arrays, uploaded ONCE before the loop and live for all of it
-    // (image_pipeline.cu:924-927): upload_layout takes target_token_mask at n bytes (a U8 [S,1,1,1] mask)
+    // (image_pipeline.cu:963-966): upload_layout takes target_token_mask at n bytes (a U8 [S,1,1,1] mask)
     // and image_block_ids, scatter_row and text_index at n*4 each (three I32 [S,1,1,1] selectors), so one
     // pass is 13 bytes per joint row. n is the layout's expanded length, which is this request's own
     // s_pos: the pad rows expand to four positions each and ref_tokens already counts 4 * vision_tokens.
-    // A CFG run's negative pass carries its own four (the _neg twins of image_pipeline.cu:893, uploaded at
-    // image_pipeline.cu:931-933) at its own length s_neg, and upload_layout is reached ONLY under the
+    // A CFG run's negative pass carries its own four (the _neg twins of image_pipeline.cu:932, uploaded at
+    // image_pipeline.cu:970-972) at its own length s_neg, and upload_layout is reached ONLY under the
     // pipeline's `edit_route` flag, with the _neg set under
-    // `neg_edit = edit_route && use_cfg` (image_pipeline.cu:693, image_pipeline.cu:929-933): a
+    // `neg_edit = edit_route && use_cfg` (image_pipeline.cu:729, image_pipeline.cu:968-972): a
     // text-to-image job with a negative prompt
     // allocates no layout array at all, so the negative set is billed on a route that carries a reference
     // AND a negative -- exactly the two flags, with no new caller argument, and no way for a site to
     // declare a reference the admission did not bill these for.
     //
-    // The site's length is the layout's own: n = layout_neg.expanded_len (image_pipeline.cu:896, with
-    // S_neg = image_pipeline.cu:720), built by build_joint_layout from the negative prompt's pad mask
-    // (image_pipeline.cu:700). The
+    // The site's length is the layout's own: n = layout_neg.expanded_len (image_pipeline.cu:935, with
+    // S_neg = image_pipeline.cu:756), built by build_joint_layout from the negative prompt's pad mask
+    // (image_pipeline.cu:736). The
     // ledger's s_neg models that length from the request's SINGLE vision_tokens field -- the positive
     // prompt's pad rows -- as (negative_tokens - vision_tokens) + ref_tokens + target, which is exact on
     // the shipped route because the serving layer renders the negative prompt through the SAME template
@@ -558,9 +670,9 @@ struct ImageDeviceNeed {
         (edit_route && req.negative_tokens != 0 ? 13ULL * s_neg : 0ULL);
     take(s_max * 4ULL); // one of the four I32/U8 [S,1,1,1] arrays, at the widest (4 bytes a row)
     // The per-block scratch is allocated once for the whole loop: thirteen buffers at sD and three at
-    // sMlp (image_pipeline.cu:950-952, image_pipeline.cu:966-972). The per-step buffers add the joint
+    // sMlp (image_pipeline.cu:1001-1003, image_pipeline.cu:1017-1023). The per-step buffers add the joint
     // sequence, its ping-pong partner and the two norm stages at sD, and the velocity output at
-    // [s_max,Cin] (image_pipeline.cu:996-1011).
+    // [s_max,Cin] (image_pipeline.cu:1047-1062).
     need.dit_activations = (13ULL + 4ULL) * s_max * d * kImageElementBytes +
                            3ULL * s_max * mlp * kImageElementBytes +
                            s_max * cin * kImageElementBytes +
@@ -569,7 +681,7 @@ struct ImageDeviceNeed {
     take(s_max * mlp * kImageElementBytes, PeakClaimSite::kLoopPlane);  // one of the three sMlp planes
     take(s_max * cin * kImageElementBytes); // the velocity output
     // True CFG's second text pass allocates d_pe_neg(tp_neg*D*2) and d_txt_neg(tp_neg*D*2)
-    // (image_pipeline.cu:1017, image_pipeline.cu:1019) and both live to the function's end, where the loop
+    // (image_pipeline.cu:1068, image_pipeline.cu:1070) and both live to the function's end, where the loop
     // reads them every
     // step: two more [tp_neg, D] BF16 planes beside the three stages the term below already bills at
     // text_max. With a negative prompt the true figure is 3*text_max*d*2 + 2*tp_neg*d*2.
@@ -616,8 +728,8 @@ struct ImageDeviceNeed {
         vision * tower_hidden * kImageElementBytes * 3ULL + // the three deepstack taps
         1024ULL;                                       // dinv: ops::PreparedRope::inverse
     // The canvas the decode is handed: the final latent, de-normalised on the host and uploaded as
-    // d_vae.alloc(bits.size() * 2) (image_pipeline.cu:1392-1396). The Buf is declared in the job's scope, and
-    // the VaeGraph that decodes from it is constructed at image_pipeline.cu:1401, so it is live across the
+    // d_vae.alloc(bits.size() * 2) (image_pipeline.cu:1455-1459). The Buf is declared in the job's scope, and
+    // the VaeGraph that decodes from it is constructed at image_pipeline.cu:1464, so it is live across the
     // entire decode,
     // beside every plane vae_peak prices -- a latent the lane allocates and no term reserved. It is billed
     // with the lane's other latents, which is also where the velocity output's [s_max,Cin] buffer lives.
@@ -630,6 +742,9 @@ struct ImageDeviceNeed {
         all_img * cin * kImageElementBytes + all_img * d * kImageElementBytes +
         3ULL * text_max * d * kImageElementBytes + negative_text_stages + text_tower_activations +
         latent_upload;
+    // ...and reported beside it, so the device scope that allocates those planes can be measured against the
+    // figure that bills them (the field's comment above; total() adds the term, never this field again).
+    need.text_tower_activations = text_tower_activations;
     take(all_img * d * kImageElementBytes);    // the hidden the loop evolves
     take(all_img * cin * kImageElementBytes);  // the latent the loop evolves
     take(text_max * d * kImageElementBytes);   // one of the three text stages
@@ -646,15 +761,15 @@ struct ImageDeviceNeed {
     // The tower's bytes are billed by text_tower_activations above, in the scope that allocates them.
     take(latent_upload);                       // d_vae, the latent the decode is handed
     // The interleaved rope tables are S * 64 * 2 floats per pass, held as BF16 on device
-    // (image_pipeline.cu:850-859), plus the shared ones/zeros/tnorm constants (image_pipeline.cu:791-796).
+    // (image_pipeline.cu:889-898), plus the shared ones/zeros/tnorm constants (image_pipeline.cu:827-832).
     need.rope_and_tables =
         (s_pos + s_neg) * 64ULL * 2ULL * kImageElementBytes + 5ULL * d * kImageElementBytes;
     // The single largest rope allocation: the joint table drot, uploaded as drot.alloc(bits.size() * 2)
     // over bits_of(rot), where rot is S * kRopeC64HeadRowFloats floats. bits_of gives ONE uint16_t per float
-    // (image_device_util.h:47-51), so the buffer is TWO bytes a float: kRopeC64HeadRowFloats floats a row is
-    // 256 bytes a row (image_pipeline.cu:851 on the edit route, image_pipeline.cu:858 on the text-to-image
-    // route; drot_neg at image_pipeline.cu:867 and image_pipeline.cu:877 is the same shape on its own pass).
-    // The gate at image_pipeline.cu:544-545 is what pins kRopeC64HeadRowFloats to the width the upload
+    // (image_device_util.h:55-59), so the buffer is TWO bytes a float: kRopeC64HeadRowFloats floats a row is
+    // 256 bytes a row (image_pipeline.cu:890 on the edit route, image_pipeline.cu:897 on the text-to-image
+    // route; drot_neg at image_pipeline.cu:906 and image_pipeline.cu:916 is the same shape on its own pass).
+    // The gate at image_pipeline.cu:580-581 is what pins kRopeC64HeadRowFloats to the width the upload
     // really carries. The peak's arm, priced at the site.
     //
     // The plan's Global Constraints freeze the rope_and_tables term, and it is exact for what it bills:
@@ -669,7 +784,7 @@ struct ImageDeviceNeed {
     std::uint64_t hl = req.geometry.hl, wl = req.geometry.wl;
     // The widest simultaneous planes of a stage are its OUTPUT-channel buffers: `dup_up` holds the
     // upsampled input, the duplicated shortcut and the conv output -- all `channels_out` wide -- at the
-    // doubled side (image_pipeline.cu:384, :388, :392), which is the stage's high-water and the largest
+    // doubled side (image_pipeline.cu:399, :403, :407), which is the stage's high-water and the largest
     // vae term on a big canvas. The previous max(channels_in, channels_out) charged the up-projection's
     // INPUT width to those planes, so on the {576,288} stage it doubled the peak: the measured ledger
     // high-water at 2016 (12295 MiB, image_device_bytes_peak()) sits under the max() figure's vae term
@@ -701,8 +816,8 @@ struct ImageDeviceNeed {
                                        kImageElementBytes;
     if (final_planes > need.vae_peak) { need.vae_peak = final_planes; }
     // The decoder's norm_out + conv_out tail, at the artifact's own final_channels. Stated as the pair the
-    // tail keeps live (drms' final_in-wide planes at image_pipeline.cu:1472 with conv_out's 4-wide fin at
-    // image_pipeline.cu:1476), which is the widest the tail reaches: the graph never allocates a single Buf
+    // tail keeps live (drms' final_in-wide planes at image_pipeline.cu:1535 with conv_out's 4-wide fin at
+    // image_pipeline.cu:1539), which is the widest the tail reaches: the graph never allocates a single Buf
     // this wide, so this arm is above every Buf of the tail and is never the arm the decode claims from the
     // reservation. It carries no claim site for exactly that reason: an arm nothing hands the reservation to
     // must not be able to win the peak as an unbilled buffer, and
@@ -787,18 +902,18 @@ struct ImageDeviceNeed {
     }
 
     // ---- the #75 reference VAE encode, at the reference's own geometry ----
-    // encode_reference_image (image_pipeline.cu:1512) runs the VAE's ENCODER over the reference's
+    // encode_reference_image (image_pipeline.cu:1575) runs the VAE's ENCODER over the reference's
     // pixels before the DiT ever sees a latent, and until now the ledger had no term for it at all: the
     // admission priced the ViT lane that reads the same reference, the latent block it produces, and the
     // decoder that paints the canvas, and reserved nothing for the ~1 GiB the encode of a square 1024^2
     // reference holds on the card.
     //
-    // What the encode allocates, in the order it allocates it (image_pipeline.cu:1563-1652): the reference
-    // pixels d_img, 4 channels at the full side (image_pipeline.cu:1566), retired at image_pipeline.cu:1576
-    // the moment conv_in's 96-channel output exists (image_pipeline.cu:1571-1574); the five
-    // ResidualDownBlocks on the channel table above (image_pipeline.cu:1581-1620); the mid block's resnet /
-    // attention / resnet (image_pipeline.cu:1622-1626); norm_out + silu + conv_out to 128
-    // (image_pipeline.cu:1629-1637); the token-major quant_conv pair (image_pipeline.cu:1641-1652).
+    // What the encode allocates, in the order it allocates it (image_pipeline.cu:1626-1715): the reference
+    // pixels d_img, 4 channels at the full side (image_pipeline.cu:1629), retired at image_pipeline.cu:1639
+    // the moment conv_in's 96-channel output exists (image_pipeline.cu:1634-1637); the five
+    // ResidualDownBlocks on the channel table above (image_pipeline.cu:1644-1683); the mid block's resnet /
+    // attention / resnet (image_pipeline.cu:1685-1689); norm_out + silu + conv_out to 128
+    // (image_pipeline.cu:1692-1700); the token-major quant_conv pair (image_pipeline.cu:1704-1715).
     // vg.alloc takes a fresh
     // device buffer per plane and vg.retire frees it as soon as its last consumer is enqueued, so the cost
     // is the widest SIMULTANEOUS set of planes. The stages run one after another, so the five levels are
@@ -885,6 +1000,45 @@ struct ImageDeviceNeed {
     need.resident_weights =
         req.resident.inventory_bytes() +
         static_cast<std::uint64_t>(req.blocks_resident) * req.resident.block_slot_bytes;
+    // THE JOB'S OWN UPLOADS ARE ARMS TOO, and this is the block the whole-branch review's Important 2 asked
+    // for. Everything above prices the buffers the lane WRITES with its kernels. The lane also uploads the
+    // weights it runs on -- the nine resident top-level operands, the two block slots the CopyLane keeps, the
+    // operands the decode graph pulls out of the container by name -- and every one of those is its own Buf,
+    // so its own single cudaMallocAsync, in the job's own device scope. resident_weights bills them (the
+    // inventory the binder reports, field by field), and until now the peak reached none of them: at the 256
+    // floor the reservation admission booked was the 256 decode plane, 288 * 256 * 256 * 2 = 37,748,736
+    // bytes, while the lane asked the driver for one block slot of 218,194,432 bytes and one modulation
+    // operand of 134,217,728. The bytes came anyway, from a driver the admission had never booked, and
+    // because no site ever handed them to PeakReservation::observe, the under-bill guard that exists to refuse
+    // exactly that shape had nothing to refuse: the failure is silent until it is the deployed late-OOM class.
+    //
+    // WHY THIS IS NOT A DEAD HOARD, which is what the review's own fix instruction is about. An arm the lane
+    // cannot be HANDED a buffer for is bytes the job holds and no stage writes -- the defect this term's
+    // earlier rounds removed, and the reason the vision lane, the prompt tower and the reference encode are
+    // unarmed (see their blocks above, and the scope rule). These three are handed, at the site that owns the
+    // allocation: image_device_util.h's claim_reservation_into moves the job's reserved Buf INTO the Uploaded
+    // or the slot that is about to be filled, so the bytes the admission booked become the buffer the upload
+    // writes and every kernel afterwards reads, billed once by the term above, and no buffer is left written
+    // by nobody. Each arm is the byte count its site hands Buf::alloc, from the same enumeration the billing
+    // walks, so a claim is an equality and never an approximation:
+    //   * dit_top_level_max_object_bytes(dims) -- the closed form beside image_block_bytes, which bind_dit's
+    //     own shape refusal makes exact for any container that can be bound at all, at the nine upload_refs
+    //     (image_pipeline.cu, the resident top-level group, and the txt_in_norm upload before it).
+    //   * req.resident.block_slot_bytes -- ONE slot is allocated as one Buf of the whole block plan
+    //     (CopyLane::start's slot loop), and it is the ledger's own figure, not a re-derivation; the route
+    //     runs kImageResidentBlocks of them and resident_weights bills them one per slot.
+    //   * req.resident.vae_decoder_max_operand_bytes -- the widest single operand of the table the artifact's
+    //     topology declares, which is what the graph's per-name uploads allocate (VaeGraph::d3 / dl), and
+    //     what compute_resident_ledger refuses to part company with.
+    //
+    // A caller that declares no inventory therefore prices no weight arm, and that is not a free pass: the
+    // lane observes every upload it makes and refuses the job at the site (require_accounted) when one is
+    // above the reservation, so a CUDA caller that leaves these fields zero fails in the job's first second
+    // instead of shipping a peak that under-prices it. predicted_peak_bytes_for fills them from the binding it
+    // is handed; the serving layer passes the whole ledger.
+    take(dit_top_level_max_object_bytes(req.dims), PeakClaimSite::kResidentWeight);
+    take(req.resident.block_slot_bytes, PeakClaimSite::kBlockSlot);
+    take(req.resident.vae_decoder_max_operand_bytes, PeakClaimSite::kDecodeOperand);
     // The committed reservation, taken from every arm above, and the arm that won it. It is NOT an addend of
     // total(): the pipeline holds these bytes from before its first DiT step to the end of the job, beside the
     // loop's own live set, and hands them to the site that WRITES them, which is one of the buffers the term
@@ -898,15 +1052,30 @@ struct ImageDeviceNeed {
 // The job's committed reservation on its own: the largest single allocation of the job's own device scope,
 // read out of the same function that prices the whole account, so the figure the admission reserved
 // and the figure the pipeline allocates at its first step are ONE derivation and cannot drift. The pipeline
-// hands those bytes to the stage that writes them (image_pipeline.cu, VaeGraph::offer_peak_reservation), so
-// the reservation is a plane of the decode and not a hoard beside it; total() bills it in vae_peak, never as
-// an eighth term.
+// hands those bytes to the site that OWNS them (image_pipeline.cu: VaeGraph::offer_peak_reservation for a
+// plane of the decode, the loop's take for its widest plane, and, for the job's own weight buffers,
+// image_device_util.h's claim_reservation_into at the upload or the slot that is about to be filled), so the
+// reservation is a buffer of the job and not a hoard beside it; total() bills it in the term that prices that
+// buffer -- vae_peak for a decode plane, dit_activations for a loop plane, resident_weights for a weight
+// upload or a slot -- never as an eighth term.
 //
-// `resident` feeds the account's weight term only, and the peak is an activation question: a caller
-// that carries no inventory -- the CUDA suites that drive the pipeline directly and measure this
-// figure rather than price an admission from it -- hands a default-constructed one and gets the same
-// bytes. Every arm of the derivation is an upper bound on the allocation it names, exactly as the
-// terms above are, and tests/test_image_device_need.cpp pins the whole list.
+// THE CORRECTION THIS ROUND HAD TO MAKE, stated where a reader would otherwise be misled by the paragraph it
+// replaces: `resident` used to feed the account's weight term ONLY, and the header said the peak was "an
+// activation question", so a caller with no inventory "gets the same bytes". That was wrong in the direction
+// that kills jobs -- the job's largest single allocation is not always an activation. At the 256 floor it is a
+// block slot (block_slot_bytes, 218,194,432 bytes on the shipped shape) or a resident top-level operand
+// (dit_top_level_max_object_bytes, 134,217,728), and both are weight bytes that live in the ledger the caller
+// carries. So:
+//   * the two figures a CUDA caller needs for the weight arms are on the request's ResidentLedger, and a
+//     caller that leaves them zero prices no weight arm; the lane then OBSERVES the upload it makes and
+//     refuses the job at the site (PeakReservation::require_accounted), which is a refusal in the job's first
+//     second rather than a silent over-allocation. predicted_peak_bytes_for fills them from the binding it is
+//     handed, so the CUDA suites that drive the pipeline directly keep working and keep being gated;
+//   * the top-level arm needs nothing from the caller, because its nine shapes are the dims' own and bind_dit
+//     refuses an artifact that stores any of them otherwise (dit_top_level_max_object_bytes).
+// Every arm of the derivation remains an upper bound on the allocation it names, exactly as the terms above
+// are, and tests/test_image_device_need.cpp pins the whole list -- the certified row at 768 and, since this
+// round, the 256 floor, where the widest buffer of the job is one it uploads.
 [[nodiscard]] constexpr std::uint64_t image_device_predicted_peak(
     const ImageDeviceNeedRequest& req) noexcept {
     return image_device_need(req).predicted_peak;
@@ -941,23 +1110,46 @@ struct PeakReservation {
     std::size_t   largest_alloc = 0;      // the widest single allocation handed to this machine
     bool          claimed     = false;    // a site was served from `plane`
     PeakClaimSite claim_site  = PeakClaimSite::kNone;  // which one, published for the CUDA cert
+    // The Buf that HOLDS the reservation, type-erased so this machine stays free of any CUDA type (the host
+    // suite drives the whole handover with nothing but these fields -- tests/test_image_device_need.cpp). Set
+    // by the reserve() overload the pipeline calls, cleared by whoever takes ownership. A site that wins the
+    // claim MOVES out of it, so the job never owns the bytes twice and never frees them under the site that
+    // took them: image_device_util.h's claim_reservation_into is the only reader, and it refuses a claim with
+    // no owner rather than serving bytes from a buffer nobody can free.
+    void*         owned       = nullptr;
 
     // The job took the bytes (image_pipeline.cu, at the drot site, before the first DiT step) and names the
     // buffer that holds them up to this call. `p` and `n` must stay valid until a site takes them or the job's
     // scope ends. After a DECODE claim the graph owns `p` (VaeGraph::alloc moves the caller's Buf into its
     // scratch and retires the plane with that stage), so the caller must not free it; after a LOOP claim the
-    // caller's Buf still owns it and the job's scope frees it, because the loop's planes live to the return.
+    // caller's Buf still owns it and the job's scope frees it, because the loop's planes live to the return;
+    // after an UPLOAD claim (a weight operand or a block slot) the site owns it and frees it the way the
+    // buffer it became is freed -- by the Buf's own RAII, at the scope that uploaded it.
     void reserve(void* p, std::size_t n) {
         plane       = p;
         bytes       = n;
         largest_alloc = 0;
         claimed     = false;
         claim_site  = PeakClaimSite::kNone;
+        owned       = nullptr;
+    }
+
+    // The job's own buffer, named: `buf` must already hold exactly `n` bytes (the pipeline allocates it at the
+    // figure the admission booked, at its drot site) and must outlive every site that can be served. This is
+    // the overload run_image_job calls; the host suite calls the (void*, size_t) one above, where there is no
+    // allocation to hand over and only the arithmetic of the claim is under test.
+    template <class BufT>
+    void reserve(BufT& buf, std::size_t n) {
+        reserve(buf.d, n);
+        owned = &buf;
     }
 
     // The ONE claim: the first allocation of exactly the reserved size is served from the job's plane. The
-    // sites are the ledger's two handable arms -- the DiT loop's widest plane and the decode graph's planes --
-    // and a claim by one excludes the other, which is what keeps the max a single buffer.
+    // sites are the ledger's five handable arms -- the DiT loop's widest plane, the decode graph's planes, one
+    // resident top-level weight upload, one CopyLane block slot, one operand the decode graph uploads -- and a
+    // claim by one excludes the other four, which is what keeps the max a single buffer. A site asks for the
+    // byte count ITS allocation hands Buf::alloc, so equality is the ledger's claim that this allocation is the
+    // widest one of the job, and the cert's claim that the reservation went where the price was for.
     void* take(std::size_t n, PeakClaimSite site) {
         if (plane != nullptr && !claimed && bytes != 0 && n == bytes) {
             claimed    = true;
@@ -967,7 +1159,13 @@ struct PeakReservation {
         return nullptr;
     }
 
-    // Every allocation the reservation is an upper bound on, claimed or not.
+    // Every allocation the reservation is an upper bound on, claimed or not. EVERY site that can be served
+    // calls this before it allocates -- the loop's planes, the decode graph's planes (VaeGraph::alloc), and
+    // now the weight sites through image_device_util.h's claim_reservation_into, which observes the size it is
+    // about to hand Buf::alloc whether or not the claim then lands. Without that, an upload over the
+    // reservation is invisible: the guard that exists to refuse "a buffer the driver was asked for that nobody
+    // booked" would simply never be told the buffer existed, which is the half of the review's Important 2
+    // that arming the peak alone does not fix.
     void observe(std::size_t n) { if (n > largest_alloc) { largest_alloc = n; } }
 
     // Called once, after every site that can be served has allocated. THE UNDER-BILL REFUSAL, and it runs on

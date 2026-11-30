@@ -239,7 +239,7 @@ ResidentLedgerProvider fixed_resident_ledger() {
 
 // The edit route's host half: the ti2i render, counted the way the genuine renderer counts -- the
 // text rows plus one run of tokens_per_image[0] <|image_pad|> rows. The admission sizes the joint
-// sequence on THESE ids (the ledger subtracts the pad rows itself, image_device_need.h:145-160), so a
+// sequence on THESE ids (the ledger subtracts the pad rows itself, image_device_need.h:231-246), so a
 // fake that ignored the pads would hide a route that under-reserves the yield.
 ReferencePromptRendererProvider fixed_reference_renderer() {
     return [](const std::string& prompt, const std::vector<std::uint64_t>& tokens_per_image) {
@@ -1946,7 +1946,7 @@ int main() {
     // The deployed defect this closes: an admitted 2048x2048/40-step draw died 1043 s into its OWN
     // allocation -- "cudaMallocAsync (image buffer): out of memory (request 2304 MiB, image ledger live
     // 9199 MiB, peak 10351 MiB, driver free 878 of 32579 MiB)", the text Buf::alloc produces
-    // (models/qwen_image/image_device_util.h:263-269) -- and the same request answered 200 in 1134 s on
+    // (models/qwen_image/image_device_util.h:271-277) -- and the same request answered 200 in 1134 s on
     // an uncontended card. Seventeen minutes of a user's work, lost to a promise the admission made and
     // nobody kept. The two halves of the fix, both judged here:
     //
@@ -2005,10 +2005,33 @@ int main() {
             take(4ULL * d * qi::kImageElementBytes);
             take(cin * geom.hl * geom.wl * qi::kImageElementBytes);   // d_vae, the latent the decode is handed
             // The joint rope table: drot.alloc(bits.size() * 2) over bits_of(rot) of S * 128 floats, so 2
-            // bytes per float of row width (image_pipeline.cu:851 edit route, image_pipeline.cu:858
+            // bytes per float of row width (image_pipeline.cu:890 edit route, image_pipeline.cu:897
             // text-to-image route, and bits_of gives exactly one uint16_t per element at
-            // image_device_util.h:47-51), at the constant the pipeline's own rope gate compares against.
+            // image_device_util.h:55-59), at the constant the pipeline's own rope gate compares against.
             take(s_max * qi::kRopeC64HeadRowFloats * 2ULL);
+            // THE JOB'S OWN WEIGHT ALLOCATIONS (whole-branch review, Important 2). These are not activation
+            // planes and this restater did not know about them, which is exactly the hole the ledger had: one
+            // CopyLane block slot is a SINGLE Buf of the whole streamed block plan (image_pipeline.cu's
+            // CopyLane::start, the lane's own slot loop), the widest resident top-level operand is uploaded as
+            // its own Buf, and one operand of the decode graph is uploaded by name the same way. All three are
+            // resident_weights' bytes, billed by the inventory this file's service is configured with, and all
+            // three are single allocations the reservation has to clear -- on a small canvas they ARE the peak.
+            // Restated from the independent accounts, as every other take() above is: the fixture's closed form
+            // for the top-level operand, the ledger's own figures for a slot and for the decode operand table.
+            const qi::ResidentLedger resident =
+                infernix::tests::qwen_image::shipped_resident_ledger(dims, vae);
+            // The ledger's closed form and this suite's independent one are checked together, so the arm this
+            // file restates and the arm admission books cannot be two lists that drifted apart.
+            check(qi::dit_top_level_max_object_bytes(dims) ==
+                      infernix::tests::qwen_image::expected_dit_max_top_level_object_bytes(dims),
+                  "the peak's top-level weight arm is the same figure in the ledger's closed form and this "
+                  "suite's independent restatement: ledger " +
+                      std::to_string(qi::dit_top_level_max_object_bytes(dims)) + " bytes, fixture " +
+                      std::to_string(infernix::tests::qwen_image::expected_dit_max_top_level_object_bytes(dims)) +
+                      " bytes");
+            take(qi::dit_top_level_max_object_bytes(dims));
+            take(resident.block_slot_bytes);
+            take(resident.vae_decoder_max_operand_bytes);
             return peak;
         };
 
@@ -2136,8 +2159,8 @@ int main() {
                 // reservation arrives as a parameter of THIS call, so the step counter read on entry is the
                 // counter at the moment the peak is handed to the lane. What this proves is the serve-side
                 // order -- the bytes reach the lane on the call that opens its loop, with no step of that loop
-                // yet run. The order INSIDE the lane (the reservation's alloc at image_pipeline.cu:827-828,
-                // before the loop's allocations at image_pipeline.cu:948-1011) is a card-side fact this
+                // yet run. The order INSIDE the lane (the reservation's alloc at image_pipeline.cu:867,
+                // before the loop's allocations at image_pipeline.cu:999-1062) is a card-side fact this
                 // fake cannot measure: it
                 // is the CUDA cert's claim check (last_peak_claim, tests/models/qwen_image/
                 // test_image_need_ledger_real.cu), which Task 5's free-card window runs.

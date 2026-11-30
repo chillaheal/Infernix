@@ -131,7 +131,7 @@ int main() {
         require_nonzero(ledger.unmodeled_bytes, "unmodeled_bytes");
 
         // (b) The eight resident top-level uploads plus d_tnorm, priced from the dims by the closed form
-        // the pipeline's allocation sites imply (image_pipeline.cu:938-945, image_pipeline.cu:795-796). This is the
+        // the pipeline's allocation sites imply (image_pipeline.cu:989-996, image_pipeline.cu:831-832). This is the
         // independent account: it walks the shapes, not the bound references.
         const DiTDims& d = dit.dims;
         const std::uint64_t want_top =
@@ -230,7 +230,7 @@ int main() {
         // it is the measured residue of the route -- bytes this build allocates that no stored geometry
         // names -- so nothing here can answer for the number, and the cert's measured peak (task 5) is its
         // only evidence. What this check is, is a tripwire on the WIRING: compute_resident_ledger stamps
-        // the field from kImageResidentUnmodeledBytes (image_weights.cpp:866), so the ledger's own
+        // the field from kImageResidentUnmodeledBytes (image_weights.cpp:917), so the ledger's own
         // unmodeled term is that constant by construction, and an as-is equality check on the value is
         // vacuous. It earns its place by failing when production stops stamping the field -- zeroing the
         // term, deriving it from geometry, moving it out of the inventory, renaming the constant -- which
@@ -312,6 +312,92 @@ int main() {
             std::cout << "  prompt tower: billed " << billed << " bytes >= the bound tower's live "
                       << true_live << " bytes at " << kRows << " rows (hidden " << t_hidden << ", kv "
                       << t_kv << ", mlp " << t_mlp << ")\n";
+        }
+
+        // (j) THE PEAK BOUNDS, which bill nothing and are the only reason the committed reservation can be
+        // trusted to clear the buffers the lane uploads.
+        //
+        // ResidentLedger gained this kind of figure (image_weights.h, the PEAK BOUNDS block): the widest SINGLE
+        // operand of the decode table, and -- through the closed form beside image_block_bytes -- the widest
+        // single object of the resident top-level group. Neither joins total() or inventory_bytes(): admission
+        // bills every byte the job holds, the reservation books the largest ONE of them, and both accounts have
+        // to come from one enumeration of one binding (tests/test_image_device_need.cpp,
+        // test_resident_ledger_is_additive, proves the arithmetic half on synthetic ledgers). What only THIS
+        // suite can read is the container: that the bound artifact's own widest stored operand IS the figure the
+        // peak arms take, and that the closed form the ledger hands the peak agrees with what bind_dit bound.
+        // Those are for the unbilled bounds what (d) and (e) are for the billed accounts -- the seam, not a
+        // restatement of the same loop.
+        require_nonzero(ledger.vae_decoder_max_operand_bytes, "vae_decoder_max_operand_bytes");
+        require_eq(ledger.vae_decoder_max_operand_bytes, vae_decoder_max_operand_bytes(vae.topology),
+                   "the ledger's peak bound against the container-free operand-table derivation (one Buf, where "
+                   "(e)'s vae_decoder_bytes is the sum of them all)");
+        require(ledger.vae_decoder_max_operand_bytes < ledger.vae_decoder_bytes,
+                "a single operand of the decode table cannot be the whole table: peak bound " +
+                    std::to_string(ledger.vae_decoder_max_operand_bytes) + " bytes vs the billed " +
+                    std::to_string(ledger.vae_decoder_bytes) + " bytes");
+        // The closed forms against the bound objects, as one three-way seam: the binder's high-water over EVERY
+        // object it bound can only be the wider of the top-level closed form and one MLP operand if the shapes
+        // the container stores are the shapes the dims say (bind_dit refuses otherwise, and this is whether that
+        // refusal is what its wording claims). An artifact that stored a wider operand than the closed form
+        // would have had its reservation under-book it, which is the class of hole this ledger exists to close.
+        const std::uint64_t want_block_role = fp8_bytes(static_cast<std::uint64_t>(d.intermediate), d.hidden);
+        require_eq(dit.max_block_object_bytes, want_block_role,
+                   "one block's widest single stored role is the widest of its nine, an FP8 MLP operand");
+        const std::uint64_t want_top_role = dit_top_level_max_object_bytes(dit.dims);
+        require_eq(dit.max_object_bytes,
+                   want_top_role > dit.max_block_object_bytes ? want_top_role : dit.max_block_object_bytes,
+                   "dit.max_object_bytes against the closed form dit_top_level_max_object_bytes(dims) the peak "
+                   "arms take (the nine resident top-level operands, priced from the dims) and one bound MLP "
+                   "role: the container and the closed form have to agree, or the reservation clears a buffer "
+                   "the lane never uploads and misses one it does");
+        // ...and the property the whole term exists for, priced on the bound artifact: the reservation the
+        // admission books clears EVERY single device buffer the job's own scope hands Buf::alloc, including the
+        // weight uploads no activation arm reaches. At the 256 floor, where no decode plane comes near the
+        // weight buffers, that is the difference between a job that fails at its first allocation and a job that
+        // silently asks the driver for bytes the admission never booked -- the deployed late-OOM class.
+        {
+            struct Arm {
+                std::uint64_t bytes;
+                const char* what;
+            };
+            const Arm arms[] = {
+                {dit.max_object_bytes, "the resident top-level group's widest stored operand (dit.max_object_bytes)"},
+                {dit.max_block_object_bytes, "one FP8 MLP role of a streamed block"},
+                {ledger.block_slot_bytes, "one CopyLane block slot, allocated as one Buf of the whole block plan"},
+                {ledger.vae_decoder_max_operand_bytes, "the decode graph's widest operand uploaded by name"},
+            };
+            const ImageDeviceNeedRequest floor_req{
+                .geometry        = ImageGeometry::derive(256, 256),
+                .dims            = dit.dims,
+                .text_tokens     = 32,
+                .blocks_resident = kImageResidentBlocks,
+                .vae             = vae.topology,
+                .resident        = ledger,
+            };
+            const ImageDeviceNeed floor_need = image_device_need(floor_req);
+            for (const Arm& arm : arms) {
+                require_nonzero(arm.bytes, arm.what);
+                require(floor_need.predicted_peak >= arm.bytes,
+                        std::string("the committed reservation is below a buffer the lane allocates: ") +
+                            arm.what + " is " + std::to_string(arm.bytes) + " bytes (" +
+                            std::to_string(arm.bytes / (1024ULL * 1024ULL)) + " MiB) but predicted_peak is " +
+                            std::to_string(floor_need.predicted_peak) + " bytes (" +
+                            std::to_string(floor_need.predicted_peak / (1024ULL * 1024ULL)) +
+                            " MiB): the peak has no arm for it, so the job asks the driver for bytes the "
+                            "admission never booked and the under-bill guard at the site never sees an observe");
+                report(arm.what, arm.bytes);
+            }
+            // The unbilled bound moves no admission figure on the real artifact either: what the resident term
+            // bills is the inventory plus one slot per resident block, field by field, and the operand above is
+            // in none of them ((g) pins the inventory's five fields, so a bound that joined them fails there).
+            require_eq(floor_need.resident_weights,
+                       ledger.inventory_bytes() +
+                           static_cast<std::uint64_t>(kImageResidentBlocks) * ledger.block_slot_bytes,
+                       "resident_weights is the inventory plus a slot per resident block, with no peak bound "
+                       "inside it");
+            std::cout << "  256-floor reservation: " << floor_need.predicted_peak << " bytes ("
+                      << (floor_need.predicted_peak / (1024ULL * 1024ULL)) << " MiB) clears all four weight "
+                      << "buffers the lane uploads\n";
         }
 
         std::cout << "image resident-ledger gate passed: dit_top=" << ledger.dit_top_level_bytes
