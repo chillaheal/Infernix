@@ -83,6 +83,18 @@ struct Case {
     // site), so every row below runs the guard as it measures.
     std::uint64_t certified_predicted_mib = 0;
     std::uint64_t certified_measured_mib  = 0;
+    // THE LOOP-WINNER ROW's prompt length (fix round 3, Open A). Zero means kTextTokens, the certified shape.
+    // The certified family's prompts are all 8 rows (plus a reference's pad rows), so EVERY certified row is a
+    // DECODE winner: the longest joint sequence among them is s_max 16,392 at 2048 against the loop arm's
+    // 98,304-row threshold there, and 6,400 on the edit row against 13,824 at 768. The loop's site -- the
+    // reservation handed to the loop's widest Buf, src/models/qwen_image/image_pipeline.cu:949-958 -- is
+    // therefore unreachable from a row that only sets the canvas, and a row that sets this field is what makes
+    // it a gate: the ledger's max becomes one of the loop's three sMlp planes and the claim must read "loop".
+    std::uint32_t text_tokens = 0;
+    // The row's committed peak in BYTES, pinned. The MiB pins above cannot express it: the shape this round
+    // certifies is 208,404,480 bytes (198.75 MiB), and 0 in the MiB fields means "unpinned", so the byte pin
+    // is the field that freezes the arm the handover is priced from. 0 = unpinned.
+    std::uint64_t certified_peak_bytes = 0;
 };
 
 void require(bool condition, const std::string& message) {
@@ -160,11 +172,14 @@ int main() {
         // that charge bills four decode planes where the route allocates three, and the pins are back on the
         // certifications above with it.
         //
-        // What the rows newly exercise is the handover: run_image_job refuses, from inside the decode, a
-        // stage plane LARGER than the reservation the caller handed it, so a ledger arm that narrows under a
-        // site fails on the row that measures it rather than in production. The peak of every row here is the
-        // decode's plane (288 * W * H * 2, the widest single plane of the up chain), which is the buffer the
-        // deployed 2048 job died asking for.
+        // What the rows newly exercise is the handover: run_image_job refuses, at the site, a plane LARGER than
+        // the reservation the caller handed it (the decode's graph, and the loop's widest Buf from round 2), so a
+        // ledger arm that narrows under a site fails on the row that measures it rather than in production. The
+        // peak of every CERTIFIED row here is the decode's plane (288 * W * H * 2, the widest single plane of the
+        // up chain), which is the buffer the deployed 2048 job died asking for -- with ONE exception, the
+        // loop-winner row at the end of the table, which names its own prompt length, wins the max with one of
+        // the loop's three sMlp planes, and pins the claim as "loop" (Case::text_tokens, Case::certified_peak_bytes
+        // and the site-agreement check beside the row's measured peak).
         //
         // STATED PLAINLY, because this is a freeze and not a reproduction: this suite was NOT run to confirm
         // the pins -- it answers 77 (skip) while the live serve holds the card, and the serve is running by
@@ -210,6 +225,24 @@ int main() {
             {1792, 0, 0, 0, "certified 1792", false, 0, 9951},
             {2016, 0, 0, 0, "certified 2016", false, 13548, 12295},
             {2048, 0, 0, 0, "certified 2048", false, 13869, 12653},
+            // THE LOOP-WINNER ROW (fix round 3, Open A): an 8,224-row prompt at the 256 floor, so s_max =
+            // 8,224 + 256 = 8,480 rows, above the 1,536-row threshold at this canvas. The ledger's max is then
+            // one of the loop's three sMlp planes -- 8,480 * 12288 * 2 = 208,404,480 bytes (198.75 MiB), pinned
+            // below in bytes -- wider than the widest plane of the decode at this canvas (the 1152-channel mid
+            // stage at 1152 * 256 * 256 * 2 = 150,994,944 bytes), and the claim this row asserts must read
+            // "loop". This is the GATE for the handover round 2 added: delete peak_res.observe(smlp_plane) and
+            // peak_res.take(...) at image_pipeline.cu:951-952 and the lane allocates a FOURTH plane of that size
+            // that no term of total() bills -- the under-bill of exactly the arm, the deployed late-OOM class --
+            // and no other row here moves, because none of them reaches the loop's site.
+            //
+            // Its measured side is UNPINNED, the only row of this table that is, and the reason is stated
+            // rather than hidden: the suite has never run this shape. Round 3 added it and was compiled-not-run
+            // (the live serve, PID 5584, holds the card by instruction), so there is no sanctioned run whose
+            // stdout names a high-water to copy. Task 5's free-card window records it here -- the row prints
+            // its own measured figure -- and the two relational bounds below (measured must not outgrow the
+            // prediction; the prediction must clear it by the serving layer's 512 MiB) govern it until then.
+            {256, 0, 0, 0, "the loop-winner row: the 256 floor with an 8,224-row joint sequence", false,
+             0, 0, 8224, 208404480ULL},
         };
 
         cudaStream_t stream = nullptr;
@@ -221,7 +254,12 @@ int main() {
             const ImageGeometry geom =
                 ImageGeometry::derive(c.side_h != 0 ? c.side_h : c.side, c.side);
             ImageJobInputs      inputs;
-            inputs.prompt_embeds = zero_bits(static_cast<std::size_t>(kTextTokens) * dit.dims.hidden);
+            // The prompt's kept rows. Every certified row takes the default; the loop-winner row names its own
+            // (Case::text_tokens), because the loop's site is only reachable on a long joint sequence. The
+            // ledger sizes the SAME sequence the job builds, so the row below reads it back from
+            // prompt_embeds, exactly as it does for a reference's pad rows.
+            const std::uint32_t tp = c.text_tokens != 0U ? c.text_tokens : kTextTokens;
+            inputs.prompt_embeds = zero_bits(static_cast<std::size_t>(tp) * dit.dims.hidden);
             inputs.latents_mean  = denorm.mean;
             inputs.latents_std   = denorm.std;
             inputs.height_px     = geom.height;
@@ -240,11 +278,11 @@ int main() {
                 // image-pad mask: one set bit per 2x2 group of reference latents, in the kept prompt rows
                 // (the job appends the target's own slots itself). The mask carries exactly one byte per
                 // kept row (run_image_job throws otherwise), so the prompt grows by the pad rows rather
-                // than the mask shrinking to them: kTextTokens text rows, then one set bit per 2x2 group.
+                // than the mask shrinking to them: the row's own text rows (tp), then one set bit per 2x2 group.
                 const std::size_t pads = static_cast<std::size_t>(ref.tokens) / 4ULL;
-                inputs.prompt_embeds = zero_bits((static_cast<std::size_t>(kTextTokens) + pads) *
+                inputs.prompt_embeds = zero_bits((static_cast<std::size_t>(tp) + pads) *
                                                  dit.dims.hidden);
-                inputs.prompt_image_pad_mask.assign(static_cast<std::size_t>(kTextTokens), 0U);
+                inputs.prompt_image_pad_mask.assign(static_cast<std::size_t>(tp), 0U);
                 inputs.prompt_image_pad_mask.insert(inputs.prompt_image_pad_mask.end(), pads, 1U);
             }
             if (c.neg_tokens != 0) {
@@ -313,12 +351,18 @@ int main() {
             // mechanism no host suite can see: delete the handover and every ledger figure stays right while the
             // lane hoards the reservation beside the work, unbilled and unread, and the deployed late-OOM class
             // comes back. So the job publishes what became of it (image_pipeline.h, last_peak_claim) and every
-            // row asserts it: the bytes the caller handed in, claimed by the site the ledger priced. The site is
-            // the decode's on this whole family -- the peak is 288 * W * H * 2 on the shipped decoder (the
-            // deployed 2304 MiB at 2048), and the loop's plane wins only above s_max = H*W / 42.667 rows, which
-            // the widest joint sequence here (the 1024^2-reference edit row, s_max 6400 at a 768 canvas) does not
-            // reach. The loop's site is pinned on the host, where the ledger's own s_max is on hand
-            // (tests/test_image_device_need.cpp). STATED PLAINLY: this suite answers 77 while the live serve
+            // row asserts it: the bytes the caller handed in, claimed by the site the ledger priced. THE SITE
+            // AGREEMENT IS A MEASUREMENT, NOT A CONSTANT (fix round 3, Open A): the claim is compared
+            // against need.predicted_peak_site, the ledger's own record of the arm that won the max, so the row
+            // fails when the lane hands the reservation to a site the price was not for. Round 2 compared it to
+            // the literal "decode", which made the loop's site unreachable from this suite -- the reviewer
+            // deleted the loop's observe+take and every row stayed green, because no row of the certified
+            // family can produce "loop": the peak there is 288 * W * H * 2 on the shipped decoder (the deployed
+            // 2304 MiB at 2048), and the loop's plane wins only above s_max = H*W / 42.667 rows, which the
+            // longest certified sequence reaches at 16,392 at 2048 (threshold 98,304) and 6,400 at 768 (13,824).
+            // The Case::text_tokens row below is the row that does: 8,480 rows at the 256 floor, above the
+            // 1,536-row threshold there, so its claim must read "loop" and its peak is pinned in bytes.
+            // STATED PLAINLY: this suite answers 77 while the live serve
             // holds the card, so the check below is Task 5's on its free-card window, placed here so that window
             // measures the handover and not only the numbers.
             const PeakClaim claim = last_peak_claim();
@@ -327,12 +371,27 @@ int main() {
                           << " bytes; the caller handed the job " << peak_bytes << "\n";
                 ++failures;
             }
-            if (!claim.claimed || std::string(claim.site) != "decode") {
+            const char* want_site =
+                need.predicted_peak_site == PeakClaimSite::kLoopPlane   ? "loop"
+              : need.predicted_peak_site == PeakClaimSite::kDecodePlane ? "decode"
+                                                                        : "none";
+            if (!claim.claimed || std::string(claim.site) != want_site) {
                 std::cout << "FAIL: " << c.what << " left the reservation "
                           << (claim.claimed ? std::string("claimed by ") + claim.site
                                             : std::string("UNCLAIMED (the handover is inert: the job holds the "
                                                           "peak beside the work, unbilled and unread)"))
-                          << ", and the peak of every certified row is a plane of the decode\n";
+                          << ", while the ledger priced the peak as a plane of " << want_site
+                          << " (predicted_peak_site, image_device_need.h): the bytes the admission booked must "
+                             "be handed to the site that won, and only that site\n";
+                ++failures;
+            }
+            // The byte pin. "none" above is a failure of the LEDGER (an arm won the max with no handover, so the
+            // job allocates the peak as a buffer no term bills), not of the lane: the sweep in
+            // tests/test_image_device_need.cpp owns that assertion on every certified canvas.
+            if (c.certified_peak_bytes != 0ULL && peak_bytes != c.certified_peak_bytes) {
+                std::cout << "FAIL: " << c.what << " priced a peak of " << peak_bytes
+                          << " bytes; the row's certified single buffer is " << c.certified_peak_bytes
+                          << " bytes\n";
                 ++failures;
             }
             const std::uint64_t mib      = 1024ULL * 1024ULL;

@@ -1512,6 +1512,156 @@ bool any_file_names(const std::vector<std::string>& dir_paths, const std::vector
     return false;
 }
 
+// THE LOOP SITE REFUSES ITS OWN PLANE BEFORE THE FIRST STEP (fix round 3, Open B). Round 2 gave the loop's
+// widest Buf the reservation, and the re-review found the guard over it running only at
+// image_pipeline.cu:1464 -- after every step and the whole decode. On a row whose loop plane is over the
+// reservation the lane allocates the fourth plane, runs its 40 steps (the deployed row: ~17 minutes), and
+// throws only then, as a FAILED job: the class the plan exists to kill, in its own words "a job that cannot
+// pay for its own peak now fails in the first second instead of the last". The site's order is asserted two
+// ways, because the site is CUDA-only: the machine driven in the pipeline's statement order with a counter
+// only the loop advances, and the file itself, read and ordered.
+static void test_the_loop_site_refuses_its_own_plane_before_the_first_step() {
+    const std::uint64_t MiB = 1024ULL * 1024ULL;
+    char plane_storage = '\0';
+    void* const plane  = &plane_storage;
+    const std::size_t loop_plane = 208404480ULL;  // 8,480 rows * 12288 * 2, the row pinned above
+
+    // 1. THE MACHINE, IN THE PIPELINE'S ORDER. image_pipeline.cu:950-955 is observe, take, and the two
+    // sibling allocs; the DiT loop opens at :1255-1256. An over-sized loop plane (the ledger's s_max model
+    // falling under the pipeline's layout.expanded_len, image_pipeline.cu:706/711 -- a negative prompt with
+    // fewer pad rows than the positive's is the reviewer's case) must be refused at the site.
+    qi::PeakReservation over;
+    over.reserve(plane, loop_plane);                    // the bytes the admission booked
+    const std::size_t over_sized = loop_plane + MiB;    // what the lane's sMlp plane really is
+    over.observe(over_sized);
+    check(over.take(over_sized, qi::PeakClaimSite::kLoopPlane) == nullptr,
+          "an over-sized loop plane is NOT served from the reservation: the lane would allocate a fourth "
+          "plane of that size that no term of total() bills",
+          "reservation " + std::to_string(loop_plane) + " bytes, plane " +
+              std::to_string(over_sized) + " bytes, served from the reservation");
+    int  steps_run = 0;
+    bool refused   = false;
+    try {
+        over.require_accounted();                                  // the loop site's refusal
+        for (int i = 0; i < 40; ++i) { ++steps_run; }               // the DiT loop, past the guard
+    } catch (const std::exception&) { refused = true; }
+    check(refused && steps_run == 0,
+          "the loop site refuses an over-sized plane with ZERO steps run: the job dies in the first second, "
+          "not 17 minutes in as a failed draw (the deployed row runs 40 steps)",
+          "refused " + std::to_string(refused) + ", steps run " + std::to_string(steps_run) +
+              " (want refused 1, steps 0)");
+
+    // The same machine where the plane FITS: the guard is a bound, not a ban on the loop site.
+    qi::PeakReservation fits;
+    fits.reserve(plane, loop_plane);
+    fits.observe(loop_plane);
+    int  fitted_steps = 0;
+    bool fitted_threw = false;
+    try {
+        fits.require_accounted();
+        for (int i = 0; i < 40; ++i) { ++fitted_steps; }
+    } catch (const std::exception&) { fitted_threw = true; }
+    check(!fitted_threw && fitted_steps == 40,
+          "a loop plane of exactly the reserved size is not refused, and the loop runs all 40 of its steps",
+          "threw " + std::to_string(fitted_threw) + ", steps " + std::to_string(fitted_steps));
+
+    // 2. THE ORDER, READ OUT OF THE SOURCE. No host test links image_pipeline.cu (CUDA-only), so the site's
+    // POSITION in the job is a fact about the file, and the file is read here. Three statements, in this
+    // order: the reservation's take at the loop site, the loop site's require_accounted(), the step loop's
+    // opening. Delete the second and the lane is back to refusing 17 minutes in, which this line catches.
+    const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
+    const auto find_line = [&pipe](const std::string& needle) -> std::size_t {
+        for (std::size_t i = 0; i < pipe.size(); ++i) {
+            if (pipe[i].find(needle) != std::string::npos) { return i + 1; }
+        }
+        return 0ULL;  // absent
+    };
+    const std::size_t take_at  = find_line("peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane)");
+    const std::size_t guard_at = find_line("peak_res.require_accounted()");
+    const std::size_t loop_at  = find_line("const std::size_t n_steps = inputs.timesteps.size();");
+    check(take_at != 0ULL && guard_at != 0ULL && loop_at != 0ULL && take_at < guard_at && guard_at < loop_at,
+          "the loop site's require_accounted() sits between the reservation's take (image_pipeline.cu:952) "
+          "and the DiT loop's opening (:1265 on this tree), so an unaffordable loop plane is refused before "
+          "the first step is issued, not after the last one",
+          "take at line " + std::to_string(take_at) + ", require_accounted at " +
+              std::to_string(guard_at) + ", the step loop at " + std::to_string(loop_at) +
+              " (want take < guard < loop; 0 = the statement is absent)");
+}
+
+// EVERY WINNING ARM OF THE PEAK HAS A SITE (fix round 3, Open C). The accepted rule that an UNCLAIMED
+// reservation with nothing above it is not a refusal (image_device_need.h:940-946) is safe only while a
+// row's winning arm always has a handover: an arm with no site is a buffer the job allocates that NO term of
+// total() bills -- an under-bill of the entire peak, the shape the deployed 2048 job died of. It holds today
+// by arithmetic the header proves in words (every unhandable arm is a strict fraction of the loop plane at
+// the same s_max: sD 4096/12288 = 1/3, rope 1/48, velocity 1/192, layout 1/6144, d_mod 65,536 B, d_tproj
+// 1,024 B, checked against tests/test_image_device_need.cpp:72-83 and image_weights.h:160). Words are not a
+// gate. The sweep asserts it over every certified canvas, with the reference and CFG variants, plus the
+// loop-winner rows the certified family does not contain (the certified prompts are all short, so every
+// certified row is a decode winner and an arm that lost its site would go unmeasured).
+static void test_every_peak_winner_has_a_site() {
+    struct Row {
+        std::uint32_t side, text, neg, ref, vision;
+        bool          with_vision;
+        const char*   what;
+    };
+    const std::uint32_t kRefTokens = 4096U;  // a 1024^2 reference, the cap the serving layer admits
+    const std::vector<Row> rows = {
+        // Every certified canvas of the cert suite's sweep, plain, on true CFG, and on a reference.
+        {256, 8, 0, 0, 0, false, "certified 256, plain"},
+        {256, 8, 8, 0, 0, false, "certified 256, true CFG"},
+        {256, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 256, with a 1024^2 reference"},
+        {512, 8, 0, 0, 0, false, "certified 512, plain"},
+        {512, 8, 8, 0, 0, false, "certified 512, true CFG"},
+        {512, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 512, with a 1024^2 reference"},
+        {768, 8, 0, 0, 0, false, "certified 768, plain"},
+        {768, 8, 8, 0, 0, false, "certified 768, true CFG"},
+        {768, 8 + kRefTokens / 4U, 0, kRefTokens, 1024, true, "certified 768, the edit route with the ViT lane"},
+        {1024, 8, 0, 0, 0, false, "certified 1024, plain"},
+        {1024, 8, 8, 0, 0, false, "certified 1024, true CFG"},
+        {1024, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 1024, with a 1024^2 reference"},
+        {1280, 8, 0, 0, 0, false, "certified 1280, plain"},
+        {1280, 8, 8, 0, 0, false, "certified 1280, true CFG"},
+        {1280, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 1280, with a 1024^2 reference"},
+        {1536, 8, 0, 0, 0, false, "certified 1536, plain"},
+        {1536, 8, 8, 0, 0, false, "certified 1536, true CFG"},
+        {1536, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 1536, with a 1024^2 reference"},
+        {1792, 8, 0, 0, 0, false, "certified 1792, plain"},
+        {1792, 8, 8, 0, 0, false, "certified 1792, true CFG"},
+        {1792, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 1792, with a 1024^2 reference"},
+        {2016, 8, 0, 0, 0, false, "certified 2016, plain"},
+        {2016, 8, 8, 0, 0, false, "certified 2016, true CFG"},
+        {2016, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 2016, with a 1024^2 reference"},
+        {2048, 8, 0, 0, 0, false, "certified 2048, plain"},
+        {2048, 8, 8, 0, 0, false, "certified 2048, true CFG"},
+        {2048, 8 + kRefTokens / 4U, 0, kRefTokens, 0, false, "certified 2048, with a 1024^2 reference"},
+        // The loop-winner family: s_max above canvas^2 / 42.667, which the certified prompts (8 rows) never
+        // reach at any canvas. These are the rows the loop's site exists for, and the ones an arm losing its
+        // site would hide in: 256 needs s_max > 1,536, 512 > 6,144, 768 > 13,824.
+        {256, 8224, 0, 0, 0, false, "the 256 floor with an 8,224-row prompt (s_max 8,480: the loop wins)"},
+        {256, 8, 8216, 0, 0, false, "the 256 floor with a long NEGATIVE prompt (the CFG s_max driver)"},
+        {256, 8 + kRefTokens / 4U, 0, kRefTokens, 1024, true,
+         "the 256 floor with a 1024^2 reference (s_max 5,384: the loop wins)"},
+        {512, 7168, 0, 0, 0, false, "the 512 canvas with a 7,168-row prompt (s_max 8,192: the loop wins)"},
+        {768, 12000, 0, 0, 0, false, "the 768 canvas with a 12,000-row prompt (s_max 14,304: the loop wins)"},
+    };
+    for (const auto& r : rows) {
+        const qi::ImageDeviceNeed n = need_struct(r.side, r.text, r.neg, r.ref, r.vision, r.with_vision);
+        const std::string where = std::string(r.what) + ": canvas " + std::to_string(r.side) +
+            ", text " + std::to_string(r.text) + ", neg " + std::to_string(r.neg) + ", ref " +
+            std::to_string(r.ref) + ", vision " + std::to_string(r.vision);
+        // The winner is named, and it is named as a site. kNone means the arm that won the max has no
+        // handover, so the job allocates the peak as a buffer no term bills: total() below the peak.
+        check(n.predicted_peak != 0ULL &&
+                  n.predicted_peak_site != qi::PeakClaimSite::kNone &&
+                  n.total() >= n.predicted_peak,
+              "every arm that can win the peak has a handover, so the job never holds an unbilled plane of "
+              "that size",
+              where + ": site " + std::to_string(static_cast<int>(n.predicted_peak_site)) +
+                  " (0 = kNone: the winner has no site), peak " + std::to_string(n.predicted_peak) +
+                  " bytes, total " + std::to_string(n.total()) + " bytes");
+    }
+}
+
 static void test_resident_ledger_citations_resolve_and_the_constant_is_gone() {
     // 1. object_device_bytes is where image_block_bytes' comment says it is: the citation that makes the
     //    scale-plane figure authoritative, not a guess the ledger made up.
@@ -1601,6 +1751,10 @@ int main() {
     test_reference_vae_encode_is_billed();
     test_predicted_peak_is_the_largest_single_allocation();
     test_peak_reservation_is_claimed_by_the_site_that_wins();
+    // Fix round 3: the loop site's refusal is at the site (Open B), and every arm that can win the peak is
+    // handed to a site (Open C). The order guard reads image_pipeline.cu, which no host test links.
+    test_the_loop_site_refuses_its_own_plane_before_the_first_step();
+    test_every_peak_winner_has_a_site();
     test_the_ledger_is_monotone_in_the_work_it_adds();
 
     // The review's failure case: the same target size with a reference must cost more than without.

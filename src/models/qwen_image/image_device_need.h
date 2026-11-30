@@ -938,11 +938,24 @@ struct PeakReservation {
     // graph, which is offered none; run_image_job refuses a zero peak before it allocates anything).
     //
     // An UNCLAIMED reservation with nothing above it is NOT a failure and is not refused: the peak is the max
-    // over the whole job, so on a row whose winning arm has no handover (the paragraph at predicted_peak) every
-    // buffer handed here is SMALLER than the bytes offered, nothing takes them, and the job's scope frees them.
-    // Refusing that row would kill a job the admission priced correctly, for a reason that has nothing to do
-    // with the site. That the CERTIFIED rows are the claimed case is what tests/test_image_device_need.cpp
-    // pins, from the shipped topology, on every row of the certified family.
+    // over the whole job, so on a row whose winning arm has a handover that it did not need (the paragraph at
+    // predicted_peak) every buffer handed here is SMALLER than the bytes offered, nothing takes them, and the
+    // job's scope frees them. Refusing that row would kill a job the admission priced correctly, for a reason
+    // that has nothing to do with the site. That the CERTIFIED rows are the claimed case is what
+    // tests/test_image_device_need.cpp pins, from the shipped topology, on every row of the certified family.
+    //
+    // What this rule CANNOT survive is a winning arm with no site at all: the job would allocate the peak as a
+    // buffer no term of total() bills, an under-bill of the whole peak, the deployed death's shape. The header
+    // argues that away in words (every arm with no handover is a strict fraction of the loop plane at the same
+    // s_max: sD 1/3, rope 1/48, velocity 1/192, layout 1/6144, d_mod 65,536 B, d_tproj 1,024 B), and an
+    // argument is not a gate, so the sweep in tests/test_image_device_need.cpp
+    // (test_every_peak_winner_has_a_site) asserts predicted_peak_site != kNone over every certified canvas with
+    // its reference and CFG variants plus the loop-winner rows. An arm that becomes the winner without gaining
+    // a site fails THAT suite, not a production job.
+    //
+    // Called at BOTH sites, in the first second of each: the loop's planes from image_pipeline.cu (fix round 3,
+    // Open B, immediately after the three sMlp allocs and before the step loop) and the decode's planes from
+    // VaeGraph::require_peak_reservation_accounted() before the graph runs.
     void require_accounted() const {
         if (bytes == 0) { return; }  // no reservation on this route
         if (largest_alloc > bytes) {

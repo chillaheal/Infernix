@@ -953,6 +953,16 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     b_gate.alloc(smlp_plane);
     b_hidden.alloc(smlp_plane);
     if (d_proj == nullptr) { b_proj.alloc(smlp_plane); }
+    // THE REFUSAL AT THE SITE (fix round 3, Open B). Round 2 observed this plane and handed its bytes, but the
+    // only require_accounted() was the graph's, at the end of the decode: on a row whose loop plane is over the
+    // reservation -- the ledger's s_max model (image_device_need.h:458-464, one vision_tokens field for both
+    // passes, disclosed at :536-546) falling under this function's layout.expanded_len (:706, sMlp :711), the
+    // reviewer's case being a negative prompt with fewer pad rows than the positive's -- the lane allocated the
+    // fourth plane, ran every step (the deployed row: 40 steps, ~17 minutes) and threw only then, as a FAILED
+    // job. Here is the first second: the same arithmetic the graph runs at its own site, no CUDA call, before
+    // the per-step buffers, before the loop, before the first step is issued. The graph's guard stays: it
+    // accounts for the decode's planes, which are not visible from here.
+    peak_res.require_accounted();
     ws.dproj   = d_proj != nullptr ? d_proj : b_proj.d;
     ws.dgate   = b_gate.d;
     ws.dhidden = b_hidden.d;
