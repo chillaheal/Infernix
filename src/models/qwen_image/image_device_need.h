@@ -741,7 +741,10 @@ struct ImageDeviceNeed {
     // no merger width and no fc shapes, so this term could not price them if it wanted to, and it does
     // not. They are resident WEIGHT bytes, not activations, and they are billed by the resident term:
     // every bound vision/* object falls into ResidentLedger::unmodeled_bytes (image_weights.h,
-    // kImageResidentUnmodeledBytes), the one resident figure the plan concedes is a measured residual
+    // kImageResidentUnmodeledBytes) -- by construction, not by measurement: the stamp is the retired
+    // 3072 MiB calibration LESS the four enumerated fields (the derivation table above that constant),
+    // so every resident byte the ledger does not name, the merger and prelude weights included, sits
+    // inside it. It is also the one resident figure the plan concedes is a measured residual
     // rather than an artifact geometry -- ResidentLedger models the DiT top-level operands, the block
     // slot, the VAE decoder and encoder and the text tower, and has no vision field. Billing them here too
     // would charge them twice AND move the frozen certified_predicted_mib of the cert's edit row, which is
@@ -769,8 +772,9 @@ struct ImageDeviceNeed {
         // round removed. The lane's bytes are vision_peak's, which total() sums, and the peak's safety
         // direction does not depend on them: run_vision_tower refuses a plane above
         // kVisionWorstReferencePatches before it allocates (require_patches_within_vision_ledger), and on
-        // the shipped lane the widest tower plane at that ceiling is 8192 * 4304 * 2 = 70,524,928 bytes
-        // = 67 MiB. (It said 34 MiB here until the whole-branch review: the product was halved.)
+        // the shipped lane the widest tower plane at that ceiling is 8192 * 4304 * 2 = 70,516,736 bytes
+        // = 67 MiB. (It said 34 MiB here until the whole-branch review, which read the product as
+        // 70,524,928; the true product is this one. Halved it had been, and mis-multiplied.)
         need.vision_peak =
             11ULL * p * vh * kImageElementBytes +                             // the eleven live planes
             p * vmlp * kImageElementBytes +                                    // d_up
