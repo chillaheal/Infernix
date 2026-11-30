@@ -56,7 +56,7 @@ struct Case {
     // never captured, as disclosed in the task report, so the claim stops at the two logs that are there.
     //
     // The first five rows pin the MEASURED side only. Their high-water is the 2026-10-23 certification
-    // recorded in .agent/STATE.md:861-862 (1845/2746/2760/2751/4007) and it still reproduces exactly on
+    // recorded in .agent/STATE.md:1296 (1845/2746/2760/2751/4007) and it still reproduces exactly on
     // this build, so the footprint is frozen there. Their predicted side was recorded by the same older
     // run (4570/5921/5935/5925/7812) and the current inventory computes 432-1728 MiB less for those five
     // canvases; that number was never in the plan's certified table, so pinning it would freeze a stale
@@ -178,7 +178,7 @@ int main() {
         //
         // The predicted side moved on four rows and those are re-pinned beside their rows: +2 to +4 MiB on the
         // canvas-scaled 1024x1152 / 2016 / 2048 (the seven-term ledger Tasks 1-2 landed) and +1229 MiB on the
-        // edit route, where the new seventh term reference_encode_peak is what moved.
+        // edit route, 1028 MiB of it the new seventh term reference_encode_peak (see the block under the rows).
         //
         // What the rows newly exercise is the handover: run_image_job refuses, at the site, a plane LARGER than
         // the reservation the caller handed it (the decode's graph, and the loop's widest Buf from round 2), so a
@@ -196,7 +196,7 @@ int main() {
         // there is a finding about the pipeline's allocation order, not a pin to edit.
         const std::vector<Case> cases = {
             // The measured high-water of these five rows is the 2026-10-23 certification in
-            // .agent/STATE.md:861-862, copied verbatim (1845/2746/2760/2751/4007). The predicted side stays
+            // .agent/STATE.md:1296, copied verbatim (1845/2746/2760/2751/4007). The predicted side stays
             // unpinned there for the reason above; the floor gate (measured + 512 MiB) bounds it from below.
             {512, 0, 0, 0, "the certified route", false, 0, 1845},
             {768, 0, 0, 0, "the chat default", false, 0, 2746},
