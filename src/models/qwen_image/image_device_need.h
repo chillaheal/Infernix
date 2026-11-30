@@ -54,7 +54,8 @@ inline constexpr std::uint32_t kImageResidentBlocks = 2;
 // (the rope arm of the peak, and the rope_and_tables term) reads it.
 //
 // The upload is 2 bytes a FLOAT on the device: drot.alloc(bits.size() * 2) over bits_of(rot), where rot is
-// S * this many floats (image_pipeline.cu, the rope build), i.e. 4 bytes per row per float of row width.
+// S * this many floats (image_pipeline.cu:851), so the buffer is 2 * this many = 256 bytes a row: two bytes
+// per float of row width, not four. bits_of gives exactly one uint16_t per element (image_device_util.h:47-51).
 inline constexpr std::uint64_t kRopeC64HeadRowFloats = 128;
 
 // Which site the committed reservation's ONE claim went to, and which arm of the peak's list won the max: the
@@ -649,17 +650,20 @@ struct ImageDeviceNeed {
     need.rope_and_tables =
         (s_pos + s_neg) * 64ULL * 2ULL * kImageElementBytes + 5ULL * d * kImageElementBytes;
     // The single largest rope allocation: the joint table drot, uploaded as drot.alloc(bits.size() * 2)
-    // over bits_of(rot), where rot is S * kRopeC64HeadRowFloats floats -- two bytes a float, so FOUR bytes
-    // per float of row width (image_pipeline.cu:851 on the edit route, :858 on the text-to-image route;
-    // drot_neg at :867 is the same shape on its own pass). The peak's arm, priced at the site.
+    // over bits_of(rot), where rot is S * kRopeC64HeadRowFloats floats. bits_of gives ONE uint16_t per float
+    // (image_device_util.h:47-51), so the buffer is TWO bytes a float: kRopeC64HeadRowFloats floats a row is
+    // 256 bytes a row (image_pipeline.cu:851 on the edit route, image_pipeline.cu:858 on the text-to-image
+    // route; drot_neg at image_pipeline.cu:867 and image_pipeline.cu:877 is the same shape on its own pass).
+    // The gate at image_pipeline.cu:544-545 is what pins kRopeC64HeadRowFloats to the width the upload
+    // really carries. The peak's arm, priced at the site.
     //
-    // It is stated at the site and not at the term above, and the difference is disclosed rather than
-    // fixed here: rope_and_tables bills 64 * 2 * kImageElementBytes = 256 bytes a row, where the upload is
-    // 128 floats * 2 bytes = 512. The plan's Global Constraints freeze that term ("verified against
-    // image_pipeline.cu:851 and image_pipeline.cu:858"), so it is left exactly as it is and the 256-vs-512
-    // gap is carried as a deferred item for the whole-branch review. The peak, which is the arm that has to
-    // clear the site, is not frozen and is priced at 512.
-    take(s_max * kRopeC64HeadRowFloats * 4ULL);
+    // The plan's Global Constraints freeze the rope_and_tables term, and it is exact for what it bills:
+    // 64 * 2 * kImageElementBytes = 256 bytes a row, against an upload of 128 floats * 2 bytes = 256 bytes a
+    // row. The comment here used to claim the term billed 256 where the site uploaded 512, and priced the
+    // peak's arm at 512 on that reading; both were wrong by a factor of two, in the over-bill's direction,
+    // and the whole-branch review caught it. The arm is now the site's own number, and the term is untouched
+    // as the plan ruled.
+    take(s_max * kRopeC64HeadRowFloats * 2ULL);
     // The widest decoder stage: `planes` full planes at the stage's working side. Each up-stage
     // doubles the side before its widest planes exist, so the late low-channel stages dominate.
     std::uint64_t hl = req.geometry.hl, wl = req.geometry.wl;
@@ -697,14 +701,17 @@ struct ImageDeviceNeed {
                                        kImageElementBytes;
     if (final_planes > need.vae_peak) { need.vae_peak = final_planes; }
     // The decoder's norm_out + conv_out tail, at the artifact's own final_channels. Stated as the pair the
-    // tail keeps live (drms' 144-wide planes at image_pipeline.cu:1472 with conv_out's 4-wide fin at :1476),
-    // which is the widest the tail reaches: the graph never allocates a single Buf this wide, so this arm is
-    // above every Buf of the tail and is never the arm the decode claims from the reservation.
-    take(final_planes, PeakClaimSite::kDecodePlane);
+    // tail keeps live (drms' final_in-wide planes at image_pipeline.cu:1472 with conv_out's 4-wide fin at
+    // image_pipeline.cu:1476), which is the widest the tail reaches: the graph never allocates a single Buf
+    // this wide, so this arm is above every Buf of the tail and is never the arm the decode claims from the
+    // reservation. It carries no claim site for exactly that reason: an arm nothing hands the reservation to
+    // must not be able to win the peak as an unbilled buffer, and
+    // tests/test_image_device_need.cpp (test_every_peak_winner_has_a_site) is the gate that keeps it honest.
+    take(final_planes);
 
-    // The ViT lane runs inside the same interlude as the DiT loop, before it: peak == one block's
-    // roles + the per-item activation + one merger (vision_tower.h:15), and vision_tower.cu:207-232
-    // really does hold the whole live set across the block loop -- eleven planes at
+    // The ViT lane runs inside the same interlude as the DiT loop, before it. What THIS term bills is the
+    // per-item ACTIVATION set plus ONE BLOCK'S operand set: vision_tower.cu:207-232 really does hold the
+    // whole live set across the block loop -- eleven planes at
     // [hidden, patches], one at [intermediate, patches], the patch input, three int32/float index
     // planes and the merger output -- every one of them a Buf sized from the CALLER's patch count and
     // freed by RAII before the call returns. So the lane costs the plane this job actually runs:
@@ -724,6 +731,22 @@ struct ImageDeviceNeed {
     // check_image_device_need_request refuses an admission that declares one, so the price can never
     // fall under what the tower will be handed -- a serve that ran the tower over a wider plane than it
     // admitted gets a refusal, not an OOM of the resident LLM.
+    //
+    // WHAT THIS TERM DOES NOT BILL, and where those bytes are instead: the merger operands, and the
+    // prelude's. The tower keeps six merger operands live for the whole merger call -- norm_weight,
+    // norm_bias, fc1, fc1_bias, fc2, fc2_bias (vision_tower.cu:269-274), fc1 at [merger_width,
+    // merger_width] and fc2 at [out_hidden, merger_width] with merger_width == merge * merge * hidden ==
+    // 4608 on the shipped shape, roughly 21 MB + 19 MB -- and the prelude uploads patch_embedding,
+    // patch_embedding_bias and position_embedding (vision_tower.cu:246-248). VisionLaneDims above carries
+    // no merger width and no fc shapes, so this term could not price them if it wanted to, and it does
+    // not. They are resident WEIGHT bytes, not activations, and they are billed by the resident term:
+    // every bound vision/* object falls into ResidentLedger::unmodeled_bytes (image_weights.h,
+    // kImageResidentUnmodeledBytes), the one resident figure the plan concedes is a measured residual
+    // rather than an artifact geometry -- ResidentLedger models the DiT top-level operands, the block
+    // slot, the VAE decoder and encoder and the text tower, and has no vision field. Billing them here too
+    // would charge them twice AND move the frozen certified_predicted_mib of the cert's edit row, which is
+    // a falsification gate rather than a number to accommodate a change. That their coverage is a stamp
+    // and not a derived figure is the real weakness here, and it is disclosed, not papered over.
     //
     // Sequential with the decode, so the lane is SUMMED like vae_peak, never maxed against it.
     if (req.vision.hidden != 0) {
@@ -746,7 +769,8 @@ struct ImageDeviceNeed {
         // round removed. The lane's bytes are vision_peak's, which total() sums, and the peak's safety
         // direction does not depend on them: run_vision_tower refuses a plane above
         // kVisionWorstReferencePatches before it allocates (require_patches_within_vision_ledger), and on
-        // the shipped lane the widest tower plane is 8192 * 4304 * 2 = 34 MiB at that ceiling.
+        // the shipped lane the widest tower plane at that ceiling is 8192 * 4304 * 2 = 70,524,928 bytes
+        // = 67 MiB. (It said 34 MiB here until the whole-branch review: the product was halved.)
         need.vision_peak =
             11ULL * p * vh * kImageElementBytes +                             // the eleven live planes
             p * vmlp * kImageElementBytes +                                    // d_up

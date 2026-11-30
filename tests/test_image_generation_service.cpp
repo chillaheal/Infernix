@@ -2004,10 +2004,11 @@ int main() {
             take(geom.tokens * cin * qi::kImageElementBytes);
             take(4ULL * d * qi::kImageElementBytes);
             take(cin * geom.hl * geom.wl * qi::kImageElementBytes);   // d_vae, the latent the decode is handed
-            // The joint rope table: drot.alloc(bits.size() * 2) over bits_of(rot) of S * 128 floats, so 4
-            // bytes per float of row width (image_pipeline.cu:851, :858), at the constant the pipeline's own
-            // rope gate compares against.
-            take(s_max * qi::kRopeC64HeadRowFloats * 4ULL);
+            // The joint rope table: drot.alloc(bits.size() * 2) over bits_of(rot) of S * 128 floats, so 2
+            // bytes per float of row width (image_pipeline.cu:851 edit route, image_pipeline.cu:858
+            // text-to-image route, and bits_of gives exactly one uint16_t per element at
+            // image_device_util.h:47-51), at the constant the pipeline's own rope gate compares against.
+            take(s_max * qi::kRopeC64HeadRowFloats * 2ULL);
             return peak;
         };
 

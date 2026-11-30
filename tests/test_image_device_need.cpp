@@ -1111,10 +1111,11 @@ std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_
         {"one text stage [text, D] (d_pe image_pipeline.cu:1013, d_txt image_pipeline.cu:997)",
          bf16(static_cast<std::uint64_t>(text) * d)},
         {"d_vae, the latent the decode is handed (Cin*Hl*Wl, image_pipeline.cu:1392-1396)", bf16(all_img * cin)},
-        {"the joint rope table drot: bits_of(rot) over S * 128 floats uploaded as bits.size() * 2 = 4 bytes "
-         "per float of row width (image_pipeline.cu:851 edit route, :858 text-to-image route; the reservation "
-         "is allocated beside it, at :827-828)",
-         s_max * qi::kRopeC64HeadRowFloats * 4ULL},
+        {"the joint rope table drot: bits_of(rot) over S * 128 floats uploaded as bits.size() * 2, so TWO "
+         "bytes per float of row width (image_pipeline.cu:851 edit route, image_pipeline.cu:858 "
+         "text-to-image route; bits_of gives exactly one uint16_t per element at image_device_util.h:47-51); "
+         "the reservation is allocated beside it, at image_pipeline.cu:827-828",
+         s_max * qi::kRopeC64HeadRowFloats * 2ULL},
         {"the shared device constants d_ones, d_zeros, d_tnorm, each 2*D elements (image_pipeline.cu:787-796)",
          bf16(2ULL * d)},
         {"one I32 [S,1,1,1] layout array, 4 bytes a row (upload_layout, image_pipeline.cu:924-927)", s_max * 4ULL},
@@ -1724,63 +1725,69 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     {279, 279, "void* chan = alloc(tot * 2);"},
     // src/models/qwen_image/artifact_constants.h:84
     {378, 381, "dresnet("},
-    // src/models/qwen_image/image_device_need.h:377, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+5 more)
+    // src/models/qwen_image/image_device_need.h:378, src/models/qwen_image/image_device_need.h:480, src/models/qwen_image/image_device_need.h:672, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+6 more)
     {384, 384, "void* xup = alloc("},
-    // src/models/qwen_image/image_device_need.h:378, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+5 more)
+    // src/models/qwen_image/image_device_need.h:379, src/models/qwen_image/image_device_need.h:480, src/models/qwen_image/image_device_need.h:672, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+5 more)
     {388, 388, "void* sc = alloc("},
-    // src/models/qwen_image/image_device_need.h:378, src/models/qwen_image/image_device_need.h:479, src/models/qwen_image/image_device_need.h:668, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+3 more)
+    // src/models/qwen_image/image_device_need.h:379, src/models/qwen_image/image_device_need.h:480, src/models/qwen_image/image_device_need.h:672, tests/models/qwen_image/test_image_need_ledger_real.cu:170 (+3 more)
     {392, 392, "void* tfin = alloc("},
+    // src/models/qwen_image/image_device_need.h:657
+    {544, 545, "rope_row_floats(dit.rope) != kRopeC64HeadRowFloats"},
     // src/models/qwen_image/image_device_need.h:9
     {634, 634, "const std::size_t all_img = ref_tokens + img_tokens;"},
-    // src/models/qwen_image/image_device_need.h:534
+    // src/models/qwen_image/image_device_need.h:535
     {693, 693, "neg_edit = use_cfg;"},
-    // src/models/qwen_image/image_device_need.h:542
+    // src/models/qwen_image/image_device_need.h:543
     {700, 700, "layout_neg = build_joint_layout(dit.rope, mask_neg, shapes);"},
-    // tests/test_image_device_need.cpp:1542
+    // tests/test_image_device_need.cpp:1543
     {714, 714, "if (layout.expanded_len < static_cast<long long>(img_tokens)) {"},
-    // src/models/qwen_image/image_device_need.h:541
+    // src/models/qwen_image/image_device_need.h:542
     {720, 720, "S_neg = neg_edit ? static_cast<std::size_t>(layout_neg.expanded_len) : 0;"},
     // src/models/qwen_image/image_device_need.h:8
     {723, 724, "const std::size_t sD = s_max * D, sMlp = s_max * mlp0;"},
-    // src/models/qwen_image/image_weights.cpp:807, tests/test_image_device_need.cpp:2100
+    // src/models/qwen_image/image_weights.cpp:807, tests/test_image_device_need.cpp:2092
     {765, 768, "dit.blocks[0].q,"},
-    // tests/test_image_device_need.cpp:1118
+    // tests/test_image_device_need.cpp:1119
     {787, 796, "Buf d_ones, d_zeros, d_tnorm, drot;"},
     {787, 796, "d_ones.alloc(2 * D * 2);"},
     {787, 796, "upload_ref(reader, dit.txt_in_norm);"},
-    // src/models/qwen_image/image_device_need.h:648
+    // src/models/qwen_image/image_device_need.h:649
     {791, 796, "d_ones.alloc(2 * D * 2);   h2d(d_ones.d, bits_o.data(), bits_o.size() * 2);"},
     // src/models/qwen_image/image_weights.cpp:800, tests/models/qwen_image/test_image_resident_ledger.cpp:134, tests/models/qwen_image/vae_topology_fixture.h:106
     {795, 796, "upload_ref(reader, dit.txt_in_norm);"},
-    // src/models/qwen_image/image_device_need.h:481, tests/test_image_generation_service.cpp:2138
+    // src/models/qwen_image/image_device_need.h:482, tests/test_image_device_need.cpp:1117, tests/test_image_generation_service.cpp:2139
     {827, 828, "peak_res.reserve(d_peak.d,"},
-    // src/models/qwen_image/image_device_need.h:648
+    // src/models/qwen_image/image_device_need.h:649
     {850, 859, "const auto bits = bits_of(layout.rope);"},
-    // src/models/qwen_image/image_device_need.h:653, src/models/qwen_image/image_device_need.h:659, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
+    // src/models/qwen_image/image_device_need.h:57, src/models/qwen_image/image_device_need.h:655, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
     {851, 851, "drot.alloc(bits.size() * 2);"},
-    // src/models/qwen_image/image_device_need.h:653, src/models/qwen_image/image_device_need.h:659, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
+    // src/models/qwen_image/image_device_need.h:655, tests/test_image_device_need.cpp:1115, tests/test_image_generation_service.cpp:2008
     {858, 858, "drot.alloc(bits.size() * 2);"},
-    // src/models/qwen_image/image_device_need.h:531
+    // src/models/qwen_image/image_device_need.h:656
+    {867, 867, "drot_neg.alloc(bits.size() * 2);"},
+    // src/models/qwen_image/image_device_need.h:656
+    {877, 877, "drot_neg.alloc(bits.size() * 2);"},
+    // src/models/qwen_image/image_device_need.h:532
     {893, 893, "Buf d_target_mask_neg, d_image_ids_neg, d_scatter_row_neg, d_text_index_neg;"},
-    // src/models/qwen_image/image_device_need.h:540
+    // src/models/qwen_image/image_device_need.h:541
     {896, 896, "const std::size_t n = static_cast<std::size_t>(ly.expanded_len);"},
-    // src/models/qwen_image/image_device_need.h:527, tests/test_image_device_need.cpp:1120, tests/test_image_device_need.cpp:690, tests/test_image_device_need.cpp:797 (+1 more)
+    // src/models/qwen_image/image_device_need.h:528, tests/test_image_device_need.cpp:1121, tests/test_image_device_need.cpp:690, tests/test_image_device_need.cpp:797 (+1 more)
     {924, 927, "target_mask.alloc(n);"},
     {924, 927, "image_ids.alloc(n * 4);"},
-    // src/models/qwen_image/image_device_need.h:534
+    // src/models/qwen_image/image_device_need.h:535
     {929, 933, "upload_layout(layout_neg,"},
-    // src/models/qwen_image/image_device_need.h:532, tests/test_image_device_need.cpp:825
+    // src/models/qwen_image/image_device_need.h:533, tests/test_image_device_need.cpp:825
     {931, 933, "if (neg_edit) {"},
-    // src/models/qwen_image/image_weights.cpp:799, tests/models/qwen_image/test_image_resident_ledger.cpp:134, tests/models/qwen_image/vae_topology_fixture.h:106, tests/test_image_device_need.cpp:2087 (+1 more)
+    // src/models/qwen_image/image_weights.cpp:799, tests/models/qwen_image/test_image_resident_ledger.cpp:134, tests/models/qwen_image/vae_topology_fixture.h:106, tests/test_image_device_need.cpp:2079 (+1 more)
     {938, 945, "upload_ref(reader, dit."},
-    // tests/test_image_device_need.cpp:646, tests/test_image_generation_service.cpp:2139
+    // tests/test_image_device_need.cpp:646, tests/test_image_generation_service.cpp:2140
     {948, 1011, "DiT per-block scratch (allocated once, reused every block and every step)."},
-    // src/models/qwen_image/image_device_need.h:560, tests/test_image_device_need.cpp:1104, tests/test_image_device_need.cpp:1397, tests/test_image_device_need.cpp:839
+    // src/models/qwen_image/image_device_need.h:561, tests/test_image_device_need.cpp:1104, tests/test_image_device_need.cpp:1398, tests/test_image_device_need.cpp:839
     {950, 952, "for (Buf* b : {&b_ln1,"},
     {950, 952, "Buf b_ln1, b_mod1, b_dq, b_dk, b_dv, b_dqr, b_dkr, b_dattn, b_dattn_out, b_dx1, b_dln2,"},
-    // tests/test_image_device_need.cpp:1902
+    // tests/test_image_device_need.cpp:1894
     {966, 966, "Buf b_proj, b_gate, b_hidden;"},
-    // src/models/qwen_image/image_device_need.h:560, tests/models/qwen_image/test_image_need_ledger_real.cu:90, tests/test_image_device_need.cpp:1108, tests/test_image_device_need.cpp:1246 (+3 more)
+    // src/models/qwen_image/image_device_need.h:561, tests/models/qwen_image/test_image_need_ledger_real.cu:90, tests/test_image_device_need.cpp:1108, tests/test_image_device_need.cpp:1247 (+3 more)
     {966, 972, "Buf b_proj, b_gate, b_hidden;"},
     {966, 972, "const std::size_t smlp_plane = sMlp * 2;"},
     {966, 972, "peak_res.observe(smlp_plane);"},
@@ -1788,17 +1795,17 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     {966, 972, "b_gate.alloc(smlp_plane);"},
     {966, 972, "b_hidden.alloc(smlp_plane);"},
     {966, 972, "b_proj.alloc(smlp_plane);"},
-    // src/models/qwen_image/image_pipeline.h:169, tests/models/qwen_image/test_image_need_ledger_real.cu:290
+    // src/models/qwen_image/image_pipeline.h:169, tests/models/qwen_image/test_image_need_ledger_real.cu:302
     {968, 969, "peak_res.observe(smlp_plane);  // the reservation bounds this site too"},
     {968, 969, "peak_res.observe(smlp_plane);"},
     {968, 969, "peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);"},
-    // src/models/qwen_image/image_device_need.h:408, src/models/qwen_image/image_device_need.h:430, src/models/qwen_image/image_device_need.h:480, src/models/qwen_image/image_device_need.h:506 (+1 more)
+    // src/models/qwen_image/image_device_need.h:409, src/models/qwen_image/image_device_need.h:431, src/models/qwen_image/image_device_need.h:481, src/models/qwen_image/image_device_need.h:507 (+1 more)
     {968, 972, "peak_res.observe(smlp_plane);  // the reservation bounds this site too"},
-    // tests/test_image_device_need.cpp:1596
+    // tests/test_image_device_need.cpp:1597
     {969, 969, "peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);"},
     // src/models/qwen_image/image_pipeline.h:172
     {982, 982, "peak_res.require_accounted();"},
-    // src/models/qwen_image/image_device_need.h:562, tests/test_image_device_need.cpp:840
+    // src/models/qwen_image/image_device_need.h:563, tests/test_image_device_need.cpp:840
     {996, 1011, "d_hs_img.alloc(all_img * D * 2);"},
     {996, 1011, "d_txt.alloc(tp_max * D * 2);"},
     {996, 1011, "d_txt2.alloc(tp_max * D * 2);"},
@@ -1817,7 +1824,7 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     {1000, 1000, "d_hb.alloc(sD * 2);"},
     // tests/test_image_device_need.cpp:1101
     {1001, 1001, "d_tproj.alloc(2 * td * 2);"},
-    // src/models/qwen_image/image_device_need.h:515, tests/test_image_device_need.cpp:227, tests/test_image_device_need.cpp:624, tests/test_image_device_need.cpp:832
+    // src/models/qwen_image/image_device_need.h:516, tests/test_image_device_need.cpp:227, tests/test_image_device_need.cpp:624, tests/test_image_device_need.cpp:832
     {1001, 1008, "d_tproj.alloc(2 * td * 2);"},
     // tests/test_image_device_need.cpp:1103
     {1007, 1007, "d_mod.alloc(4 * D * 2 * 2);"},
@@ -1831,32 +1838,32 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     {1013, 1013, "d_pe.alloc(tp_max * D * 2);"},
     // tests/test_image_device_need.cpp:711
     {1016, 1016, "if (use_cfg) {"},
-    // src/models/qwen_image/image_device_need.h:571, tests/test_image_device_need.cpp:710
+    // src/models/qwen_image/image_device_need.h:572, tests/test_image_device_need.cpp:710
     {1017, 1017, "d_pe_neg.alloc(tp_neg * D * 2);"},
-    // tests/test_image_device_need.cpp:2167, tests/test_image_device_need.cpp:746, tests/test_image_device_need.cpp:766
+    // tests/test_image_device_need.cpp:2159, tests/test_image_device_need.cpp:746, tests/test_image_device_need.cpp:766
     {1017, 1019, "d_pe_neg.alloc(tp_neg * D * 2);"},
-    // src/models/qwen_image/image_device_need.h:571, tests/test_image_device_need.cpp:710
+    // src/models/qwen_image/image_device_need.h:572, tests/test_image_device_need.cpp:710
     {1019, 1019, "d_txt_neg.alloc(tp_neg * D * 2);"},
     // tests/test_image_device_need.cpp:670
     {1381, 1390, "T vae_in(Cin * Hl * Wl);"},
-    // src/models/qwen_image/image_device_need.h:481, src/models/qwen_image/image_device_need.h:618, tests/models/qwen_image/test_image_vae_topology.cpp:126, tests/test_image_device_need.cpp:1113 (+1 more)
+    // src/models/qwen_image/image_device_need.h:482, src/models/qwen_image/image_device_need.h:619, tests/models/qwen_image/test_image_vae_topology.cpp:126, tests/test_image_device_need.cpp:1113 (+1 more)
     {1392, 1396, "d_vae.alloc(bits.size() * 2);"},
     {1392, 1396, "Buf d_vae;"},
-    // src/models/qwen_image/image_device_need.h:619
+    // src/models/qwen_image/image_device_need.h:620
     {1401, 1401, "VaeGraph vg{reader, vae, stream};"},
-    // src/models/qwen_image/image_device_need.h:700
+    // src/models/qwen_image/image_device_need.h:704
     {1472, 1472, "vg.drms(vx, final_in, Hh * Ww,"},
-    // src/models/qwen_image/image_device_need.h:700
+    // src/models/qwen_image/image_device_need.h:705
     {1476, 1476, "void* fin = vg.alloc(static_cast<std::size_t>(final_out)"},
-    // src/models/qwen_image/image_pipeline.h:173, tests/test_image_device_need.cpp:1528
+    // src/models/qwen_image/image_pipeline.h:173, tests/test_image_device_need.cpp:1529
     {1492, 1492, "vg.require_peak_reservation_accounted();"},
-    // src/models/qwen_image/image_device_need.h:762
+    // src/models/qwen_image/image_device_need.h:786
     {1512, 1512, "EncodedReference encode_reference_image(artifact::Reader& reader,"},
     // tests/test_image_device_need.cpp:443, tests/test_image_device_need.cpp:939, tests/test_image_device_need.cpp:950
     {1512, 1686, "EncodedReference encode_reference_image(artifact::Reader& reader,"},
-    // src/models/qwen_image/image_device_need.h:111, tests/test_image_device_need.cpp:439
+    // src/models/qwen_image/image_device_need.h:112, tests/test_image_device_need.cpp:439
     {1527, 1527, "constexpr std::size_t kEncoderLatentRows = 128;"},
-    // src/models/qwen_image/image_device_need.h:768
+    // src/models/qwen_image/image_device_need.h:792
     {1563, 1652, "Buf d_img;"},
     {1563, 1652, "d_img.alloc(bits.size() * 2);"},
     {1563, 1652, "d_img.retire(stream);"},
@@ -1866,24 +1873,24 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     {1563, 1652, "vae/encoder.mid_block.attentions.0."},
     {1563, 1652, "vae/encoder.conv_out.weight"},
     {1563, 1652, "vae/quant_conv.weight"},
-    // src/models/qwen_image/image_device_need.h:769
+    // src/models/qwen_image/image_device_need.h:793
     {1566, 1566, "d_img.alloc(bits.size() * 2);"},
-    // src/models/qwen_image/image_device_need.h:770, tests/test_image_device_need.cpp:445
+    // src/models/qwen_image/image_device_need.h:794, tests/test_image_device_need.cpp:445
     {1571, 1574, "vae/encoder.conv_in.weight"},
-    // src/models/qwen_image/image_device_need.h:769, tests/test_image_device_need.cpp:444
+    // src/models/qwen_image/image_device_need.h:793, tests/test_image_device_need.cpp:444
     {1576, 1576, "d_img.retire(stream);"},
-    // src/models/qwen_image/image_device_need.h:98, tests/test_image_device_need.cpp:430
+    // src/models/qwen_image/image_device_need.h:99, tests/test_image_device_need.cpp:430
     {1580, 1580, "static constexpr int kCin[5] = {96, 96, 192, 384, 768}, kCout[5] = {96, 192, 384, 768, 768};"},
-    // src/models/qwen_image/image_device_need.h:771, tests/test_image_device_need.cpp:446
+    // src/models/qwen_image/image_device_need.h:795, tests/test_image_device_need.cpp:446
     {1581, 1620, "vae/encoder.down_blocks."},
     {1581, 1620, "for (int b = 0; b < 5; ++b) {"},
-    // src/models/qwen_image/image_device_need.h:772, tests/test_image_device_need.cpp:447
+    // src/models/qwen_image/image_device_need.h:796, tests/test_image_device_need.cpp:447
     {1622, 1626, "vae/encoder.mid_block.attentions.0."},
-    // src/models/qwen_image/image_device_need.h:773
+    // src/models/qwen_image/image_device_need.h:797
     {1629, 1637, "vae/encoder.conv_out.weight"},
     // tests/test_image_device_need.cpp:448
     {1629, 1652, "void* n = vg.drms(x, 768, Hs * Ws, \"vae/encoder.norm_out.gamma\");"},
-    // src/models/qwen_image/image_device_need.h:773
+    // src/models/qwen_image/image_device_need.h:797
     {1641, 1652, "vae/quant_conv.weight"},
 };
 

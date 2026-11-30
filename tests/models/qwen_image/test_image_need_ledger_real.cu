@@ -284,8 +284,9 @@ int main() {
             // THE LOOP-WINNER ROW (fix round 3, Open A): an 8,224-row prompt at the 256 floor, so s_max =
             // 8,224 + 256 = 8,480 rows, above the 1,536-row threshold at this canvas. The ledger's max is then
             // one of the loop's three sMlp planes -- 8,480 * 12288 * 2 = 208,404,480 bytes (198.75 MiB), pinned
-            // below in bytes -- wider than the widest plane of the decode at this canvas (the 1152-channel mid
-            // stage at 1152 * 256 * 256 * 2 = 150,994,944 bytes), and the claim this row asserts must read
+            // below in bytes -- wider than the widest plane any stage of the decode allocates at this canvas (the
+            // 288-channel up stage's trio at 288 * 256 * 256 * 2 = 37,748,736 bytes, image_pipeline.cu:384,
+            // :388, :392), and the claim this row asserts must read
             // "loop". This is the GATE for the handover round 2 added: delete peak_res.observe(smlp_plane) and
             // peak_res.take(...) at image_pipeline.cu:968-969 and the lane allocates a FOURTH plane of that size
             // that no term of total() bills -- the under-bill of exactly the arm, the deployed late-OOM class --
