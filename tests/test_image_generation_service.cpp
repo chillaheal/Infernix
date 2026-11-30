@@ -2014,7 +2014,8 @@ int main() {
         struct Lane {
             std::uint64_t peak_committed = 0; // the peak the serve handed the job to take up front
             int steps = 0;                    // DiT steps the lane executed
-            int steps_before_peak = -1;       // steps executed before its largest allocation
+            int steps_before_peak = -1;       // steps the lane had run when the peak was handed to it, read on
+                                              // entry to the executor: -1 = the executor was never entered
             std::string death;                // the OOM text the lane produced, empty when it survived
         };
 
@@ -2130,9 +2131,17 @@ int main() {
                                          const std::shared_ptr<ImageJobProgress>&,
                                          const EditConditioning*, std::uint64_t predicted_peak_bytes) {
                 lane.peak_committed = predicted_peak_bytes;
+                // Measured, not asserted by fiat (fix round 2, Open 3): the executor IS the lane, and the
+                // reservation arrives as a parameter of THIS call, so the step counter read on entry is the
+                // counter at the moment the peak is handed to the lane. What this proves is the serve-side
+                // order -- the bytes reach the lane on the call that opens its loop, with no step of that loop
+                // yet run. The order INSIDE the lane (the reservation's alloc at image_pipeline.cu:810-811,
+                // before the loop's allocations at :933-984) is a card-side fact this fake cannot measure: it
+                // is the CUDA cert's claim check (last_peak_claim, tests/models/qwen_image/
+                // test_image_need_ledger_real.cu), which Task 5's free-card window runs.
+                lane.steps_before_peak = lane.steps;
                 if (lane.peak_committed == 0ULL) {
                     for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
-                    lane.steps_before_peak = lane.steps;
                     lane.death = "cudaMallocAsync (image buffer): out of memory (request " +
                                  std::to_string(peak / FakeRunner::kMiB) + " MiB, image ledger live " +
                                  std::to_string((total - peak) / FakeRunner::kMiB) + " MiB, peak " +
@@ -2140,7 +2149,6 @@ int main() {
                                  std::to_string(24ULL * 1024ULL) + " of 32579 MiB)";
                     throw std::runtime_error(lane.death);
                 }
-                lane.steps_before_peak = 0; // the peak was taken before the loop opened
                 for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
                 FinishedPicture picture;
                 picture.width  = request.width;
@@ -2166,10 +2174,16 @@ int main() {
                   "the job is handed the peak its own admission priced: " +
                       std::to_string(peak / FakeRunner::kMiB) + " MiB, got " +
                       std::to_string(lane.peak_committed / FakeRunner::kMiB) + " MiB");
+            // What this pair proves, stated as it is measured: the counter is read on ENTRY to the executor,
+            // which is the call the serve makes with the reservation as an argument. It is the serve-side order
+            // -- the admission's bytes reach the lane before any step of its loop runs -- and the loop is
+            // intact. The order INSIDE the pipeline, where the reservation is allocated beside the rope table
+            // and before the loop's own buffers, is a card-side fact: the CUDA cert's claim check is its pin
+            // (tests/models/qwen_image/test_image_need_ledger_real.cu, last_peak_claim; Task 5's window).
             check(lane.steps_before_peak == 0 && lane.steps == 40,
-                  "the peak is taken BEFORE the first DiT step and the loop still runs all 40 of them "
-                  "(steps before the peak: " + std::to_string(lane.steps_before_peak) + ", steps: " +
-                      std::to_string(lane.steps) + ")");
+                  "the reservation reaches the lane on the call that opens its loop, with ZERO steps of that "
+                  "loop already run, and the loop still runs all 40 of them (steps at the handover: " +
+                  std::to_string(lane.steps_before_peak) + ", steps: " + std::to_string(lane.steps) + ")");
         }
     }
 

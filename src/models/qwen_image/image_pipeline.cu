@@ -176,56 +176,38 @@ struct VaeGraph {
     std::vector<Buf> scratch;
 
     // THE COMMITTED RESERVATION, handed to the stage that writes it (Task 3). run_image_job takes the bytes
-    // the admission priced at its drot site, before the first DiT step, and offers them here: the first plane
-    // of EXACTLY that size the graph allocates is handed the reserved bytes, so the job's largest single
-    // allocation is a plane of the decode -- xup, sc or tfin of the stage whose single plane wins the ledger's
-    // max (dup_up, image_pipeline.cu:389, :393, :397) -- and not a buffer beside the work. The stage writes it
-    // and reads it like any other plane of its stage; the bytes are billed once, by the ledger's vae term,
-    // which prices that stage's planes.
+    // the admission priced at its drot site, before the first DiT step, into a PeakReservation (the claim
+    // machine, in models/qwen_image/image_device_need.h beside the arm list that prices the figure), and
+    // binds it here: the first plane of EXACTLY that size the graph allocates is handed the reserved bytes, so
+    // the job's largest single allocation is a plane of the decode -- xup, sc or tfin of the stage whose single
+    // plane wins the ledger's max (dup_up, image_pipeline.cu:371, :375, :379) -- and not a buffer beside the
+    // work. The stage writes it and reads it like any other plane of its stage; the bytes are billed once, by
+    // the ledger's vae term, which prices that stage's planes.
     //
-    // The graph does not own them: peak_plane is a borrowed pointer into the caller's Buf, so it never enters
-    // `scratch` and retire() skips it. The reservation is held for the whole draw, which is the promise the
-    // early take makes, and the job's scope frees it.
-    Buf*        peak_plane   = nullptr;
-    std::size_t peak_bytes   = 0;
-    std::size_t largest_alloc = 0;   // the widest single alloc this graph has been asked for
-    bool        peak_claimed = false;
+    // The graph does not own them: the reservation's plane is a borrowed pointer into the caller's Buf, so it
+    // never enters `scratch` and retire() skips it. The reservation is held for the whole draw, which is the
+    // promise the early take makes, and the job's scope frees it.
+    PeakReservation* peak = nullptr;
 
-    // `plane` must outlive every kernel this graph enqueues: the caller's job scope owns it.
-    void offer_peak_reservation(Buf& plane, std::size_t bytes) {
-        peak_plane = &plane;
-        peak_bytes = bytes;
-    }
+    // `res` must outlive every kernel this graph enqueues: the caller's job scope owns it.
+    void offer_peak_reservation(PeakReservation& res) { peak = &res; }
 
-    // Called once, after the decode's last plane exists. The direction the deployed death is about: the
-    // reservation is an UPPER bound on every plane of this graph, so a plane above it means the ledger's peak
-    // arm fell under the site it prices -- the lane asking the driver for bytes the admitted ceiling never
-    // booked, which is the failure this whole mechanism exists to make impossible, and it is refused HERE, at
-    // the site, rather than by the driver mid-decode.
-    // An UNCLAIMED reservation with no plane above it is not a failure and must not be refused: the peak is the
-    // max over the whole job, so on a row whose winning arm is a buffer of the DiT loop (the residual disclosed
-    // at models/qwen_image/image_device_need.h::predicted_peak -- the floor canvas with a long joint sequence,
-    // where one sMlp plane is wider than the decode's widest plane) every plane of this graph is SMALLER than
-    // the bytes offered, nothing takes them, and the job's scope frees them. Refusing that row would kill a job
-    // the admission priced correctly, for a reason that has nothing to do with the decode. That the CERTIFIED
-    // rows are the claimed case -- the reservation is the size of the plane the decode writes -- is what
-    // tests/test_image_device_need.cpp pins, from the shipped topology, on every row of the certified family.
+    // Called once, after the decode's last plane exists: the reservation is accounted for at the site, which
+    // is the machine's own refusal (PeakReservation::require_accounted, in
+    // models/qwen_image/image_device_need.h: the under-bill direction, and why an UNCLAIMED reservation with
+    // nothing above it is not a failure). The claim is shared with the DiT loop's widest plane (the b_proj
+    // site, image_pipeline.cu, beside the other per-block scratch): the ledger's max is ONE buffer, so the
+    // site that asks for exactly those bytes takes them and the other allocates its own.
     void require_peak_reservation_accounted() const {
-        if (peak_plane == nullptr || peak_claimed) { return; }
-        if (largest_alloc > peak_bytes) {
-            throw std::runtime_error(
-                "VAE decode: its widest plane is " + std::to_string(largest_alloc) +
-                " bytes, above the " + std::to_string(peak_bytes) +
-                " bytes the admission booked as this job's largest single allocation: the ledger's peak arm "
-                "is under the site it prices, and the decode would ask the driver for bytes nobody reserved");
-        }
+        if (peak != nullptr) { peak->require_accounted(); }
     }
 
     void* alloc(std::size_t bytes) {
-        if (bytes > largest_alloc) { largest_alloc = bytes; }
-        if (peak_plane != nullptr && !peak_claimed && bytes == peak_bytes && peak_plane->d != nullptr) {
-            peak_claimed = true;  // the reservation, written by the stage that needed it
-            return peak_plane->d;
+        if (peak != nullptr) {
+            peak->observe(bytes);
+            if (void* p = peak->take(bytes, PeakClaimSite::kDecodePlane)) {
+                return p;  // the reservation, written by the stage that needed it
+            }
         }
         Buf b;
         b.alloc(bytes);
@@ -236,7 +218,7 @@ struct VaeGraph {
     // Every consumer of p is enqueued on this same stream before the retire, so the stream-ordered
     // free cannot precede a reader; retired Bufs own nothing and the scope-exit destructor skips them.
     void retire(void* p) {
-        if (peak_plane != nullptr && p == peak_plane->d) {
+        if (peak != nullptr && p == peak->plane) {
             return;  // the reservation: the job owns these bytes and frees them at the end of the draw
         }
         for (auto& b : scratch) {
@@ -485,6 +467,30 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
         .resident          = no_inventory,
     };
     return image_device_predicted_peak(req);
+}
+
+// THE CLAIM THE LAST JOB LEFT (fix round 2, Open 3). The handover is the one part of the peak mechanism a
+// host suite cannot reach: it happens on the card, inside run_image_job. A suite that only measures the
+// ledger's number cannot see the reservation stop being handed to the site that writes it -- the bytes would
+// then sit beside the work, unbilled and unread, every figure would stay right, and the deployed late-OOM
+// class this term exists to prevent would come back. So the job publishes what became of the reservation:
+// the bytes it took at its drot site and which site took them. The CUDA cert
+// (tests/models/qwen_image/test_image_need_ledger_real.cu) asserts the claim on every row it runs, which is
+// the detector Task 5's free-card window has; this is the export that check reads.
+std::atomic<std::uint64_t> g_peak_claim_bytes{0};
+std::atomic<int>           g_peak_claim_site{0};  // the int of PeakClaimSite: 0 unclaimed, 1 loop, 2 decode
+
+void publish_peak_claim(const PeakReservation& r) {
+    g_peak_claim_bytes.store(r.bytes);
+    g_peak_claim_site.store(static_cast<int>(r.claim_site));
+}
+
+PeakClaim last_peak_claim() {
+    const int site = g_peak_claim_site.load();
+    return PeakClaim{g_peak_claim_bytes.load(), site != 0,
+                     site == static_cast<int>(PeakClaimSite::kLoopPlane)    ? "loop"
+                     : site == static_cast<int>(PeakClaimSite::kDecodePlane) ? "decode"
+                                                                             : ""};
 }
 
 GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, const VaeWeights& vae,
@@ -789,14 +795,21 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // inside the interlude that can still restore the LLM cleanly, and the serving layer's own entry
     // assertion refuses the same shape before the first step (src/serve/image_generation_service.cpp).
     //
-    // It is the job's own plane, not a spare: the decode is handed these bytes (VaeGraph::offer_peak_reservation,
-    // at the graph's construction) and the first plane of exactly this size it allocates is written from them, so
-    // the bytes are the ledger's vae term's plane, billed once, and the job pays for the planes it writes. The
-    // graph's retire() leaves them alone and this scope frees them at the end of the draw, which is what makes
-    // the early take a reservation rather than a second allocation of the same shape.
+    // It is the job's own plane, not a spare: the bytes are HANDED TO THE SITE THE LEDGER PRICED, through the
+    // PeakReservation taken here. Two sites can be served from it, and one claim decides which -- the DiT loop's
+    // widest plane (the b_proj site below, which is the max on a small canvas with a long joint sequence), and a
+    // plane of the decode (VaeGraph::offer_peak_reservation at the graph's construction, the max on every
+    // certified canvas): the site that asks for exactly these bytes writes them, so the job pays for the buffer
+    // it writes, billed once by the term that prices it. The graph's retire() leaves the bytes alone, this scope
+    // frees them at the end of the draw, and the graph's require_peak_reservation_accounted() refuses any site
+    // that asks for MORE than them -- which is what makes the early take a reservation and not a second
+    // allocation of the same shape.
     Buf d_peak;
+    PeakReservation peak_res;
     {
         d_peak.alloc(static_cast<std::size_t>(predicted_peak_bytes));
+        peak_res.reserve(d_peak.d, static_cast<std::size_t>(predicted_peak_bytes));
+        publish_peak_claim(peak_res);
         if (log_line) {
             log_line("image job: peak reservation | " +
                      std::to_string(predicted_peak_bytes / (1024ULL * 1024ULL)) +
@@ -923,9 +936,26 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     ws.dln1 = b_ln1.d; ws.dmod1 = b_mod1.d; ws.dq = b_dq.d; ws.dk = b_dk.d; ws.dv = b_dv.d;
     ws.dqr = b_dqr.d; ws.dkr = b_dkr.d; ws.dattn = b_dattn.d; ws.dattn_out = b_dattn_out.d;
     ws.dx1 = b_dx1.d; ws.dln2 = b_dln2.d; ws.dmod2 = b_dmod2.d; ws.dmlp_out = b_dmlp_out.d;
+    // THE RESERVATION'S OTHER SITE (fix round 2, Open 2). The ledger's max is the widest SINGLE buffer of the
+    // job, and on a small canvas with a long joint sequence that buffer is one of these three: a plane here is
+    // sMlp*2 = s_max*intermediate*2 bytes, and the loop arm beats the widest plane of the decode above
+    // s_max = H*W / 42.667 rows (image_device_need.h, predicted_peak, whose arm this is). So the bytes the
+    // admission booked are handed HERE as well, and the Buf that is served from them is not allocated a second
+    // time: the job then holds THREE planes of that size and total() bills three, where it held four and billed
+    // three before this site existed -- the under-bill of exactly the arm (198.75 MiB on the 256 floor with an
+    // 8,480-row joint sequence). ONE claim makes the two sites mutually exclusive: whichever asks for exactly
+    // the reserved size first takes the bytes and the other allocates its own, and the graph's
+    // require_peak_reservation_accounted() accounts for the site that won, claimed or not.
     Buf b_proj, b_gate, b_hidden;
-    for (Buf* b : {&b_proj, &b_gate, &b_hidden}) b->alloc(sMlp * 2);
-    ws.dproj = b_proj.d; ws.dgate = b_gate.d; ws.dhidden = b_hidden.d;
+    const std::size_t smlp_plane = sMlp * 2;
+    peak_res.observe(smlp_plane);  // the reservation bounds this site too
+    void* const d_proj = peak_res.take(smlp_plane, PeakClaimSite::kLoopPlane);
+    b_gate.alloc(smlp_plane);
+    b_hidden.alloc(smlp_plane);
+    if (d_proj == nullptr) { b_proj.alloc(smlp_plane); }
+    ws.dproj   = d_proj != nullptr ? d_proj : b_proj.d;
+    ws.dgate   = b_gate.d;
+    ws.dhidden = b_hidden.d;
 
     // Per-step buffers.
     Buf d_lat, d_hs_img, d_txt, d_txt2, d_joint, d_hb;
@@ -1345,7 +1375,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // The handover (Task 3): the bytes the admission priced and the drot site took become the decode's
     // widest plane, so the job pays for the planes it writes and the early take is a reservation, not a
     // hoard. The graph does not own them; it retires them to nobody, and this scope frees them.
-    vg.offer_peak_reservation(d_peak, static_cast<std::size_t>(predicted_peak_bytes));
+    vg.offer_peak_reservation(peak_res);
 
     // run the decode: [Cin,Hl,Wl] -> post_quant -> conv_in -> mid -> the artifact's up chain -> norm_out ->
     // conv_out.
@@ -1432,6 +1462,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
         // A refusal here is a ledger arm that drifted under a site, and it arrives as a failed job, not as the
         // deployed late cudaMallocAsync.
         vg.require_peak_reservation_accounted();
+        publish_peak_claim(peak_res);  // the claim the decode left, for the cert's check
         out.channels = from_bits(fin_bits);
         for (auto& v : out.channels) v = std::max(-1.0F, std::min(1.0F, v));
     }

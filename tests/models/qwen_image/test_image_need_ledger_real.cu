@@ -306,8 +306,35 @@ int main() {
                 (void)run_vision_tower(reader, vision,
                                        zero_bits(patches * vision.dims.patch_width), grid);
             }
-            (void)run_image_job(reader, dit, vae, inputs, predicted_peak_bytes_for(dit, vae, inputs), stream);
+            const std::uint64_t peak_bytes = predicted_peak_bytes_for(dit, vae, inputs);
+            (void)run_image_job(reader, dit, vae, inputs, peak_bytes, stream);
             const std::uint64_t measured = image_device_bytes_peak();
+            // THE HANDOVER, MEASURED ON THE CARD (fix round 2, Open 3). The claim is the one part of the peak
+            // mechanism no host suite can see: delete the handover and every ledger figure stays right while the
+            // lane hoards the reservation beside the work, unbilled and unread, and the deployed late-OOM class
+            // comes back. So the job publishes what became of it (image_pipeline.h, last_peak_claim) and every
+            // row asserts it: the bytes the caller handed in, claimed by the site the ledger priced. The site is
+            // the decode's on this whole family -- the peak is 288 * W * H * 2 on the shipped decoder (the
+            // deployed 2304 MiB at 2048), and the loop's plane wins only above s_max = H*W / 42.667 rows, which
+            // the widest joint sequence here (the 1024^2-reference edit row, s_max 6400 at a 768 canvas) does not
+            // reach. The loop's site is pinned on the host, where the ledger's own s_max is on hand
+            // (tests/test_image_device_need.cpp). STATED PLAINLY: this suite answers 77 while the live serve
+            // holds the card, so the check below is Task 5's on its free-card window, placed here so that window
+            // measures the handover and not only the numbers.
+            const PeakClaim claim = last_peak_claim();
+            if (claim.bytes != peak_bytes) {
+                std::cout << "FAIL: " << c.what << " published a reservation of " << claim.bytes
+                          << " bytes; the caller handed the job " << peak_bytes << "\n";
+                ++failures;
+            }
+            if (!claim.claimed || std::string(claim.site) != "decode") {
+                std::cout << "FAIL: " << c.what << " left the reservation "
+                          << (claim.claimed ? std::string("claimed by ") + claim.site
+                                            : std::string("UNCLAIMED (the handover is inert: the job holds the "
+                                                          "peak beside the work, unbilled and unread)"))
+                          << ", and the peak of every certified row is a plane of the decode\n";
+                ++failures;
+            }
             const std::uint64_t mib      = 1024ULL * 1024ULL;
             const std::uint32_t print_h = c.side_h != 0 ? c.side_h : c.side;
             std::cout << c.what << ": " << c.side << "x" << print_h << " ref=" << c.ref_side

@@ -160,9 +160,12 @@ public:
 // models/qwen_image/image_device_need.h). The serving layer prices it at the canvas it admits the job
 // on, asserts the bytes the yield delivered against it at interlude entry, and hands it down here: the
 // job allocates exactly that buffer at the top of its device scope -- before the first DiT step, beside
-// the rope table -- and HANDS IT TO THE DECODE, whose widest single plane is those bytes
-// (VaeGraph::offer_peak_reservation): the reservation is a plane the stage writes, billed once by the
-// ledger's vae term, never a buffer beside the work that nothing reads. A job whose own peak the yielded
+// the rope table -- and HANDS IT TO THE SITE THE LEDGER PRICED, through one claim shared by two sites
+// (models/qwen_image/image_device_need.h, PeakReservation): a plane of the decode
+// (VaeGraph::offer_peak_reservation, the max on every certified canvas) or the DiT loop's widest plane (the
+// per-block b_proj buffer, the max on a small canvas with a long joint sequence). The reservation is a buffer
+// the stage writes, billed once by the term that prices it, never a buffer beside the work that nothing reads,
+// and a site that asks for more than the reservation is refused at the site, claimed or not. A job whose own peak the yielded
 // ceiling cannot pay therefore fails at its first allocation, in the first second, instead of 17 minutes
 // into the loop. The pipeline never derives this figure from the inputs it is handed: the number the
 // admission reserved is the number taken, which is what makes the reservation a promise rather than a
@@ -180,5 +183,20 @@ public:
 // it to run_image_job exactly as serve hands the admitted one.
 [[nodiscard]] std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& vae,
                                                      const ImageJobInputs& inputs);
+
+// What became of the last job's committed reservation (image_device_need.h, PeakReservation): the bytes the
+// job took at its drot site, and the site that was SERVED FROM them -- "loop" for the DiT loop's widest plane
+// (the per-block b_proj site), "decode" for a plane of the VAE decode, "" for none. The handover is the part
+// of the peak mechanism a host suite cannot reach, because it happens on the card inside run_image_job: a
+// suite that only measures the ledger's number cannot see the reservation stop being handed to the stage that
+// writes it. The CUDA cert asserts the claim on every row it runs
+// (tests/models/qwen_image/test_image_need_ledger_real.cu); the figure is the last job's, so read it directly
+// after the job whose claim you are checking.
+struct PeakClaim {
+    std::uint64_t bytes   = 0;   // the reservation the job took; 0 = the job never reached the site
+    bool          claimed = false;
+    const char*   site    = "";  // "loop" | "decode" | "" (unclaimed)
+};
+[[nodiscard]] PeakClaim last_peak_claim();
 
 } // namespace infernix::models::qwen_image
