@@ -1591,7 +1591,7 @@ static void test_the_loop_site_refuses_its_own_plane_before_the_first_step() {
 }
 
 // EVERY WINNING ARM OF THE PEAK HAS A SITE (fix round 3, Open C). The accepted rule that an UNCLAIMED
-// reservation with nothing above it is not a refusal (image_device_need.h:940-946) is safe only while a
+// reservation with nothing above it is not a refusal (image_device_need.h:945-949) is safe only while a
 // row's winning arm always has a handover: an arm with no site is a buffer the job allocates that NO term of
 // total() bills -- an under-bill of the entire peak, the shape the deployed 2048 job died of. It holds today
 // by arithmetic the header proves in words (every unhandable arm is a strict fraction of the loop plane at

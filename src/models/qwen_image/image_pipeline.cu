@@ -830,7 +830,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
         if (log_line) {
             log_line("image job: peak reservation | " +
                      std::to_string(predicted_peak_bytes / (1024ULL * 1024ULL)) +
-                     " MiB taken before the first step, held for the job");
+                     " MiB reserved before the first step; the stage the ledger priced frees the plane it claimed, and the job's scope frees them if no site claimed them");
         }
     }
 

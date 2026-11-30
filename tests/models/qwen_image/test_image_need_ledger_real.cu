@@ -216,20 +216,24 @@ int main() {
             // is .agent/STATE.md:6434, "edit 768 + 1024^2 ref predicted 6010 measured 3634").
             //
             // RE-PIN (disclosed, Task 5's sanctioned window of 2026-11-30): certified_predicted_mib
-            // 6010 -> 7239. What moved is one term, the seventh: reference_encode_peak, which Tasks 1-2
-            // added to bill the reference VAE encode's own live set (image_device_need.h:824-828 -- the
-            // widest level's planes plus the mid-attention, norm_out and quant-head tails; 1028 MiB of
-            // this row's 7239, and the figure the row now prints beside the other six so it can be added
-            // up). The lane this term prices was previously unbilled on this route, which is the
-            // under-bill direction; the row's earlier comment claimed the encode cost "96 * 1048576 * 2 =
-            // 192 MiB (reference_encode_peak)", and that figure is the encoder's SINGLE level-0 plane, not
-            // the live set the term charges (image_device_need.h:824-828 bills the level's planes and the
-            // three tails, and the row now prints the term so the addition is checkable). The measured pin
-            // stays 3634 -- the encode is not part of this row's measured side (the row is handed the
-            // latents; src/serve/image_generation_service.cpp:457 runs the encode in its own device scope
-            // before run_image_job), so the pin moves only where the ledger grew -- and the fixed run must
-            // reproduce it exactly, which its first run of this window did not (3958, the +324 MiB hoard).
-            // 7239 >= 3634 + 512, so the margin contract this row exists to hold holds.
+            // 6010 -> 7239, which is the exact sum the row prints for itself in the green run
+            // (build-windows/task7_logs/gpu_infernix_image_need_ledger_real_test_run.log:6): dit_activations
+            // 1301 + latent_and_velocity 275 + vae_peak 972 + rope_and_tables 3 + resident_weights 3488 +
+            // vision_peak 172 + reference_encode_peak 1028 = 7239. So the 1229 MiB this pin grew by is NOT
+            // one term: 1028 of it is the seventh term Tasks 1-2 added (image_device_need.h:824-828 -- the
+            // widest level's planes plus the mid-attention, norm_out and quant-head tails), a lane this
+            // route previously billed nothing for, which is the under-bill direction; the remaining 201 sits
+            // in the six older terms Tasks 1-2 re-priced on this geometry -- the same commit family that
+            // moved the three canvas-scaled rows below by 2 to 4 MiB, and the reason this row's delta is
+            // bigger than theirs is that it is the only row with the seventh term in it. The row's earlier
+            // comment claimed the encode cost "96 * 1048576 * 2 = 192 MiB (reference_encode_peak)"; that
+            // figure is the encoder's SINGLE level-0 plane, not the live set the term charges (the row now
+            // prints every term so the addition is checkable by hand). The measured pin stays 3634 -- the
+            // encode is not part of this row's measured side (the row is handed the latents;
+            // src/serve/image_generation_service.cpp:457 runs the encode in its own device scope before
+            // run_image_job) -- and the green run reproduced 3634 exactly, where the first run of this window
+            // printed 3958 (+324, the hoard). 7239 >= 3634 + 512, so the margin contract this row exists to
+            // hold holds.
             //
             // AND THE OTHER SIDE OF THE SAME COIN, stated instead of buried: the encode and the job are
             // SEQUENTIAL device scopes inside one reserved window, so charging their peaks additively
@@ -240,7 +244,12 @@ int main() {
             // deciding measurement is the maximum simultaneous live footprint across the encode-to-job
             // transition -- which is a ledger-semantics change in the frozen seven-term sum, not a cert pin,
             // so it is carried as a finding for the whole-branch review rather than folded into this
-            // re-certification. Until it lands, this row is over-billed on purpose, in the safe direction.
+            // re-certification. It is an OPEN DEFECT, not a disposition: while it stands, every edit-route
+            // request books 1028 MiB of a 32 GB card for a concurrency the code proves cannot occur. What
+            // keeps it out of this task's diff is only that the fix belongs in the frozen seven-term total()
+            // -- where Task 2's commit is what keeps tests/test_image_device_need.cpp's "total equals the sum
+            // of the terms" invariant honest -- so it is the human's call at the whole-branch review, not a
+            // cert pin and not this task's to decide.
             {768, 0, 1024, 0, "the edit route: a 1024^2 reference, the ViT lane and the joint sequence", true,
              7239, 3634},
             // The canvas-scaled sweep: every certified square the serving layer can be asked for, so

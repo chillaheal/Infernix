@@ -903,8 +903,10 @@ struct PeakReservation {
     PeakClaimSite claim_site  = PeakClaimSite::kNone;  // which one, published for the CUDA cert
 
     // The job took the bytes (image_pipeline.cu, at the drot site, before the first DiT step) and names the
-    // buffer that holds them for the whole draw. `p` must outlive every kernel the served sites enqueue: it
-    // is the job-scope Buf, never a plane of the graph.
+    // buffer that holds them up to this call. `p` and `n` must stay valid until a site takes them or the job's
+    // scope ends. After a DECODE claim the graph owns `p` (VaeGraph::alloc moves the caller's Buf into its
+    // scratch and retires the plane with that stage), so the caller must not free it; after a LOOP claim the
+    // caller's Buf still owns it and the job's scope frees it, because the loop's planes live to the return.
     void reserve(void* p, std::size_t n) {
         plane       = p;
         bytes       = n;
