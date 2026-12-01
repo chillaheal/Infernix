@@ -530,6 +530,7 @@ void HttpServer::register_routes() {
         // picture is in flight, so it says so here, where a supervisor looks first. Omitted entirely
         // when no image pipeline was configured, rather than promising a zero nobody can distinguish
         // from an answer.
+#ifdef INFERNIX_IMAGE
         if (images_ != nullptr) {
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                                  std::chrono::system_clock::now().time_since_epoch())
@@ -539,6 +540,7 @@ void HttpServer::register_routes() {
                                    images_->oldest_in_flight_age_seconds(
                                        static_cast<std::int64_t>(now))}};
         }
+#endif
         res.set_content(body.dump(), "application/json");
     });
     server_.Get(api_route_pattern("/models"),
@@ -571,6 +573,7 @@ void HttpServer::register_routes() {
                  [this](const httplib::Request& req, httplib::Response& res) {
                      handle_chat_completions(req, res);
                  });
+#ifdef INFERNIX_IMAGE
     server_.Post(api_route_pattern("/images/generations"),
                  [this](const httplib::Request& req, httplib::Response& res) {
                      handle_images_generations(req, res);
@@ -588,6 +591,7 @@ void HttpServer::register_routes() {
                 [this](const httplib::Request& req, httplib::Response& res) {
                     handle_image_artifact(req, res);
                 });
+#endif
     server_.Get(api_route_pattern("/capabilities"),
                 [this](const httplib::Request& req, httplib::Response& res) {
                     handle_capabilities(req, res);
@@ -638,8 +642,12 @@ void HttpServer::register_routes() {
 }
 
 std::string HttpServer::image_model_id() const {
+#ifdef INFERNIX_IMAGE
     if (images_ == nullptr || !images_->is_configured()) { return {}; }
     return image_model_id_from_artifact(options_.image_artifact_path);
+#else
+    return {}; // INFERNIX_IMAGE=OFF: this server advertises no image model
+#endif
 }
 
 void HttpServer::handle_models(const httplib::Request&, httplib::Response& res) const {
@@ -788,10 +796,15 @@ std::string make_capabilities_json(const ServeOptions& options, std::string_view
         {"endpoints", Json{{"chat_completions", "/v1/chat/completions"},
                            {"responses", "/v1/responses"},
                            {"messages", "/v1/messages"}}}};
+#ifdef INFERNIX_IMAGE
     add_image_capabilities(payload, options, image_model_id); // the image lane's own blocks: serve/image_capabilities.cpp
+#else
+    (void)image_model_id; // INFERNIX_IMAGE=OFF: the capabilities document carries no image blocks
+#endif
     return payload.dump();
 }
 
+#ifdef INFERNIX_IMAGE
 void HttpServer::handle_image_artifact(const httplib::Request& req, httplib::Response& res) const {
     const std::string id             = req.matches.size() > 1 ? req.matches[1].str() : std::string();
     const std::filesystem::path path = generated_image_path(id);
@@ -820,6 +833,7 @@ void HttpServer::handle_image_artifact(const httplib::Request& req, httplib::Res
                                      .param   = "id",
                                      .code    = "image_not_found"});
 }
+#endif
 
 void HttpServer::handle_model(const httplib::Request& req, httplib::Response& res) const {
     const std::string id = req.matches.size() > 1 ? req.matches[1].str() : std::string();

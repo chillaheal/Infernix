@@ -2,10 +2,12 @@
 
 #include "core/device.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the lease API
 #include "runtime/engine/kv_capacity.h"
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <exception>
 #include <future>
 #include <memory>
@@ -24,6 +26,59 @@ class CausalScoreCore {
 public:
     using ModelContract  = typename Instance::ModelContract;
     using PreparedPrompt = typename ModelContract::PreparedPrompt;
+
+    // The same image-agnostic lease API EngineCore exposes, so engine.cpp dispatches the interlude over
+    // every core of the std::variant by the same method names. Gated on the Program's door/preempt/drain
+    // + interlude surface (not a model name): a CausalScoring qwen4_exp Engine qualifies and can yield to an
+    // image job exactly as a generation Engine does; a qwen3_5 scoring core, which quiesces for chat but
+    // exposes no interlude, does not. Each method guards its Program call with `if constexpr (kProgramInterlude)`
+    // so the non-qualifying branch is discarded, letting a std::visit over the variant compile every core.
+    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program,
+                                                       std::uint64_t bytes,
+                                                       const std::function<bool(const ImageInterludeContext&)>& job) {
+        program.submit_door_open();
+        program.interlude_degraded();
+        program.interlude_preempt_outstanding();
+        program.interlude_preempt_epoch();
+        program.signal_interlude_quiesced(bytes);
+        program.interlude_yieldable();
+        // The image-lease entry points. A chat Program that carries the door/preempt/drain surface for its
+        // own quiesce (qwen3_5) is NOT image-capable: only a Program that also exposes the interlude qualifies.
+        program.probe_image_yield(bytes, bytes);
+        program.run_image_interlude(bytes, bytes, job, bytes);
+    };
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return kProgramInterlude && static_cast<bool>(instance_.program);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms) {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            (void)job;
+            (void)drain_deadline_ms;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->probe_image_yield(target_bytes, margin_bytes);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
 
     CausalScoreCore(Instance& instance, DeviceContext& device)
         : instance_(instance), device_(device) {

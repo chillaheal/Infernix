@@ -18,6 +18,12 @@ project(infernix LANGUAGES C CXX CUDA)
 option(INFERNIX_BUILD_APPS "Build the Infernix CLI, server and perplexity evaluator" ON)
 option(BUILD_TESTING "Build Infernix tests" OFF)
 option(INFERNIX_BUILD_BENCHMARKS "Build Infernix benchmarks" OFF)
+# The image lane (the Qwen-Image DiT/VAE ops, the qwen_image model, the /v1/images serve route and the
+# image suites) is a self-contained set of seams over the chat engine. Switching it OFF configures, builds
+# and runs the chat tree with none of them compiled in, so an upstream sync touches only the named seams.
+# The chat-internal device lease stays compiled in (it is the qwen4_exp Program's own VRAM machinery);
+# only the image model, its ops, the serve lane and the image registries are gated here.
+option(INFERNIX_IMAGE "Build the image lane" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

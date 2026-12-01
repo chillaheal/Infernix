@@ -128,9 +128,17 @@ int main() {
     // process does not have.
     const Json plain =
         Json::parse(infernix::serve::make_capabilities_json(options, "qwen3.8-27b", {}));
+    // With INFERNIX_IMAGE=OFF add_image_capabilities is compiled out, so the plain document simply
+    // carries no image_generation key; with the lane on, a no-pipeline server sets it to null. Accept both.
     failures += check(plain.at("object") == "infernix.capabilities" &&
-                          plain.at("chat_model") == "qwen3.8-27b" && plain.at("image_generation").is_null(),
+                          plain.at("chat_model") == "qwen3.8-27b" &&
+                          (!plain.contains("image_generation") || plain.at("image_generation").is_null()),
                       "without the image options the capability says so instead of guessing");
+#ifdef INFERNIX_IMAGE
+    // Everything below drives the image lane: the configured/edit capability blocks add_image_capabilities
+    // emits, the /v1/images request parsers, the chat image tool's schema, and the image ops' joint-sequence
+    // ceiling. With INFERNIX_IMAGE=OFF the plain chat server advertises none of it (checked above:
+    // plain.at("image_generation").is_null()), so the whole image section is compiled out.
     infernix::serve::ServeOptions image_options;
     image_options.enable_vision = true;
     const Json configured = Json::parse(
@@ -475,6 +483,7 @@ int main() {
     failures += check(advertised.find("image_interlude_in_flight") != std::string::npos &&
                           advertised.find("image_vram_insufficient") != std::string::npos,
                       "the document separates 'retry the same request' from 'this canvas cannot fit'");
+#endif // INFERNIX_IMAGE
 
     if (failures == 0) { std::cout << "http routes tests passed\n"; }
     return failures == 0 ? 0 : 1;

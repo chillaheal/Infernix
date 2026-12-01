@@ -132,7 +132,11 @@ const ServeOptionArity* find_option(std::string_view name) noexcept {
         std::find_if(kServeOptionArities.begin(), kServeOptionArities.end(),
                      [&](const ServeOptionArity& option) { return option.name == name; });
     if (found != kServeOptionArities.end()) { return &*found; }
+#ifdef INFERNIX_IMAGE
     return image_option_arity(name); // the image lane's own options: serve/image_serve_options.h
+#else
+    return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
 }
 
 // infernix-serve's --config: top-level keys and the [serve] table; [cli] is infernix's.
@@ -573,7 +577,9 @@ std::string serve_usage_text(const char* argv0) {
            "                             trace to FILE (offloaded experts only)\n"
            "  --response-store-max-records N Responses-state record cap (default 1024)\n"
            "  --response-store-max-mib N      Responses-state byte cap in MiB (default 256)\n"
+#ifdef INFERNIX_IMAGE
            + image_help_text() + // the image lane's options: serve/image_serve_options.h
+#endif
            "  --log-stats-interval-ms N  throughput-log interval in ms\n"
            "                             (default 5000; 0 disables)\n"
            "  --log-colours on|off       colour the console stats lines (default off; on\n"
@@ -659,9 +665,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             return arguments[i].c_str();
         };
         if (find_option(arg) == nullptr) { throw std::invalid_argument("unknown argument: " + arg); }
+#ifdef INFERNIX_IMAGE
         // The image lane owns its four options, value checks and diagnostics alike:
         // serve/image_serve_options.h. Nothing else is accepted before it, as before.
         if (parse_image_option(arg, options, require_value, parse_nonnegative_int)) { continue; }
+#endif
         if (arg == "--host") {
             options.host = require_value("--host");
         } else if (arg == "--port") {

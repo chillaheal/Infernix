@@ -28,6 +28,14 @@ infernix_add_test(infernix_sampling_defaults_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../runtime/test_sampling_defaults.cpp"
   LIBRARIES infernix_engine infernix_core)
 
+# The narrow device-lease facade contract (WP-B): drives the yield/quiesce/rollback algorithm in
+# src/runtime/expert_offload/device_lease.cpp against a scripted ImageDeviceLease. Host-only -- no CUDA,
+# no artifact, no live serve -- and built always (the chat-internal lease is compiled in with the image
+# lane OFF, so this suite guards that seam in the chat tree).
+infernix_add_test(infernix_image_device_lease_facade_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../runtime/test_image_device_lease_facade.cpp"
+  LIBRARIES infernix_model_runtime infernix_model_loading)
+
 infernix_add_test(infernix_grammar_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_grammar.cpp"
   LIBRARIES infernix_grammar)

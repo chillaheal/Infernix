@@ -154,7 +154,10 @@ infernix_add_family_op_test(infernix_candidate_selector_test FAMILY sampling
 
 # The image lane's own op suites (the DiT kernels and the joint-sequence ceiling):
 # tests/ops/image_lane.tests.cmake. One line, in the place the suites themselves used to occupy.
-include("${CMAKE_CURRENT_LIST_DIR}/image_lane.tests.cmake")
+# Gated by INFERNIX_IMAGE (the DiT kernels live in infernix_image_ops, built only with the lane).
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane.tests.cmake")
+endif()
 
 infernix_add_family_op_test(infernix_softmax_attention_test FAMILY attention
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/softmax_attention/main.cpp"

@@ -103,5 +103,7 @@ infernix_add_test(infernix_http_transport_test
 
 # The image lane's own suites (the two routes' schemas, the job store, the service, the enhancer's
 # contract, the device-need ledger, the chat tool, the PNG writer): tests/cmake/image_lane_tests.cmake.
-# One line, appended, so this file carries no lane target of its own.
-include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+# One line, appended, so this file carries no lane target of its own. Gated by INFERNIX_IMAGE.
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+endif()

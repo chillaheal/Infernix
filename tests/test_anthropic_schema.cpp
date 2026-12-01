@@ -1055,11 +1055,13 @@ int test_streamed_tool_calls() {
                           parse_event(cut_events[1]).at("delta").at("stop_reason") == "max_tokens",
                       "a cut streamed call did not close before the terminal message_delta");
 
+#ifdef INFERNIX_IMAGE
     // The server's own picture call: it is part of the generation's result, so it belongs in the
     // stream's list of calls -- and it earns no content block, while the client's call beside it is
     // numbered as if it had never been there. (It is what used to bring the server down: the list
     // and the result fell out of step, and the mismatch was thrown at a caller that could not
-    // catch it.)
+    // catch it.) The hidden picture call is the image lane's generate_image tool; with the lane off
+    // (chat_image_tool_hidden false) nothing is hidden, so this block is the lane's contract alone.
     AnthropicMessagesStream mixed(identity, 0, false, searches);
     std::vector<std::string> mixed_events{mixed.start()};
     const auto append_mixed = [&](std::vector<std::string> values) {
@@ -1103,6 +1105,7 @@ int test_streamed_tool_calls() {
     }
     failures += check(mixed_blocks == 2 && mixed_indices == 1 && !picture_named,
                       "a hidden picture call changed the published blocks");
+#endif // INFERNIX_IMAGE
     return failures;
 }
 

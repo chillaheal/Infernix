@@ -81,8 +81,11 @@ set_tests_properties(infernix_qwen4_exp_vram_pressure_real_test PROPERTIES SKIP_
 
 # The image lane's coexistence suites (the yield, the interlude forwards, the production route, the
 # failure machine and the queue budget): tests/models/qwen4_exp/image_lane_tests.cmake. One line, in
-# the place the suites themselves used to occupy.
-include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+# the place the suites themselves used to occupy. Gated by INFERNIX_IMAGE (they drive the image interlude
+# through the lane; the chat-internal device-lease facade contract has its own always-built host test).
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+endif()
 
 # Engine-level recovery from a failed expert read: the round's requests fail, the Engine keeps
 # serving, and a later request equals the run before the fault.

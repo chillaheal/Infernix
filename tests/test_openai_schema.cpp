@@ -1180,8 +1180,11 @@ int test_stream_response() {
     const OpenAIChatToolCallChunk nameless = refused.tool_call_delta({.index = 7, .arguments = "x"});
     failures += check(!nameless.ok() && nameless.error == OpenAIChatProtocolError::MissingToolName,
                       "a call opened without a name was not refused");
+#ifdef INFERNIX_IMAGE
     // The Engine's number is not the client's: a call the server runs for itself earns no chunk and
-    // no index, and the calls around it are numbered as if it had never been there.
+    // no index, and the calls around it are numbered as if it had never been there. The hidden call is
+    // the image lane's server-executed generate_image tool; with the lane off (chat_image_tool_hidden
+    // false) no call is hidden, so this block is the lane's contract alone.
     OpenAIChatStream hidden(identity(), false);
     (void)hidden.start();
     const OpenAIChatToolCallChunk silent =
@@ -1191,6 +1194,7 @@ int test_stream_response() {
     failures += check(silent.ok() && silent.chunk.empty() && visible.ok() &&
                           parse_sse(visible.chunk)["choices"][0]["delta"]["tool_calls"][0]["index"] == 0,
                       "a server-run call reached the wire, or cost a published index");
+#endif // INFERNIX_IMAGE
     return failures;
 }
 

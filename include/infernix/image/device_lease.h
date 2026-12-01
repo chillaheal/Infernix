@@ -1,0 +1,188 @@
+#pragma once
+
+// The narrow device-lease facade (WP-B).
+//
+// The image interlude's yield / quiesce / rollback algorithm used to live inline in the chat Program's
+// private header (src/models/qwen4_exp/program/program_impl.h), reading and mutating the chat Program's
+// residency bookkeeping (residency_, plan_, pool_, kv_vmm_, vram_mutex_) directly. That welded the lane to
+// the highest-churn upstream file: every upstream sync to program_impl.h was a re-derivation of the lease.
+//
+// This header is the seam. The algorithm now lives in src/runtime/expert_offload/device_lease.cpp and
+// speaks ONLY to ImageDeviceLease below -- freeze/thaw residency, allocate/free in the freed region,
+// drain/wake the LLM worker, grind the quiesced epoch, probe-fit. Every raw member access stays inside
+// program_impl.h, which implements this interface (its nested DeviceLease). device_lease.cpp touches no
+// chat private state, so a port re-anchors this one file's method set, not the lease body.
+//
+// This is deliberately NOT a plugin registry, base-class family, name-dispatch table or capability map:
+// it is one concrete interface with one implementation (the qwen4_exp Program), the same shape the rest of
+// the tree uses. The public Engine lease API (engine.h) is unchanged.
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+
+#include "infernix/image/yield_types.h"
+#include "infernix/types.h" // DiagnosticLevel
+
+namespace infernix::image {
+
+// Mirrors the chat Program's ExecutionState (the interlude state machine). The Program's enum is private
+// to program_impl.h; the facade speaks this, and the implementation translates at the boundary.
+enum class LeaseState : std::uint8_t { Running, Quiescing, Quiesced, Leased, Degraded };
+
+// The caller's explicit say-so about evicting an expert-frame pool the chat Program is holding. The image
+// lane NEVER frees a kept pool on its own initiative: upstream's perf(qwen4_exp) experts-in-RAM keep
+// (a3f78ef8, 18388f5b) makes freezing that pool a policy override, not a neutral hand-back, so the caller
+// has to ask for it by name. This is a plain enum class, not a bool, and probe_fit / yield_for_image take
+// it as a REQUIRED argument -- there is no default that overfrees. The switch over it in device_lease.cpp
+// names every enumerator (KeepPool, EvictPool); its default arm throws std::logic_error AT RUNTIME
+// (MSVC C4716 needs a return path after the switch), so an unhandled value fails loud -- a compile-time
+// exhaustiveness check is not available once a default arm is present, and a new value cannot quietly
+// inherit a free/keep behaviour because it reaches the throwing arm.
+//   KeepPool  -- the caller does NOT authorise evicting the kept pool. probe_fit then reports the plan
+//                kept the frames whole (ImageYieldProbe::expert_pool_frozen_by_lease), and yield_for_image
+//                frees ZERO frames. The request path turns that kept-pool shortfall into the documented
+//                503; the facade itself raises no HTTP code.
+//   EvictPool -- the caller explicitly authorises taking the frames back. The yield plans and applies a
+//                frame resize over the whole pool, exactly as an interlude does after it has drained the
+//                ring (begin_image_quiesce).
+enum class ResidencyEviction : std::uint8_t { KeepPool, EvictPool };
+
+// One vram_->query() read handed to probe_fit: the device's OWN free bytes AND the display headroom the
+// sizing path reserves, taken from the SAME snapshot. probe_fit reads both numbers off a single query() so
+// the fit is judged against one consistent card state -- the pre-refactor lease took one VramSnapshot and
+// reused it; two separate queries can straddle an OS budget change. The free figure is the NVML-capped
+// VramSnapshot::device_free (b821d961); there is no raw cudaMemGetInfo in the interface to reach.
+struct DeviceVramSnapshot {
+    std::uint64_t device_free = 0; // the NVML-capped free (vram_->query().device_free)
+    std::uint64_t headroom    = 0; // the display headroom the sizing path reserves
+};
+
+// The execution-state snapshot the yield records on its lease, so release can reject a stale lease.
+struct ExecutionSnapshot {
+    LeaseState      state            = LeaseState::Running;
+    std::uint64_t   execution_epoch  = 0;
+    std::uint64_t   device_epoch     = 0;
+    std::uint64_t   graph_generation = 0;
+};
+
+// The token a yield hands back: everything release_from_yield needs to restore the pools, and the
+// execution snapshot that makes a lease from a superseded interlude rejectable. (The chat Program exposes
+// this as its ImageYieldLease; program.cpp names detail::ProgramImpl::ImageYieldLease, a using-alias.)
+struct ImageYieldLeaseToken {
+    std::uint32_t frames_before   = 0; // expert frames resident when the yield began
+    std::uint32_t kv_pages_before = 0; // elastic KV backed pages when the yield began
+    std::uint64_t freed_bytes     = 0; // the physical bytes the yield actually released
+    std::uint64_t device_free_bytes = 0; // the device's OWN free bytes, read at the instant the pools landed
+    bool          active          = false; // something was freed and must be given back
+    std::uint64_t execution_epoch  = 0;
+    std::uint64_t device_epoch     = 0;
+    std::uint64_t graph_generation = 0;
+};
+
+// The seam the yield/quiesce/rollback algorithm talks to. Every method maps onto a private primitive the
+// chat Program owns; the algorithm never reads residency_/plan_/pool_/kv_vmm_/vram_mutex_ directly.
+class ImageDeviceLease {
+public:
+    virtual ~ImageDeviceLease() = default;
+
+    // ---- VRAM lock and the device's own numbers -----------------------------------------------
+    // The algorithm holds the Program's VRAM lock across a yield / probe / release. The mutex itself
+    // stays private; the facade hands out a lock token. Not callable from inside an interlude (which
+    // already holds it).
+    [[nodiscard]] virtual std::unique_lock<std::mutex> lock_vram() = 0;
+    [[nodiscard]] virtual std::uint64_t device_free_bytes() = 0; // the NVML-capped free (vram_->query())
+    // The probe's device_free AND headroom from ONE vram_->query(), so the fit is one consistent card
+    // reading (see DeviceVramSnapshot). yield_for_image takes only the single device_free_bytes() read
+    // above; probe_fit uses this snapshot for both of its device numbers.
+    [[nodiscard]] virtual DeviceVramSnapshot device_vram_snapshot() = 0;
+    virtual void synchronize_device()                      = 0;
+
+    // ---- freeze / thaw residency (the expert-frame pool) --------------------------------------
+    virtual std::uint64_t pool_bytes()    = 0;
+    virtual std::uint32_t frames()        = 0;
+    virtual std::uint64_t frame_bytes()   = 0;
+    virtual std::uint64_t lendable_bytes() = 0;
+    // A pool already at its never-lent quarter reads lendable()==0 too; this says a lease is genuinely out.
+    [[nodiscard]] virtual bool any_lease_out() = 0;
+    // resize the frame pool toward `want` (the interlude's floor is 0, the LLM is paused), returning the
+    // count actually resident: resize early-returns while a frame is on loan, so the caller sees 0 freed.
+    virtual std::uint32_t resize_frames(std::uint32_t want) = 0;
+    virtual void          set_pool_now()                    = 0; // refresh frames_now_/pool_now_ bookkeeping
+
+    // ---- allocate / free in the freed region (the elastic KV pool) ----------------------------
+    [[nodiscard]] virtual bool has_kv()   = 0;
+    [[nodiscard]] virtual bool has_pool() = 0;
+    virtual std::uint64_t  kv_mapped_bytes()  = 0; // kv_vmm_->mapped_bytes()
+    virtual std::uint64_t  kv_floor_bytes()   = 0; // kv_mapped_bytes(plan_, plan_.kv_base_pages)
+    virtual std::uint32_t  kv_base_pages()    = 0; // plan_.kv_base_pages
+    virtual std::uint32_t  kv_backed_pages()  = 0; // pool_->backed_pages()
+    virtual std::uint64_t  kv_mapped_bytes_for(std::uint32_t pages) = 0;
+    [[nodiscard]] virtual bool kv_can_back(std::uint32_t pages)     = 0;
+    virtual std::uint32_t  kv_grow_pages()  = 0;   // the KV growth unit (kKvGrowPages)
+    virtual std::uint64_t  kv_chunk_bytes() = 0;   // the KV chunk grid (kKvChunkBytes)
+    // The yield's KV shrink body: lower the pool's limit to `pages` and unmap the whole chunks above it.
+    virtual void kv_free_top_to(std::uint32_t pages) = 0;
+    // The restore body: remap the chunks `pages` needs and raise the pool's limit over the pages that
+    // mapped. False when the pool stayed below `pages` (a driver short of physical memory).
+    virtual bool kv_restore_to(std::uint32_t pages) = 0;
+
+    // ---- quiesced-epoch grind (the interlude state machine) -----------------------------------
+    [[nodiscard]] virtual ExecutionSnapshot capture_execution() = 0; // locks execution_mu_, reads state+epochs
+    virtual void require_state(LeaseState want) = 0;  // locks execution_mu_, throws logic_error if not in `want`
+    virtual void set_state(LeaseState s)        = 0;  // locks execution_mu_, sets state
+    virtual void begin_quiesce()                = 0;  // Running -> Quiescing, close the door, ++execution_epoch
+    virtual void abort_quiesce_to_running()     = 0;  // Quiescing -> Running, reopen the door (nothing moved)
+    virtual void mark_interlude_degraded()      = 0;  // terminal: park Degraded with the door closed
+    virtual void invalidate_graphs()            = 0;  // drop every captured decode/verify/mtp graph
+    // end_image_quiesce's publish: Quiesced/Leased -> Running, bump device_epoch, clear the preempt epochs,
+    // reopen the door and prefix-cache mutation, notify the worker.
+    virtual void end_image_quiesce_publish()    = 0;
+    [[nodiscard]] virtual bool graphs_inert()   = 0;  // test hook: every graph executable reset
+
+    // ---- drain / wake the LLM worker ----------------------------------------------------------
+    // Drain every stream the LLM may have enqueued work on and prove it stopped submitting, within
+    // `deadline_ms` (0 waits forever). False means the frontier did not drain and NOTHING has moved.
+    [[nodiscard]] virtual bool drain_worker(std::uint64_t deadline_ms) = 0;
+    virtual void wake_worker()                       = 0; // nudge the Engine worker out of its door wait
+    virtual void request_preempt(std::uint64_t epoch) = 0; // ask the worker to preempt to `epoch`
+    [[nodiscard]] virtual std::uint64_t quiesced_epoch() const = 0; // the epoch the worker acked yieldable
+    [[nodiscard]] virtual bool interlude_yieldable()           = 0; // a yield now would free expert frames
+
+    // ---- diagnostics and test-only fault injection --------------------------------------------
+    virtual void diagnostic(const std::string& message, DiagnosticLevel level) = 0;
+    [[nodiscard]] virtual bool take_restore_fault() = 0; // consume one injected restoration failure
+};
+
+// The yield / quiesce / rollback algorithm. Defined in src/runtime/expert_offload/device_lease.cpp; they
+// read the pools ONLY through an ImageDeviceLease. The chat Program's probe_image_yield / yield_for_image /
+// release_from_yield / begin_image_quiesce are thin forwarders to these, passing its DeviceLease.
+
+// The pure fit answer: the yield plan over the pools as they stand plus the device's own free bytes, with
+// nothing quiesced, drained, synchronized or unmapped. Takes the VRAM lock. The two device numbers come
+// from ONE device_vram_snapshot() read. `eviction` is the caller's required say-so about a kept expert
+// pool: under KeepPool a lease-out makes the plan keep the frames whole, so the probe's `no` is the
+// KV-only promise flagged expert_pool_frozen_by_lease; under EvictPool the plan is allowed to move the
+// frames and the fit is the honest frontier the caller authorised.
+[[nodiscard]] ImageYieldProbe probe_fit(ImageDeviceLease& lease, std::uint64_t target_bytes,
+                                        std::uint64_t margin_bytes, ResidencyEviction eviction);
+
+// Reach a safe point (Quiesced), yield physical VRAM toward target+margin, land the pools, record the
+// lease. Throws logic_error if the Program is not Quiesced; unwinds the pools on any yield failure.
+// `eviction` is required: under KeepPool a pool the chat is holding is never overfreed -- the yield frees
+// ZERO expert frames (only the KV the plan can reach), leaving the request path to refuse with the
+// documented 503; under EvictPool the caller has authorised taking the frames back and the yield resizes
+// the whole pool toward target+margin.
+[[nodiscard]] ImageYieldLeaseToken yield_for_image(ImageDeviceLease& lease, std::uint64_t target_bytes,
+                                                   std::uint64_t margin_bytes, ResidencyEviction eviction);
+
+// Give back everything yield_for_image took and return to Quiesced. Idempotent; throws logic_error on a
+// stale lease (the execution state moved under it) and runtime_error on an injected restore fault.
+void release_from_yield(ImageDeviceLease& lease, const ImageYieldLeaseToken& token);
+
+// Quiesce to a yieldable point WITHOUT yielding VRAM: close the door, preempt + drain the worker,
+// invalidate the graphs. False means the frontier missed the deadline (nothing moved, cleanly unwound to
+// Running, the LLM keeps serving). Pair a true return with end_image_quiesce_publish().
+[[nodiscard]] bool begin_image_quiesce(ImageDeviceLease& lease, std::uint64_t drain_deadline_ms);
+
+} // namespace infernix::image

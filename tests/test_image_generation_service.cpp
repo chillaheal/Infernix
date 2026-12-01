@@ -663,8 +663,12 @@ int main() {
         ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1760); });
-        check(refusal.threw && refusal.code == "image_vram_insufficient",
-              "a blind no whose yield cannot pay the floor is still refused");
+        // The keep-path denial the brief requires: a lease that kept the expert pool, admitted on the blind
+        // no, is refused on the bytes its own yield DELIVERED (the fake hands 1 MiB, the never-overfree
+        // KeepPool yield of a frozen pool) with the documented 503 image_vram_insufficient -- on the request
+        // path, in the service, never by the facade's probe_fit / yield_for_image themselves.
+        check(refusal.threw && refusal.status == 503 && refusal.code == "image_vram_insufficient",
+              "a blind no whose yield cannot pay the floor is refused with a documented 503");
         check(eyes->runs == 1 && !executor_ran, "on the delivered bytes, before the first allocation");
         check(refusal.message.find("1 MiB already free") != std::string::npos ||
                   refusal.message.find("MiB already free") != std::string::npos,

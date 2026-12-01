@@ -96,11 +96,17 @@ them in **our working tree**, because what a replay can silently lose is the cal
 ## The typed attach points
 
 The lane reaches upstream-owned code through exactly five surfaces, each of them one or a few typed
-calls into a file the lane owns. There is no registry, no name-driven dispatch, no `#ifdef`, no
-configuration-driven hook table and no plugin discovery - the repository's own rules forbid those
+calls into a file the lane owns. Those five calls are plain typed calls: there is no registry, no
+name-driven dispatch, no string switch, no configuration-driven hook table and no plugin discovery - the
+repository's own rules forbid those
 (`AGENTS.md`: "Do not introduce generic model graphs, family base classes, plugin discovery,
 string-driven execution..."), and a general dispatcher would be a worse port target than the five lines
-below because it would have to be re-derived, not re-added.
+below because it would have to be re-derived, not re-added. The only preprocessor `#ifdef` Task 0 adds to
+upstream-owned files is the `INFERNIX_IMAGE` build flag that gates where those calls are made and where
+the lane's test blocks run (so an `OFF` tree registers no image surface and asserts none). It appears at
+**14 sites in 8 upstream-owned files** - nine code gates in `http_server.cpp`, `serve_options.cpp`,
+`apps/serve/main.cpp`, and five test gates in the protocol/schema/serve-option test files - enumerated,
+with their anchors, in "The build-flag gates" below.
 
 | seam | upstream file it touches | lane file it reaches | the call the upstream file keeps |
 |---|---|---|---|
@@ -162,6 +168,51 @@ nobody mistakes them for an unfinished seam and nobody removes one without a dec
 - The lane cases inside upstream-owned **test** files (see "Lane tests inside upstream-owned test
   files"): they are replayed as patch hunks, not moved, because each one belongs to the protocol
   surface it tests.
+
+---
+
+## The build-flag gates (Task 0: the `INFERNIX_IMAGE` flag)
+
+The five typed attach points above are `#ifdef`-free. The build flag that makes the chat tree portable
+(`option(INFERNIX_IMAGE "Build the image lane" ON)`, root `CMakeLists.txt`) adds **fourteen
+`#ifdef INFERNIX_IMAGE` gates across eight upstream-owned files**: nine in the three code files
+(`src/serve/http_server.cpp`, `src/serve/serve_options.cpp`, `apps/serve/main.cpp`) and five in the five
+upstream-owned test files (`tests/test_http_routes.cpp`, `tests/test_serve_options.cpp`,
+`tests/test_openai_schema.cpp`, `tests/test_openai_responses.cpp`, `tests/test_anthropic_schema.cpp`),
+each wrapping a lane call/route/test block so an `OFF` tree registers no image surface and asserts none.
+These are the code-level gates; the CMake `if(INFERNIX_IMAGE)` blocks live in the lane's own `.cmake`
+files (see the `src/serve/CMakeLists.txt` row). **Attribution: added by Task 0's flag/facade work. Task 5
+owns this document's final shape and should extend, not redo, these rows.**
+
+| # | upstream file | enclosing site (current upstream anchor) | the gated lane surface | OFF behaviour |
+|---|---|---|---|---|
+| 1 | `src/serve/http_server.cpp` | `HttpServer::register_routes()` - the `/health` handler (upstream) | the `image_jobs` figure in the health payload | figure omitted |
+| 2 | `src/serve/http_server.cpp` | `HttpServer::register_routes()` - after the chat routes (upstream) | **all three** routes: `Post /images/generations`, `Post /images/edits`, `Get /images/([^/]+)` (the artifact fetch) | none of the three routes registered |
+| 3 | `src/serve/http_server.cpp` | *lane-side context:* body of `HttpServer::image_model_id()` (`image_model_id` = lane-side symbol, 0 hits at `f9c2e42c`) | `is_configured()` + `image_model_id_from_artifact(...)` | returns `{}` (no image model) |
+| 4 | `src/serve/http_server.cpp` | *lane-side context:* the `add_image_capabilities` call in `HttpServer::handle_capabilities()` (`handle_capabilities` = lane-side symbol, 0 hits at `f9c2e42c`) | `add_image_capabilities(payload, options, image_model_id)` | no image blocks in the document |
+| 5 | `src/serve/http_server.cpp` | *lane-side context:* the `HttpServer::handle_image_artifact(...)` definition (lane-side symbol, 0 hits at `f9c2e42c`) | the whole handler definition | handler compiled out |
+| 6 | `src/serve/serve_options.cpp` | the option-arity lookup (upstream) | `image_option_arity(name)` | returns `nullptr` (no `--image-*` arity) |
+| 7 | `src/serve/serve_options.cpp` | the `--help` text builder (upstream); the `image_help_text()` it appends is lane-side | `+ image_help_text() +` | help omits the image options |
+| 8 | `src/serve/serve_options.cpp` | the argument parse loop (upstream) | `parse_image_option(arg, options, require_value, parse_nonnegative_int)` | `--image-*` rejected as unknown |
+| 9 | `apps/serve/main.cpp` | after the service is built, before `listen()` (upstream) | `start_image_lane(server, service, options, logger)` | no lane started; `(void)logger` |
+| 10 | `tests/test_http_routes.cpp` | after the plain-capability checks (the block is the lane's alone) | image capability blocks, `/v1/images` parsers, chat image tool schema, image ops ceiling | whole image section compiled out |
+| 11 | `tests/test_serve_options.cpp` | after the Responses-store option checks | the `--image-*` parse asserts | whole `--image-*` block compiled out |
+| 12 | `tests/test_openai_schema.cpp` | in the streaming tool-call checks | the hidden server-executed `generate_image` chunk-numbering contract | block compiled out (no call hidden) |
+| 13 | `tests/test_openai_responses.cpp` | in the streaming item checks | the hidden picture call's Item/numbering contract | block compiled out (nothing hidden) |
+| 14 | `tests/test_anthropic_schema.cpp` | in the streaming content-block checks | the hidden picture call's content-block/numbering contract | block compiled out (nothing hidden) |
+
+Rows 1, 2, 6, 8, 9 give a real upstream anchor that resolves at `f9c2e42c` (`register_routes`, the arity
+lookup, the parse loop, the serving main's lane-start spot). Rows 3, 4, 5, 7 anchor on a **lane-side**
+symbol that has 0 hits at `f9c2e42c` (`image_model_id`, `handle_capabilities`, `handle_image_artifact`,
+`image_help_text`): that text is lane-side context for locating the call, not an upstream anchor - the
+gate is the `#ifdef` wrapped around the lane call in the upstream file. Anchors are named by symbol or
+enclosing function, never by line number (the doc's own rule); re-anchor on upstream's current
+`register_routes`, the arity/help/parse sites, and the serving main's lane-start spot. Each code gate's
+`#else` arm is the OFF contract (the byte-identical plain server). The five test gates (rows 10-14) are
+the lane's contracts alone: with `INFERNIX_IMAGE=OFF` the plain server advertises/asserts none of them, so
+each block compiles out. The chat protocol handlers and renderers are NOT in this table: they reach the
+lane through the `image_chat_hook.h` typed facade and are made OFF-safe by `image_chat_hook_null.cpp`, not
+by an `#ifdef`.
 
 ---
 
@@ -787,9 +838,16 @@ fork's shape of everything else in those files is not the lane's business.
     category: must-port
     hunks: 2
     anchors: EngineOptions
-    does: Adds ImageYieldProbe and ImageInterludeContext, including
-      expert_pool_frozen_by_lease and begin_image_quiesce. Today these leak chat residency
-      state into the highest-churn public header; WP-D moves them to include/infernix/image/.
+    does: LANDED (was WP-D). ImageYieldProbe and ImageInterludeContext, including
+      expert_pool_frozen_by_lease, NO LONGER live here: they moved to the lane-owned
+      `include/infernix/image/yield_types.h`; this header declares NEITHER type and does NOT include that
+      header. The chat residency state no longer sits in the highest-churn public header, which is the
+      whole point of the facade. Re-anchor onto upstream's `EngineOptions`: on THIS file the landing is a
+      pure deletion of the two structs - no include is added here. The
+      `#include "infernix/image/yield_types.h"` re-adds land in the FOUR consumers that name the two
+      types: `include/infernix/engine.h`, `src/models/qwen4_exp/program/program.h`,
+      `src/runtime/engine/engine_core.h` and `src/runtime/engine/causal_score_core.h`. If those four
+      includes are lost, the lease API (which names the two types) stops compiling.
       Favorable upstream change already banked: GenerationRequest/GenerationOutcome/ChatTool
       left this header for src/serve/, so our diff here is smaller than the draft assumed.
 
@@ -818,6 +876,16 @@ fork's shape of everything else in those files is not the lane's business.
       assumption that they "already live" here is false. Re-anchor onto upstream's real worker
       entry points (worker_loop, the maintenance waker, the preemption victim path) and keep the
       hook narrow and image-agnostic.
+      LANDED (this task): the worker-ack anchors and the lease API are image-agnostic; the image-specific
+      part is the `kProgramInterlude` C++20 concept, which now requires the six chat Program anchors PLUS
+      `probe_image_yield(bytes, job-returning-fn)` and `run_image_interlude(bytes, job, bytes)` on the
+      Program. `run_image_interlude`/`probe_image_yield`/`supports_image_interlude` are written with
+      `if constexpr (kProgramInterlude) { ...forward... } else { (void)params; throw std::logic_error(...) }`
+      so a variant core whose Program has no image lease (e.g. qwen3_5, which has the chat anchors but not
+      the lease methods) is **discarded from instantiation, not compiled** - that is what fixes the
+      `C2039: 'probe_image_yield' is not a member of qwen3_5::Program` the moment `std::visit` reaches that
+      core. `causal_score_core.h` carries the identical concept + `if constexpr` guard. Both stay
+      image-agnostic: the concept is a structural check, no `INFERNIX_IMAGE` token appears in either core.
 
 ### src/models/qwen4_exp/program/program_impl.h
     our path: src/models/qwen4_exp/program/program_impl.h
@@ -833,6 +901,62 @@ fork's shape of everything else in those files is not the lane's business.
       surprised:** our body also uses execution_mu_ (0 hits upstream - removed), and upstream's
       perf(qwen4_exp) "every expert in RAM" branches now deliberately keep the expert pool
       resident, so freezing it is a policy override rather than a neutral hand-back.
+
+### src/runtime/expert_offload/device_lease.cpp
+    our path: src/runtime/expert_offload/device_lease.cpp
+    upstream path: src/runtime/expert_offload/device_lease.cpp
+    category: ours-only
+    companions: include/infernix/image/device_lease.h
+    hunks: 0
+    anchors: ImageDeviceLease, probe_fit, yield_for_image, release_from_yield, begin_image_quiesce, rollback_failed_yield
+    does: LANDED (was the program_impl.h lease body). The yield/quiesce/rollback logic that used to sit
+      inline in `program_impl.h` (the 23-hunk body above) now lives HERE and speaks to the chat Program
+      only through the `ImageDeviceLease` abstract base in `include/infernix/image/device_lease.h`
+      (`frames()`, `resize_frames()`, `kv_restore_to()`, `lendable_bytes()`, `any_lease_out()`,
+      `device_free_bytes()`, `device_vram_snapshot()`, `set_state()`). Three hostile-upstream rules are
+      enforced in this file and proven by the host suite `tests/runtime/test_image_device_lease_facade.cpp`:
+      (1) a lease that keeps the expert pool resident (the perf(qwen4_exp) experts-in-RAM keep,
+      `a3f78ef8`/`18388f5b`) is **never silently overfreed**. `probe_fit`/`yield_for_image` take a required
+      `ResidencyEviction` enum (`KeepPool` / `EvictPool`, a plain `enum class` with an exhaustive `switch`,
+      no bool, no silent overfree default). Under `KeepPool` the plan keeps the frames whole, so the probe
+      reports `expert_pool_frozen_by_lease` and `yield_for_image` frees **ZERO** expert frames; the
+      documented 503 is then emitted by the **request path** (`src/serve/image_generation_service.cpp`'s
+      net, asserted in `infernix_image_generation_service_test`), NOT by the facade functions themselves.
+      Under `EvictPool` the caller has authorised taking the frames back and the yield resizes the pool
+      (test 3b proves the override reaches the plan). The chat Program's own `probe_image_yield` /
+      `yield_for_image` forwarders pass `EvictPool` (a real image job, ring already drained);
+      (2) `probe_fit` reads BOTH device numbers (free and headroom) from a single NVML-capped
+      `device_vram_snapshot()` (`b821d961`, `VramSnapshot::device_free` capped at `physical_free`), never
+      from a raw `cudaMemGetInfo` and never from two separate `vram_->query()` calls.
+      This is a pure re-add (no upstream counterpart); the port must re-derive the *implementation* of the
+      `ImageDeviceLease` methods on the Program side (`program_impl.h`'s nested `DeviceLease`), and only
+      those, against upstream's current residency bookkeeping - the logic in this .cpp is stable.
+
+### include/infernix/image/yield_types.h
+    our path: include/infernix/image/yield_types.h
+    upstream path: include/infernix/image/yield_types.h
+    category: ours-only
+    hunks: 0
+    anchors: ImageYieldProbe, ImageInterludeContext
+    does: `ImageYieldProbe` (with `expert_pool_frozen_by_lease`, now a facade answer, not a leaked
+      residency read) and `ImageInterludeContext`. Moved out of `include/infernix/types.h` by this task;
+      `types.h` does NOT include this header - the four consumers that name the two types include it
+      directly (`engine.h`, `program.h`, `engine_core.h`, `causal_score_core.h`), so the public `Engine`
+      lease API keeps naming them. Pure re-add.
+
+### src/serve/image_chat_hook_null.cpp
+    our path: src/serve/image_chat_hook_null.cpp
+    upstream path: src/serve/image_chat_hook_null.cpp
+    category: ours-only
+    hunks: 0
+    anchors: make_chat_image_hook, run_image_job
+    does: The `INFERNIX_IMAGE=OFF` null-object implementation of every symbol in
+      `src/serve/image_chat_hook.h` (and `HttpServer::run_image_job`), so the three protocol handlers and
+      three renderers compile and link with the image lane switched off WITHOUT any `#ifdef` in an
+      upstream-owned handler. Each entry returns the null that means "no pipeline here"
+      (`nullptr` hook, empty tool, false round-needed, empty attempts). Reached from
+      `src/serve/CMakeLists.txt` only in the `else()` branch of the `if(INFERNIX_IMAGE)` gate. Pure re-add;
+      the `INFERNIX_IMAGE` flag is the build toggle that makes the chat tree portable on its own.
 
 ### src/models/qwen4_exp/program/program.h
     our path: src/models/qwen4_exp/program/program.h
@@ -989,6 +1113,23 @@ fork's shape of everything else in those files is not the lane's business.
       after its own `target_link_libraries` - the same idiom upstream already uses for its split
       `linear/tests.cmake` lists. Re-add just that line; the lane's own file is a pure re-add and no
       lane entry should ever appear inside `add_library(infernix_serve ...)` again.
+      LANDED (this task): that include, the `target_compile_definitions(infernix_serve PUBLIC
+      INFERNIX_IMAGE=1)` and the `target_sources(... image_chat_hook_null.cpp)` are now wrapped in
+      `if(INFERNIX_IMAGE) ... include(image_lane.sources.cmake) ... else() ... image_chat_hook_null.cpp
+      endif()`, with `option(INFERNIX_IMAGE "Build the image lane" ON)` declared in the root
+      `CMakeLists.txt`. ON is byte-for-byte the lane as before; OFF drops every image translation unit,
+      the four image ops targets, the qwen_image model and the serve lane, leaving a chat-only tree that
+      builds, links and passes the chat host suites. The CMake gate (`option(INFERNIX_IMAGE)` and the
+      `if(INFERNIX_IMAGE)` blocks) lives in the lane's CMake (this file, `src/ops/CMakeLists.txt`,
+      `src/models/CMakeLists.txt`, `src/models/qwen_image/sources.cmake`, the four op `sources.cmake`, and
+      the test registries). The three chat protocol handlers and three renderers need NO `#ifdef`: the OFF
+      build links `image_chat_hook_null.cpp` for every `image_chat_hook.h` symbol. The remaining image
+      surface is gated in code, not CMake: nine `#ifdef INFERNIX_IMAGE` sites in three upstream-owned
+      `.cpp`/`main.cpp` files (five in `http_server.cpp`, three in `serve_options.cpp`, one in
+      `apps/serve/main.cpp`) wrap the route registrations, the `/health`/capabilities image blocks, the
+      artifact handler and the `--image-*`/`start_image_lane` calls, so an `OFF` server advertises no
+      image model, routes, options or lane. Each is listed with its current upstream anchor in
+      "The build-flag gates" below.
 
 ### src/models/CMakeLists.txt
     our path: src/models/CMakeLists.txt

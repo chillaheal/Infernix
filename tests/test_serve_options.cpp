@@ -798,6 +798,9 @@ int main() {
                           response_store.response_store_max_bytes == (8ULL << 20),
                       "Responses store limits did not reach serving options");
 
+#ifdef INFERNIX_IMAGE
+    // The --image-* flags are parsed by the image lane (serve/image_serve_options.cpp), compiled out when
+    // INFERNIX_IMAGE=OFF; the plain server rejects them as unknown arguments, so the whole block gates.
     failures += check(response_store.image_artifact_path.empty(),
                       "--image-artifact must default to the disabled image route");
     const ServeOptions image_artifact =
@@ -823,6 +826,7 @@ int main() {
     } catch (const std::invalid_argument&) { empty_image_processor_rejected = true; }
     failures += check(empty_image_processor_rejected,
                       "--image-text-processor must reject an empty path");
+#endif // INFERNIX_IMAGE
 
     const ServeOptions sampling =
         parse({"infernix-serve", "model.ninfer", "--temperature", "0", "--top-p", "0.9", "--top-k",

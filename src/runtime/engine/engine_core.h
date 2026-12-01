@@ -6,6 +6,7 @@
 #include "core/nvtx.h"
 #include "core/temporary_switches.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the lease API
 #include "runtime/contract/execution.h"
 #include "runtime/contract/resources.h"
 #include "runtime/engine/request_record.h"
@@ -166,14 +167,60 @@ public:
     // A Program with the image-interlude submit door (Qwen4Exp): while the door is closed the worker
     // starts NO execution work at all -- the interlude owns the device; queued, active and cancelled
     // work resumes at the door reopening.
-    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program) {
+    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program,
+                                                       std::uint64_t bytes,
+                                                       const std::function<bool(const ImageInterludeContext&)>& job) {
         program.submit_door_open();
         program.interlude_degraded();
         program.interlude_preempt_outstanding();
         program.interlude_preempt_epoch();
-        program.signal_interlude_quiesced(std::uint64_t{});
+        program.signal_interlude_quiesced(bytes);
         program.interlude_yieldable();
+        // The image-lease entry points. A chat Program that carries the door/preempt/drain surface for its
+        // own quiesce (qwen3_5) is NOT image-capable: only a Program that also exposes the interlude qualifies.
+        program.probe_image_yield(bytes, bytes);
+        program.run_image_interlude(bytes, bytes, job, bytes);
     };
+
+    // The Engine's public lease API reaches the chat Program through this core, dispatched over the
+    // std::variant of cores by engine.cpp. Each core method guards its Program call with
+    // `if constexpr (kProgramInterlude)`: for a qualifying Program (qwen4_exp, and a future Inkling2Loop that
+    // carries the same door/preempt/drain + interlude surface) the call is instantiated; for one that does not
+    // (qwen3_5, which quiesces for chat but has no image coexistence) the branch is discarded and the call
+    // throws -- so a std::visit over the variant never requires the interlude methods on a core that lacks
+    // them. This is the image-agnostic anchor: it keys off Program capabilities, not a model name.
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return kProgramInterlude && static_cast<bool>(instance_.program);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms) {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            (void)job;
+            (void)drain_deadline_ms;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->probe_image_yield(target_bytes, margin_bytes);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
 
     void request_maintenance() noexcept {
         {
