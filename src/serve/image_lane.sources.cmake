@@ -31,9 +31,11 @@ target_sources(infernix_serve PRIVATE
   image_chat_hook.cpp
 )
 
-# The three libraries only the lane needs. Upstream's own PRIVATE list keeps everything the plain
-# server also uses (media acquire/decode, grammar, text, cuda runtime), so nothing outside the image
-# code depends on these: infernix_qwen_image and its runtime are the DiT and VAE forwards the job
-# executor binds, and infernix_media_encode is the PNG writer a finished picture is stored with.
+# The libraries only the lane needs. Upstream's own PRIVATE list keeps everything the plain server
+# also uses (media acquire/decode, grammar, text, cuda runtime), so nothing outside the image code
+# depends on these: infernix_qwen_image and its runtime are the DiT and VAE forwards the job executor
+# binds, infernix_media_encode is the PNG writer a finished picture is stored with, and
+# infernix_image_plugin is the picture family the operator named with --image-family (the switch in
+# include/infernix/image/family.h hands out the one family this build can run).
 target_link_libraries(infernix_serve PRIVATE
-  infernix_qwen_image infernix_qwen_image_runtime infernix_media_encode)
+  infernix_qwen_image infernix_qwen_image_runtime infernix_media_encode infernix_image_plugin)

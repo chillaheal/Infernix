@@ -1165,6 +1165,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             throw std::invalid_argument("--default-max-tokens must be positive");
         }
     }
+#ifdef INFERNIX_IMAGE
+    // The lane's own pairing rule, answered by serve/image_serve_options.cpp: an image artifact with
+    // no family named is a startup error, never a server that answers 503 to every picture request.
+    validate_image_options(options);
+#endif
     return options;
 }
 

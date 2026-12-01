@@ -1,5 +1,7 @@
 #include "serve/image_serve_options.h"
 
+#include "infernix/image/family.h"
+
 #include <array>
 #include <stdexcept>
 #include <string>
@@ -12,8 +14,9 @@ namespace {
 // repeats. The argument loop and --config of serve/serve_options.cpp accept nothing
 // outside its own table plus these entries, which is how a config file gets exactly the
 // command line's options.
-constexpr std::array<product::ConfigOption, 4> kImageServeOptionArities{
+constexpr std::array<product::ConfigOption, 5> kImageServeOptionArities{
     product::ConfigOption{"--image-artifact"},
+    product::ConfigOption{"--image-family"},
     product::ConfigOption{"--image-text-processor"},
     product::ConfigOption{"--image-prompt-enhancer-url"},
     product::ConfigOption{"--image-retention-days"},
@@ -30,11 +33,19 @@ const product::ConfigOption* image_option_arity(std::string_view name) noexcept 
 
 std::string image_help_text() {
     // Byte for byte the block infernix-serve has always printed at this point of its
-    // --help, so the option text and the arity table stay one contract.
+    // --help, so the option text and the arity table stay one contract. The families are
+    // printed from the switch that hands them out, so --help can never advertise a family
+    // this build cannot run.
+    const std::string families(infernix::image::image_family_names_for_help());
     return
            "  --image-artifact PATH      .infernix image artifact for the synchronous\n"
            "                             POST /v1/images/generations (default: the route\n"
            "                             answers 503 image_generation_not_configured)\n"
+           "  --image-family NAME        the picture family that artifact is, one of:\n"
+           + families +
+           "\n"
+           "                             Required with --image-artifact: there is no\n"
+           "                             guess, and any other name is a startup error\n"
            "  --image-text-processor PATH\n"
            "                             HF Qwen3-VL processor directory (tokenizer.json,\n"
            "                             tokenizer_config.json, chat_template.jinja) that\n"
@@ -62,6 +73,15 @@ bool parse_image_option(const std::string& arg,
         options.image_artifact_path = require_value("--image-artifact");
         if (options.image_artifact_path.empty()) {
             throw std::invalid_argument("--image-artifact must not be empty");
+        }
+    } else if (arg == "--image-family") {
+        // The family is named, never guessed: the name must be one this build can run, and the
+        // refusal says which names are allowed so the operator does not have to guess either.
+        options.image_family = require_value("--image-family");
+        if (!infernix::image::parse_image_family(options.image_family)) {
+            throw std::invalid_argument(
+                "--image-family must name one of: " +
+                std::string(infernix::image::image_family_names_for_help()));
         }
     } else if (arg == "--image-retention-days") {
         options.image_retention_days = parse_nonnegative_int(
@@ -96,6 +116,16 @@ bool parse_image_option(const std::string& arg,
         return false;
     }
     return true;
+}
+
+void validate_image_options(const ServeOptions& options) {
+    // The family belongs to the artifact, so the pair is required together: a server that loaded an
+    // image artifact without a family would have to guess which pipeline its weights are for, which
+    // is exactly the hidden default the lane forbids. Without an artifact nothing is drawn and the
+    // route answers its documented 503, so no family is asked for.
+    if (!options.image_artifact_path.empty() && options.image_family.empty()) {
+        throw std::invalid_argument("--image-artifact also needs --image-family");
+    }
 }
 
 } // namespace infernix::serve

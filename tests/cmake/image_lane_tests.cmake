@@ -65,3 +65,13 @@ target_compile_features(infernix_image_device_need_test PRIVATE cxx_std_23)
 infernix_add_test(infernix_chat_image_tool_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_chat_image_tool.cpp"
   LIBRARIES infernix_serve)
+
+# The family switch's public contract: the name the operator gives is the family that runs, an unknown
+# name is refused, and the numbers /v1/capabilities advertises are the shipped ones. It speaks only
+# include/infernix/image/family.h and the family target, so it is the suite that proves a family is
+# selectable without any serve, artifact or device being present. The header returns std::expected,
+# which this tree compiles per target at C++23 (the CUDA lane stays at C++20).
+infernix_add_test(infernix_image_family_selection_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../image/test_image_family_selection.cpp"
+  LIBRARIES infernix_image_plugin)
+target_compile_features(infernix_image_family_selection_test PRIVATE cxx_std_23)

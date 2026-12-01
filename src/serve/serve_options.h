@@ -83,6 +83,10 @@ struct ServeOptions {
     // --image-artifact PATH: the .infernix image artifact served by the synchronous
     // POST /v1/images/generations. Empty => the route answers 503 image_generation_not_configured.
     std::string image_artifact_path;
+    // --image-family NAME: which picture family the image artifact is. Required together with
+    // --image-artifact: there is no guess. --help lists the families this build can run; any
+    // other name, or a missing value, is a startup error rather than a 503.
+    std::string image_family;
     // --image-text-processor PATH: the HF Qwen3-VL processor directory (tokenizer.json,
     // tokenizer_config.json, chat_template.jinja) behind the raw-prompt text tower. Empty =>
     // the route keeps answering 503 image_generation_not_configured.

@@ -8,7 +8,11 @@
 #include "artifact/schema.h"
 #include "media/decode/decode.h"
 #include "media/encode/png_encode.h"
+#include "infernix/image/job_helpers.h"
 #include "infernix/ops/image_joint_limits.h"
+// The BF16 codec the seed's noise is snapped with: the model layer's ONE host codec, the same the
+// qualified routes and the image device suites read (no local copy of it in this file).
+#include "models/qwen_image/image_device_util.h"
 #include "models/qwen_image/image_device_need.h"
 #include "models/qwen_image/image_job.h"
 #include "models/qwen_image/image_pipeline.h"
@@ -312,19 +316,11 @@ inline constexpr std::uint32_t kVramCanvasFloorPx = 256U;
 // only in the band where a concurrent draw could push the job over.
 inline constexpr std::uint64_t kVramWalkSlackBytes = 2048ULL * 1024ULL * 1024ULL;
 
-std::uint16_t to_bf16(float value) {
-    std::uint32_t x;
-    std::memcpy(&x, &value, sizeof(x));
-    if ((x & 0x7fffffffU) > 0x7f800000U) return static_cast<std::uint16_t>((x >> 16) | 0x0040U);
-    const std::uint32_t lsb = (x >> 16) & 1U;
-    x += 0x7fffU + lsb;
-    return static_cast<std::uint16_t>(x >> 16);
-}
-
-float to_unit8(float signed_unit) {
-    const double v = std::max(-1.0, std::min(1.0, static_cast<double>(signed_unit)));
-    return static_cast<float>(std::lround(255.0 * 0.5 * (v + 1.0)));
-}
+// The BF16 codec and the signed-unit-to-byte mapping are NOT here: the job takes the model layer's own
+// qi::bits_of (models/qwen_image/image_device_util.h) and the shared
+// infernix::image::rgba_from_generated_channels (infernix/image/job_helpers.h), which the picture families
+// compile too. A second copy of the bytes a picture is made of is the drift the --reproducible route's
+// bit-stability gates exist to catch.
 
 class EngineInterludeRunner final : public ImageInterludeRunner {
 public:
@@ -397,17 +393,10 @@ public:
 
         // The pipeline's units (steps + VAE) map onto the job's 0-100; the job's last unit is the
         // picture on disk, which the service claims after this returns. A null progress (a caller
-        // without a stored job) simply certifies the route unchanged.
-        struct ProgressAdapter final : qi::ImageJobProgressView {
-            explicit ProgressAdapter(ImageJobProgress* state) : state_(state) {}
-            [[nodiscard]] bool step(std::size_t units_done, std::size_t units_total) override {
-                return state_->advance(static_cast<int>(units_done * 100 / units_total));
-            }
-            // Opens this job's stall window as the DiT loop begins. serve/http_transport.h's ticker
-            // measures nothing before this; serve/image_job_progress.h says why.
-            void arm() override { state_->arm(); }
-            ImageJobProgress* state_;
-        } view(progress.get());
+        // without a stored job) simply certifies the route unchanged. The adapter is the picture
+        // families' too (infernix/image/job_helpers.h): the units the watchdog measures have one
+        // reading, and a route that measures them its own way stalls on a schedule it invented.
+        infernix::image::ImageJobProgressAdapterFor<ImageJobProgress> view(progress.get());
 
         qi::ImageJob desc;
         desc.height     = request.height;
@@ -428,7 +417,7 @@ public:
         {
             std::vector<float> noise(inputs.init_latent.size());
             qi::fill_normal(seed, noise);
-            for (std::size_t i = 0; i < noise.size(); ++i) inputs.init_latent[i] = to_bf16(noise[i]);
+            inputs.init_latent = qi::bits_of(noise);   // the model layer's one BF16 codec
         }
         inputs.latents_mean = denorm_.mean;
         inputs.latents_std  = denorm_.std;
@@ -447,18 +436,10 @@ public:
         // template numbered them and the order build_joint_layout scatters them into the sequence --
         // three lists that must agree, so all three are driven by this one loop over `references`.
         for (const ReferencePlanes& plane : references) {
-            qi::ReferenceEncodeInputs encode_in;
-            encode_in.pixels       = plane.vae.pixels;
-            encode_in.latents_mean = denorm_.mean;
-            encode_in.latents_std  = denorm_.std;
-            encode_in.height_px    = plane.vae.height_px;
-            encode_in.width_px     = plane.vae.width_px;
-            const qi::EncodedReference encoded =
-                qi::encode_reference_image(*reader_, vae_, encode_in,
-                                           static_cast<cudaStream_t>(image_stream));
-            inputs.ref_latents.insert(inputs.ref_latents.end(), encoded.latents.begin(),
-                                      encoded.latents.end());
-            inputs.ref_grids.emplace_back(encoded.height_lat, encoded.width_lat);
+            infernix::image::append_reference_block(*reader_, vae_, plane.vae.pixels,
+                                                    plane.vae.height_px, plane.vae.width_px,
+                                                    denorm_.mean, denorm_.std, inputs,
+                                                    static_cast<cudaStream_t>(image_stream));
         }
 
         // The edit route: the reference must ALSO reach the DiT as text rows that have seen the picture.
@@ -616,23 +597,15 @@ std::string base64_from(const std::uint8_t* data, std::size_t size) {
 
 } // namespace
 
-// See the header. The tie case of the rounding was checked rather than assumed: a channel value that
-// lands exactly on .5 of 255 must be of the form (2k-254)/255, and the only such BF16 value is 0,
-// where numpy's round-half-to-even and lround agree on 128 -- so this stays lround.
+// See the header. The body is the shared one (infernix/image/job_helpers.h), which the picture families
+// compile too: the bytes a decoded plane becomes a picture are produced in ONE place, and this is the
+// serve-side name the route's own suite pins. The tie case of the rounding was checked rather than
+// assumed: a channel value that lands exactly on .5 of 255 must be of the form (2k-254)/255, and the only
+// such BF16 value is 0, where numpy's round-half-to-even and lround agree on 128 -- so it stays lround.
 std::vector<std::uint8_t> rgba_from_generated_channels(const std::vector<float>& channels,
                                                        std::uint32_t width,
                                                        std::uint32_t height) {
-    const std::size_t pixels = static_cast<std::size_t>(width) * height;
-    if (channels.size() != 4ULL * pixels) {
-        throw std::runtime_error("image job: the decoded plane is not the four channels the VAE emits");
-    }
-    std::vector<std::uint8_t> rgba(4ULL * pixels);
-    for (std::size_t i = 0; i < pixels; ++i) {
-        for (std::size_t c = 0; c < 4ULL; ++c) {
-            rgba[4ULL * i + c] = static_cast<std::uint8_t>(to_unit8(channels[c * pixels + i]));
-        }
-    }
-    return rgba;
+    return infernix::image::rgba_from_generated_channels(channels, width, height);
 }
 
 std::unique_ptr<ImageInterludeRunner> make_engine_interlude_runner(infernix::Engine& engine) {

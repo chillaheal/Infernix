@@ -804,7 +804,8 @@ int main() {
     failures += check(response_store.image_artifact_path.empty(),
                       "--image-artifact must default to the disabled image route");
     const ServeOptions image_artifact =
-        parse({"infernix-serve", "model.ninfer", "--image-artifact", "out\\image.infernix"});
+        parse({"infernix-serve", "model.ninfer", "--image-artifact", "out\\image.infernix",
+               "--image-family", "qwen-image-2-1"});
     failures += check(image_artifact.image_artifact_path == "out\\image.infernix",
                       "--image-artifact did not reach serving options");
     bool empty_image_artifact_rejected = false;
@@ -817,7 +818,7 @@ int main() {
                       "--image-text-processor must default to the disabled tower route");
     const ServeOptions image_processor =
         parse({"infernix-serve", "model.ninfer", "--image-artifact", "out\\image.infernix",
-               "--image-text-processor", "proc"});
+               "--image-family", "qwen-image-2-1", "--image-text-processor", "proc"});
     failures += check(image_processor.image_text_processor_path == "proc",
                       "--image-text-processor did not reach serving options");
     bool empty_image_processor_rejected = false;
@@ -826,6 +827,31 @@ int main() {
     } catch (const std::invalid_argument&) { empty_image_processor_rejected = true; }
     failures += check(empty_image_processor_rejected,
                       "--image-text-processor must reject an empty path");
+
+    // --image-family: the operator names the picture family, there is no guess. A name this build
+    // cannot run is a startup error that says what is allowed, and an artifact with no family named
+    // is a startup error rather than a route that answers 503 to every request.
+    failures += check(response_store.image_family.empty(),
+                      "--image-family must default to unset (no family, no image route)");
+    const ServeOptions image_family =
+        parse({"infernix-serve", "model.ninfer", "--image-artifact", "out\\image.infernix",
+               "--image-text-processor", "proc", "--image-family", "qwen-image-2-1"});
+    failures += check(image_family.image_family == "qwen-image-2-1",
+                      "--image-family did not reach serving options");
+    failures += check(
+        parse_error({"infernix-serve", "model.ninfer", "--image-family", "minimax-h3-image"})
+            .find("qwen-image-2-1") != std::string::npos,
+        "--image-family accepted a family this build cannot run");
+    failures += check(!parse_error({"infernix-serve", "model.ninfer", "--image-family", ""}).empty(),
+                      "--image-family must reject an empty name");
+    failures += check(
+        parse_error({"infernix-serve", "model.ninfer", "--image-artifact", "out\\image.infernix"})
+            .find("--image-family") != std::string::npos,
+        "--image-artifact was accepted without --image-family");
+    const std::string family_help = serve_usage_text("infernix-serve");
+    failures += check(family_help.find("--image-family") != std::string::npos &&
+                          family_help.find("qwen-image-2-1") != std::string::npos,
+                      "serve help omits --image-family or the family it can run");
 #endif // INFERNIX_IMAGE
 
     const ServeOptions sampling =

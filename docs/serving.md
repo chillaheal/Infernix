@@ -1107,8 +1107,11 @@ curl http://127.0.0.1:8080/v1/images/generations \
 ```
 
 The route is synchronous: it returns the finished image in one response. It is configured only when the
-server starts with both `--image-artifact` and `--image-text-processor`; without them it answers
-`503 image_generation_not_configured`. Generation runs over the image interlude: the resident model yields
+server starts with `--image-artifact`, `--image-family` naming the family that artifact is (the only
+family this build runs is `qwen-image-2-1`, and `--help` lists the names) and `--image-text-processor`;
+without them it answers `503 image_generation_not_configured`. The family is named, never guessed: an
+artifact with no family named, or a name the build cannot run, is a startup error that names the allowed
+set, not a route that draws with a pipeline nobody chose. Generation runs over the image interlude: the resident model yields
 its working VRAM to the image lane, one DiT-plus-VAE job runs on its own CUDA stream, and the model's VRAM
 is restored afterward, so chat traffic resumes unchanged. Only one image job runs at a time: a second
 caller while one is on the device is told `429 image_interlude_in_flight` rather than queued. How much
@@ -1803,6 +1806,7 @@ The table lists executable defaults. The startup example selects a long-context 
 | `--vision-offload auto\|on\|off` | keep the vision tower in pinned system RAM and borrow Device memory only while encoding; `on` requires `--vision`. `auto` is on for artifacts with offloaded experts, Qwen3.8-Flash-Next and Qwen3.5-122B-A10B (the expert cache lends the encode memory), and off for the other Qwen3.5 artifacts | `auto` |
 | `--vision-max-merged N` | merged vision tokens per image or video, `64..32768` | `32768` |
 | `--image-artifact PATH` | the `.infernix` image artifact (DiT and image VAE) that enables `POST /v1/images/generations`; its weights bind lazily on the first job. Without it the route answers `503 image_generation_not_configured` | off: image route not configured |
+| `--image-family NAME` | the picture family that artifact is: one of the names `--help` lists (`qwen-image-2-1`). Required with `--image-artifact` - there is no guess, and any other name, an empty name, or none at all is a startup error that names the allowed set | unset |
 | `--image-text-processor DIR` | the Qwen-VL text-tower/processor directory that renders a prompt string into image embeddings; required together with `--image-artifact` for `POST /v1/images/generations` to configure | off |
 | `--no-cuda-graph` | disable CUDA Graph decode | graphs on |
 | `--no-prefix-reuse` | disable the prefix cache: every request prefills from the root, and a paused request recovers by replay; rejected with `--host-context-mib` and the cache options below | prefix reuse on |

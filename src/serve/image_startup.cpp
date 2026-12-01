@@ -1,5 +1,6 @@
 #include "serve/image_startup.h"
 
+#include "infernix/image/family.h"
 #include "serve/generation_service.h"
 #include "serve/http_server.h"
 #include "serve/image_generation_service.h"
@@ -11,6 +12,8 @@
 
 #include <chrono>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace infernix::serve {
@@ -23,6 +26,19 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
     // its documented 503 -- exactly what the inline code in main.cpp did. The `if` that follows is
     // HEAD's line kept byte for byte and reads the very same option, so the two cannot disagree.
     if (options.image_artifact_path.empty()) { return nullptr; }
+
+        // The family is resolved before anything is constructed. The operator named it, the switch in
+        // infernix/image/family.h is the only thing that hands one out, and an artifact this process
+        // was not given a family for is a startup failure rather than a lane that draws with the
+        // pipeline of a family nobody chose. Task 2 and Task 3 take the family the rest of the way --
+        // the advertised limits, then the three steps -- and the check is in place from the first day
+        // so a misnamed family never reaches a running server.
+        if (!infernix::image::parse_image_family(options.image_family).has_value()) {
+            throw std::runtime_error("image artifact configured without a family: --image-family must name one of " +
+                                     std::string(infernix::image::image_family_names_for_help()));
+        }
+        logger->info("image family {} serving artifact {}", options.image_family,
+                     options.image_artifact_path);
 
         // The synchronous image pipeline: the runner yields the LLM's VRAM through the Engine's
         // interlude and the executor binds the image artifact's weights on first job. The raw-prompt
