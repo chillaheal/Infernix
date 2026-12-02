@@ -6037,8 +6037,11 @@ public:
     // directly, so it does not re-enter shrink_kv/grow_kv (which take the same lock).
     ImageYieldLease yield_for_image(std::uint64_t target_bytes, std::uint64_t margin_bytes) {
         // The chat's own yield for a real image job, run after begin_image_quiesce drained the ring: the
-        // caller IS the image lane and authorises taking the frames back (EvictPool). A caller that must
-        // NOT evict a kept pool passes KeepPool at the facade and gets a zero-frame yield (never overfree).
+        // caller IS the image lane and authorises taking the frames back (EvictPool). EvictPool is the only
+        // value the facade takes, and every production caller -- this forwarder and probe_image_yield above
+        // -- passes it: the LLM is paused for the whole draw, so yielding every expert frame is the promise
+        // this yield makes. There is no keep-the-pool arm to pass: the public lease API (engine.h) takes no
+        // eviction argument, so no caller outside this class can name one.
         return infernix::image::yield_for_image(device_lease(), target_bytes, margin_bytes,
                                                 infernix::image::ResidencyEviction::EvictPool);
     }

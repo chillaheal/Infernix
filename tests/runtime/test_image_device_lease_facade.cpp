@@ -7,9 +7,14 @@
 // calls hostile are pinned explicitly:
 //   * the NVML-capped free-VRAM contract (b821d961): the probe's device_free comes ONLY from the capped
 //     vram_->query() the facade hands out -- there is no raw free in the interface to reach; and
-//   * the experts-in-RAM keep policy (a3f78ef8, 18388f5b): a lease that is allowed to keep the expert pool
-//     makes the probe's `no` a KV-only promise flagged expert_pool_frozen_by_lease, and a yield that is not
-//     given the eviction override frees ZERO frames -- it never silently overfree a resident pool.
+//   * the experts-in-RAM keep policy (a3f78ef8, 18388f5b): a yield that is asked to move frames moves them
+//     THROUGH THE FACADE, on a pool the chat is holding a loan on, and records the lease it took -- the
+//     image lane always authorises eviction (ResidencyEviction has one value, EvictPool), so a resident
+//     expert pool is never quietly kept and never quietly overfreed behind the facade's back. The keep arm
+//     this suite used to drive (KeepPool: the probe flags expert_pool_frozen_by_lease, the yield frees ZERO
+//     frames) is deleted: no caller in the tree can reach it, and AGENTS.md forbids keeping a placeholder
+//     for a hypothetical target. See include/infernix/image/device_lease.h for what that costs, and
+//     docs/maintainer/image-integration-points.md's device_lease.cpp row for the same note.
 
 #include "infernix/image/device_lease.h"
 
@@ -184,7 +189,7 @@ int main() {
         lease.device_free = 777 * kMiB; // the capped number (NVML device-wide free, clamped by b821d961)
         lease.lendable    = kFrameBytes;
         const auto probe  = infernix::image::probe_fit(lease, /*target=*/64 * kMiB, /*margin=*/0,
-                                                       ResidencyEviction::KeepPool);
+                                                       ResidencyEviction::EvictPool);
         failures += check(probe.device_free_bytes == 777 * kMiB,
                           "probe device_free_bytes did not come from the facade's capped free");
         failures += check(probe.headroom_bytes == 256 * kMiB,
@@ -196,60 +201,37 @@ int main() {
                           "probe_fit read device_free_bytes() separately from the snapshot (double query)");
     }
 
-    // ---- 2. a lease holding the expert pool: the no is a KV-only promise, flagged, never a silent overfree ----
-    {
-        FakeDeviceLease lease;
-        lease.lendable  = 0;            // a loan is out -> the plan keeps the frame pool whole
-        lease.frame_count = 8;
-        lease.lease_out = true;         // a lease is genuinely out (not a never-lent-quarter pool)
-        lease.kv_mapped = lease.kv_floor; // KV cannot free either -> total_freed 0
-        const auto probe = infernix::image::probe_fit(lease, /*target=*/512 * kMiB, /*margin=*/0,
-                                                      ResidencyEviction::KeepPool);
-        failures += check(probe.expert_pool_frozen_by_lease,
-                          "a frozen expert pool did not set expert_pool_frozen_by_lease (the documented 503 signal)");
-        failures += check(!probe.fits, "a job that cannot fit reported fits=true");
-        // The promise is KV-only: with no movable frames and no freeable KV the expected freed is 0.
-        failures += check(probe.freed_bytes_expected == 0,
-                          "frozen-pool probe promised bytes it did not have");
-    }
-
-    // ---- 3. yield_for_image under a frozen pool frees ZERO frames (no eviction override requested) ----
-    {
-        FakeDeviceLease lease;
-        lease.state     = LeaseState::Quiesced;
-        lease.lendable  = 0;            // a loan is out -> frames_movable is false in the plan
-        lease.frame_count = 8;
-        lease.lease_out = true;
-        lease.kv_mapped = lease.kv_floor; // KV also cannot free
-        const ImageYieldLeaseToken token = infernix::image::yield_for_image(lease, /*target=*/512 * kMiB, 0,
-                                                                             ResidencyEviction::KeepPool);
-        failures += check(lease.resize_calls == 0,
-                          "a yield that was not given the residency eviction override resized the frozen pool");
-        failures += check(token.frames_before == 8 && lease.frame_count == 8,
-                          "a frozen-pool yield changed the resident frame count");
-        failures += check(token.freed_bytes == 0, "a frozen-pool yield reported freed bytes it did not free");
-        failures += check(!token.active, "a frozen-pool yield marked an inactive lease active");
-    }
-
-    // ---- 3b. the eviction override IS delivered: the SAME frozen pool yields frames under EvictPool ----
-    // The mirror of test 3. The pool is identical (a loan out, KV pinned at the floor) and the ONLY change
-    // is that the caller asked for the frames back. The yield then plans a frame resize and applies it --
-    // proving the override reaches the plan (req.lease_held goes false) rather than being ignored.
+    // ---- 2. the lane always evicts: a pool the chat holds a loan on is moved, through the facade ----
+    // This is the guard against upstream's perf(qwen4_exp) "every expert in RAM" keep (a3f78ef8, 18388f5b):
+    // the pool is deliberately one the chat is holding (lendable 0, a lease out) and the KV is pinned at its
+    // floor, so ONLY an expert-frame resize can pay the target. The yield plans it, applies it through the
+    // facade's own resize_frames, and records what it took -- proof that req.lease_held reaches the plan
+    // false for the one value the facade accepts, and that nothing keeps the experts resident by accident.
+    // The suite's former tests 2 and 3 drove the KeepPool arm (the probe flagging
+    // expert_pool_frozen_by_lease, a zero-frame yield) and are deleted with it: no caller in this tree can
+    // pass a keep value, so they pinned a path production cannot take.
     {
         FakeDeviceLease lease;
         lease.state       = LeaseState::Quiesced;
-        lease.lendable    = 0;             // a loan is out (would freeze the pool under KeepPool)
+        lease.lendable    = 0;             // a loan is out: the chat is holding the pool
         lease.frame_count = 8;
         lease.lease_out   = true;
         lease.kv_mapped   = lease.kv_floor; // KV pinned, so only the frames can pay the target
+        const auto probe = infernix::image::probe_fit(lease, /*target=*/512 * kMiB, /*margin=*/0,
+                                                      ResidencyEviction::EvictPool);
+        failures += check(!probe.expert_pool_frozen_by_lease && probe.fits,
+                          "the image lane's own probe did not take the expert frames back (it reported the "
+                          "KV-only blind no: the keep path is not this lane's answer)");
+        failures += check(probe.freed_bytes_expected > 0,
+                          "the image lane's probe promised no bytes on a pool it is authorised to evict");
         const ImageYieldLeaseToken token = infernix::image::yield_for_image(lease, /*target=*/512 * kMiB, 0,
                                                                              ResidencyEviction::EvictPool);
         failures += check(lease.resize_calls == 1,
-                          "the residency eviction override did not reach the plan (no frame resize applied)");
+                          "the eviction authorisation did not reach the plan (no frame resize applied)");
         failures += check(lease.frame_count < 8,
-                          "the eviction override left the frozen pool's frame count untouched");
+                          "the yield left a loan-held expert pool's frame count untouched");
         failures += check(token.freed_bytes > 0 && token.active,
-                          "the eviction override yielded a pool it was authorised to free");
+                          "the yield did not free the pool it was authorised to free");
     }
 
     // ---- 4. a productive yield moves frames through the facade and records the lease snapshot ----
@@ -316,7 +298,7 @@ int main() {
         lease.state = LeaseState::Running;
         bool threw = false;
         try {
-            (void)infernix::image::yield_for_image(lease, 128 * kMiB, 0, ResidencyEviction::KeepPool);
+            (void)infernix::image::yield_for_image(lease, 128 * kMiB, 0, ResidencyEviction::EvictPool);
         } catch (const std::logic_error&) {
             threw = true;
         }

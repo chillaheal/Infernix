@@ -31,18 +31,21 @@ using runtime::expert_offload::plan_image_yield;
 
 constexpr std::uint32_t kFramesFloor = 0; // the image may take every frame (the LLM is paused during a job)
 
-// The one exhaustive read of the caller's residency-eviction request. No default arm: every enumerator is
-// named, so adding a value to ResidencyEviction is a compile error here, not a silent free/keep. The throw
-// below the switch is the only path for a value that is not a valid enumerator (a casted int); it is a hard
+// The one read of the caller's residency-eviction request. Every enumerator is named, so adding a value
+// to ResidencyEviction is a compile warning here and the new value reaches the throwing arm below, not a
+// silent free/keep. The KeepPool arm this function used to answer lived here for a caller the tree does
+// not have (see the enum's comment in include/infernix/image/device_lease.h): with EvictPool the only
+// value, a lease the chat is holding is always taken back, `req.lease_held` below is always false, and
+// ImageYieldProbe::expert_pool_frozen_by_lease is never set from a caller in this tree. The throw under
+// the switch is the only path for a value that is not a valid enumerator (a casted int); it is a hard
 // stop, never a fallback that overfrees a kept pool.
 [[nodiscard]] bool authorises_eviction(ResidencyEviction eviction) {
     switch (eviction) {
-        case ResidencyEviction::KeepPool:  return false;
         case ResidencyEviction::EvictPool: return true;
         default:
             // Not a fallback that frees: a value outside the enum (a casted int) stops hard, it never
-            // inherits an overfree. Each real enumerator is named above, so this arm is unreachable in
-            // normal code and is the compiler's exhaustiveness guarantee.
+            // inherits an overfree. The real enumerator is named above, so this arm is unreachable in
+            // normal code.
             throw std::logic_error("Qwen4Exp: unhandled ResidencyEviction request in the device lease");
     }
 }
@@ -85,8 +88,10 @@ ImageYieldProbe probe_fit(ImageDeviceLease& lease, std::uint64_t target_bytes, s
     req.kv_mapped    = lease.has_kv() ? lease.kv_mapped_bytes() : 0;
     req.kv_floor     = lease.has_kv() ? lease.kv_floor_bytes() : 0;
     req.kv_chunk     = lease.kv_chunk_bytes();
-    // A loan freezes the pool, UNLESS the caller explicitly authorised evicting it (EvictPool). Under
-    // KeepPool the plan keeps the frames whole and the fit below is the KV-only promise.
+    // A loan would freeze the pool, UNLESS the caller authorised evicting it -- and EvictPool, the only
+    // value the facade accepts, always does (the chat Program's forwarders pass it, and the public Engine
+    // lease API takes no eviction argument at all). So this is false for every caller in this tree, the
+    // plan moves the frames, and the fit below is the honest frontier, never a KV-only promise.
     req.lease_held   = lease.lendable_bytes() == 0 && lease.frames() != 0 && !authorises_eviction(eviction);
     req.target_bytes = target_bytes;
     req.margin_bytes = margin_bytes;
@@ -97,7 +102,10 @@ ImageYieldProbe probe_fit(ImageDeviceLease& lease, std::uint64_t target_bytes, s
     // The three conditions together say the promise above is not the frontier this job would get: a lease
     // is out (the chat is holding frames), the plan therefore freed NO frames at all, and the pool was not
     // merely down to its never-lent quarter. An interlude takes the ring back first, so this no is a blind
-    // one and the caller must not refuse on it. Fits, and every byte above, are untouched.
+    // one and the caller must not refuse on it. Fits, and every byte above, are untouched. With the keep
+    // arm deleted (see ResidencyEviction), req.lease_held is false for every caller in the tree, so this
+    // flag is never set from production; the request path's frozen-pool refusal is a live branch only for
+    // a caller that passes a keep value, which nothing can until the Engine lease API carries one.
     out.expert_pool_frozen_by_lease = req.lease_held && plan.frames_freed == 0 && lease.any_lease_out();
     return out;
 }
@@ -134,9 +142,12 @@ ImageYieldLeaseToken yield_for_image(ImageDeviceLease& lease, std::uint64_t targ
     req.kv_mapped    = lease.has_kv() ? lease.kv_mapped_bytes() : 0;
     req.kv_floor     = lease.has_kv() ? lease.kv_floor_bytes() : 0;
     req.kv_chunk     = lease.kv_chunk_bytes();
-    // A loan freezes the pool, UNLESS the caller explicitly authorised evicting it (EvictPool). Under
-    // KeepPool the plan keeps the frames whole, so the yield frees ZERO expert frames -- it never overfrees
-    // a pool the chat is holding; the request path turns that shortfall into the documented 503.
+    // The planner's keep policy (a loan freezes the pool, so the yield frees ZERO expert frames and never
+    // overfrees a pool the chat is holding, and the request path turns that shortfall into the documented
+    // 503) is reached only when the caller did NOT authorise evicting the loan-held pool. EvictPool is the
+    // only value the facade accepts and it always authorises it, so lease_held is false for every caller in
+    // this tree. The expression stays because plan_image_yield is the shared planner, whose keep rule is
+    // pinned on its own side by tests/models/qwen4_exp/test_memory_plan.cpp.
     req.lease_held   = lease.lendable_bytes() == 0 && lease.frames() != 0 && !authorises_eviction(eviction);
     req.target_bytes = target_bytes;
     req.margin_bytes = margin_bytes;

@@ -35,18 +35,27 @@ enum class LeaseState : std::uint8_t { Running, Quiescing, Quiesced, Leased, Deg
 // (a3f78ef8, 18388f5b) makes freezing that pool a policy override, not a neutral hand-back, so the caller
 // has to ask for it by name. This is a plain enum class, not a bool, and probe_fit / yield_for_image take
 // it as a REQUIRED argument -- there is no default that overfrees. The switch over it in device_lease.cpp
-// names every enumerator (KeepPool, EvictPool); its default arm throws std::logic_error AT RUNTIME
-// (MSVC C4716 needs a return path after the switch), so an unhandled value fails loud -- a compile-time
-// exhaustiveness check is not available once a default arm is present, and a new value cannot quietly
-// inherit a free/keep behaviour because it reaches the throwing arm.
-//   KeepPool  -- the caller does NOT authorise evicting the kept pool. probe_fit then reports the plan
-//                kept the frames whole (ImageYieldProbe::expert_pool_frozen_by_lease), and yield_for_image
-//                frees ZERO frames. The request path turns that kept-pool shortfall into the documented
-//                503; the facade itself raises no HTTP code.
+// names every enumerator; its default arm throws std::logic_error AT RUNTIME (MSVC C4716 needs a return
+// path after the switch), so a value outside the enum (a casted int) fails loud, and a new value cannot
+// quietly inherit a free/keep behaviour because it reaches the throwing arm.
 //   EvictPool -- the caller explicitly authorises taking the frames back. The yield plans and applies a
 //                frame resize over the whole pool, exactly as an interlude does after it has drained the
 //                ring (begin_image_quiesce).
-enum class ResidencyEviction : std::uint8_t { KeepPool, EvictPool };
+//
+// EvictPool is the ONLY value, and the image lane ALWAYS evicts. That is the deployed truth: the LLM is
+// paused for the whole draw, so taking every expert frame back (frames_floor = 0) is the right hand-back,
+// and the two production callers -- the chat Program's probe_image_yield / yield_for_image forwarders in
+// src/models/qwen4_exp/program/program_impl.h -- both pass it. No caller outside the Program can name a
+// value at all: include/infernix/engine.h's public lease API (deliberately unchanged) takes no eviction
+// argument. A KeepPool arm for a hypothetical caller that had to keep the pool resident was deleted with
+// the final review, per AGENTS.md ("no placeholders for hypothetical targets without a product
+// requirement"): it was unreachable, and its test was the only thing that ever ran it. Consequence, stated
+// plainly: with it gone, ImageYieldProbe::expert_pool_frozen_by_lease is never set from a caller in this
+// tree, so the keep-path 503 is NOT a live guarantee. The plan's Task 0 Step 2 wanted that arm tested
+// end to end; the way to earn it is the review's option (b) -- expose the eviction choice through
+// Engine::probe_image_yield / run_image_interlude for a caller that needs it, and add a coexistence test
+// that drives the keep-path 503 -- which is a product decision, not a dead branch to keep on the shelf.
+enum class ResidencyEviction : std::uint8_t { EvictPool };
 
 // One vram_->query() read handed to probe_fit: the device's OWN free bytes AND the display headroom the
 // sizing path reserves, taken from the SAME snapshot. probe_fit reads both numbers off a single query() so
@@ -161,18 +170,17 @@ public:
 // The pure fit answer: the yield plan over the pools as they stand plus the device's own free bytes, with
 // nothing quiesced, drained, synchronized or unmapped. Takes the VRAM lock. The two device numbers come
 // from ONE device_vram_snapshot() read. `eviction` is the caller's required say-so about a kept expert
-// pool: under KeepPool a lease-out makes the plan keep the frames whole, so the probe's `no` is the
-// KV-only promise flagged expert_pool_frozen_by_lease; under EvictPool the plan is allowed to move the
-// frames and the fit is the honest frontier the caller authorised.
+// pool: EvictPool, the only value, authorises moving the frames, so the fit is the honest frontier the
+// caller asked for and never the KV-only promise (see the enum's comment for why no keep arm exists).
 [[nodiscard]] ImageYieldProbe probe_fit(ImageDeviceLease& lease, std::uint64_t target_bytes,
                                         std::uint64_t margin_bytes, ResidencyEviction eviction);
 
 // Reach a safe point (Quiesced), yield physical VRAM toward target+margin, land the pools, record the
 // lease. Throws logic_error if the Program is not Quiesced; unwinds the pools on any yield failure.
-// `eviction` is required: under KeepPool a pool the chat is holding is never overfreed -- the yield frees
-// ZERO expert frames (only the KV the plan can reach), leaving the request path to refuse with the
-// documented 503; under EvictPool the caller has authorised taking the frames back and the yield resizes
-// the whole pool toward target+margin.
+// `eviction` is required: EvictPool, its only value, is the caller's say-so to take the expert frames back,
+// and the yield resizes the whole pool toward target+margin. There is no keep arm left to advertise: the
+// zero-frame yield that used to answer a keep request, and the 503 the request path raised on it, are
+// unreachable with the arm deleted (see the enum's comment for why).
 [[nodiscard]] ImageYieldLeaseToken yield_for_image(ImageDeviceLease& lease, std::uint64_t target_bytes,
                                                    std::uint64_t margin_bytes, ResidencyEviction eviction);
 
