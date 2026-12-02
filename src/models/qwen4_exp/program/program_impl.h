@@ -442,6 +442,11 @@ struct ResumeStateImpl {
 
 class ProgramImpl {
 public:
+    // Test-only fault injection: when set, a gated decode or verification round rethrows this once,
+    // right after its gated kernel is enqueued, from inside the launch window the GateRelease must
+    // cover (tests/models/qwen4_exp/test_gate_launch_window_real.cpp).
+    inline static std::exception_ptr gate_launch_window_fault;
+
     enum class Phase : std::uint8_t { Free, Prefill, Decode, Finishable };
 
     struct Lane {
@@ -2542,12 +2547,16 @@ public:
         const bool gated    = graph.executable.ready() && !decode_rows_cached(round_lanes, round_positions);
         stage_decode(round_lanes, round_positions);
         const std::uint32_t word = next_gate_word();
+        // The round's gate word exists from here, and run_decode below enqueues the gated kernel:
+        // the guard that publishes `word` is constructed before that launch window, so an error in
+        // it publishes the gate (over zeroed rows), the stream drains and the error keeps its
+        // class. The sample callback disarms the guard once the round's rows are read.
+        GateRelease release_gate{gated ? this : nullptr, word, io_prefix(batch) - io_layout_.ngram};
         if (!gated) {
             stage_decode_rows(round_lanes, round_positions);
             publish_pinned_word(gate_ready(), word);
         }
         run_decode(batch, round_positions[0], graph, screened);
-        GateRelease release_gate{gated ? this : nullptr, word, io_prefix(batch) - io_layout_.ngram};
         for (std::int32_t b = 0; b < batch; ++b) { ++lanes_[lanes[b]].state_tokens; }
         sample(round_lanes, round_positions, [&] {
             if (!gated) { return; }
@@ -3508,6 +3517,14 @@ private:
         }
     };
 
+    // Test-only: rethrows the injected gate launch-window fault once (gate_launch_window_fault).
+    void check_gate_launch_window_fault() {
+        if (gate_launch_window_fault == nullptr) { return; }
+        auto fault = std::move(gate_launch_window_fault);
+        gate_launch_window_fault = nullptr;
+        std::rethrow_exception(fault);
+    }
+
     // A diagnostic (Info unless stated) for the Engine's observer, or stderr without one.
     void diagnostic(const std::string& text, DiagnosticLevel level = DiagnosticLevel::Info) const noexcept {
         try {
@@ -4182,6 +4199,7 @@ private:
         } else {
             replay(graph, body);
         }
+        check_gate_launch_window_fault(); // the gate is enqueued: inside the window the guard covers
         residency_->enqueue_route_download(s, batch);
     }
 
@@ -4474,6 +4492,11 @@ private:
         DecodeGraph& graph  = (screened ? screened_verify_graphs_ : verify_graphs_)[static_cast<std::size_t>(batch - 1) * max_width_ +
                                                                                  (W - 1)];
         const bool gated    = graph.executable.ready();
+        // The round's gate word exists from here, and the replay below enqueues the gated kernel:
+        // the guard that publishes `word` is constructed before that launch window. An error in it
+        // publishes the gate (over zeroed rows), so the stream drains and the error keeps its
+        // class. The sample callback disarms the guard once the round's rows are read.
+        GateRelease release_gate{gated ? this : nullptr, word, io_prefix(batch * W) - io_layout_.ngram};
         if (!gated) {
             read_rows();
             publish_pinned_word(gate_ready(), word);
@@ -4487,9 +4510,7 @@ private:
             const execution::ForwardVerify view = verify_view(batch, W);
             forward_call(batch, W, batch * W, &view, nullptr, nullptr, &gate, false, /*decode_round=*/true, screened);
         });
-        // From here an enqueued gate waits for `word`: an error before it is published still
-        // publishes it (over zeroed rows), so the stream drains and the error keeps its class.
-        GateRelease release_gate{gated ? this : nullptr, word, io_prefix(batch * W) - io_layout_.ngram};
+        check_gate_launch_window_fault(); // the gate is enqueued: inside the window the guard covers
         residency_->enqueue_route_download(s, batch * W);
 
         // Acceptance on the device, from the logits plain decode samples (FP32, or BF16: design 16.5); the
