@@ -29,23 +29,33 @@ constexpr std::string_view kChatImageToolSchema = R"JSON({
     "true_cfg_scale": {"type": "number", "description": "Guidance 1 to 20; 1 (default) runs one forward per step."},
     "seed": {"type": "integer", "description": "Repeatable draw."},
     "prompt_enhance": {"type": "string", "description": "Ask this server to rewrite `prompt` with its image prompt enhancer before drawing. \"auto\" rewrites when the call carries a reference and the prompt does not already address it as <imageN>; \"true\" always rewrites and fails with image_prompt_enhancer_unavailable when no rewriter is running; \"false\" never rewrites. Absent means false. A short, ordinary-language instruction is what the enhancer expects -- a prompt you wrote out in full does not need it. The rewrite runs a second model before the draw, so the request takes longer. The booleans true and false are accepted for the same switch."},
-    "image": {"type": "string", "description": "Draw from an existing picture instead of from nothing. Three forms only: a job id this server drew (\"img-...\"), the URL of a picture this server drew (\".../v1/images/img-...\"), or \"attachment:N\" for the Nth picture attached to this chat request, counted from zero. Not base64, and not a picture from another machine. To condition on several pictures at once, pass a JSON LIST of those same forms (up to 4): the instruction then addresses them as <image1>, <image2>, ... in the order given, so a swap names one as the canvas and one as the material source."}
+    "image": {"type": "string", "description": "Draw from an existing picture instead of from nothing. Three forms only: a job id this server drew (\"img-...\"), the URL of a picture this server drew (\".../v1/images/img-...\"), or \"attachment:N\" for the Nth picture attached to this chat request, counted from zero. Not base64, and not a picture from another machine. To condition on several pictures at once, pass a JSON LIST of those same forms (up to %MAX_REFERENCES%): the instruction then addresses them as <image1>, <image2>, ... in the order given, so a swap names one as the canvas and one as the material source."}
   },
   "required": ["prompt"]
 })JSON";
 
-// The joint-sequence ceiling, written into the schema text above. The model reads this number and the
-// ops enforce it, so it is substituted from the shared symbol rather than typed here: the schema can
-// then never advertise a sequence an op would refuse.
+// The joint-sequence ceiling and the reference cap, written into the schema text above. The model
+// reads both numbers and the route enforces them, so each is substituted from the selected family's
+// contract rather than typed here: the schema can then never advertise a sequence an op would refuse,
+// a picture count the parser would refuse, -- or a limit belonging to a family this process does not
+// serve.
 constexpr std::string_view kJointCeilingPlaceholder = "%JOINT_CEILING%";
+constexpr std::string_view kMaximumReferencesPlaceholder = "%MAX_REFERENCES%";
 
-[[nodiscard]] std::string chat_image_tool_schema() {
-    std::string schema{kChatImageToolSchema};
-    const std::string ceiling = std::to_string(ops::kImageJointMaxTokens);
-    for (std::size_t at = schema.find(kJointCeilingPlaceholder); at != std::string::npos;
-         at = schema.find(kJointCeilingPlaceholder, at + ceiling.size())) {
-        schema.replace(at, kJointCeilingPlaceholder.size(), ceiling);
+void write_family_number(std::string& schema, std::string_view placeholder,
+                         const std::string& number) {
+    for (std::size_t at = schema.find(placeholder); at != std::string::npos;
+         at = schema.find(placeholder, at + number.size())) {
+        schema.replace(at, placeholder.size(), number);
     }
+}
+
+[[nodiscard]] std::string chat_image_tool_schema(
+    const infernix::image::FamilyConstants& constants) {
+    std::string schema{kChatImageToolSchema};
+    write_family_number(schema, kJointCeilingPlaceholder, std::to_string(constants.joint_max_tokens));
+    write_family_number(schema, kMaximumReferencesPlaceholder,
+                        std::to_string(constants.maximum_references));
     return schema;
 }
 
@@ -239,7 +249,8 @@ const char* image_outcome_word(int http_status) noexcept {
     return http_status == 500 ? "failed" : "refused";
 }
 
-ToolDefinition make_chat_image_tool_definition() {
+ToolDefinition make_chat_image_tool_definition(
+    const infernix::image::FamilyConstants& constants) {
     return ToolDefinition{
         .name        = std::string(kChatImageToolName),
         .description = "Generate a new picture from a text prompt using this server's image model. "
@@ -248,13 +259,14 @@ ToolDefinition make_chat_image_tool_definition() {
                        "redraw an existing picture -- one this server drew earlier, or one the user "
                        "attached to this request -- with the prompt as the change to make. The result "
                        "is the URL of the finished PNG; put that URL in your reply.",
-        .input_schema_json = chat_image_tool_schema(),
+        .input_schema_json = chat_image_tool_schema(constants),
         // An internal definition has no client request path to name in an error.
         .schema_param = "infernix.image_tool.input_schema",
     };
 }
 
-void append_chat_image_tool(GenerationRequest& request, bool image_pipeline_configured) {
+void append_chat_image_tool(GenerationRequest& request, bool image_pipeline_configured,
+                            const infernix::image::FamilyConstants& constants) {
     if (!image_pipeline_configured) { return; }
     // Only a free tool choice may gain a tool: a disabled, pinned or forced selection is the client's
     // own decision about which tools exist, and a client that named this tool owns that name.
@@ -264,7 +276,7 @@ void append_chat_image_tool(GenerationRequest& request, bool image_pipeline_conf
     for (const ToolDefinition& tool : request.tools) {
         if (tool.name == kChatImageToolName) { return; }
     }
-    request.tools.push_back(make_chat_image_tool_definition());
+    request.tools.push_back(make_chat_image_tool_definition(constants));
 }
 
 bool outcome_is_chat_image_tool_round(const GenerationOutcome& outcome) noexcept {
@@ -327,6 +339,7 @@ RequestJson chat_image_attempts_for_response(const GenerationOutcome& outcome) {
 ChatImageToolRound run_chat_image_tool_round(GenerationRequest& request,
                                             const GenerationOutcome& outcome,
                                             std::string_view image_model_id,
+                                            const infernix::image::FamilyConstants& constants,
                                             std::string_view artifact_url_base, std::int64_t now,
                                             std::size_t already_generated,
                                             const ChatImageGenerator& generate) {
@@ -386,7 +399,8 @@ ChatImageToolRound run_chat_image_tool_round(GenerationRequest& request,
                 // `image` is the one argument the model cannot give the route directly: it names
                 // pictures, the route wants their bytes. Resolved here, before the route's parser, so a
                 // name that means nothing comes back naming the forms that do. The route takes one
-                // reference or up to kMaximumImageReferences of them (openai_images.cpp), and the chat
+                // reference or up to the contract's maximum_references of them (openai_images.cpp, read
+                // from the family this process serves), and the chat
                 // argument carries the same two shapes: one name, or a list of them each resolved on its
                 // own -- without the list form an instruction addressed at <image1> and <image2> could
                 // never be answered from a chat request at all, because every element past the first was
@@ -421,7 +435,8 @@ ChatImageToolRound run_chat_image_tool_round(GenerationRequest& request,
                         }
                     }
                 }
-                const OpenAIImagesRequest image_request = parse_openai_images_request(body);
+                const OpenAIImagesRequest image_request =
+                    parse_openai_images_request(body, constants);
                 const RequestJson response = generate(image_request);
                 const std::string url      = response.at("data").at(0).at("url").get<std::string>();
                 const std::string id = url.size() > artifact_url_base.size() &&
@@ -514,6 +529,7 @@ std::string missing_image_url_suffix(std::string_view answer_text,
 
 ChatImageRounds run_chat_image_rounds(GenerationRequest& request, GenerationOutcome answer,
                                       std::string_view image_model_id,
+                                      const infernix::image::FamilyConstants& constants,
                                       std::string_view artifact_url_base, std::int64_t now,
                                       const ChatImageGenerator& make_picture,
                                       const std::function<GenerationOutcome()>& run_next_answer) {
@@ -541,8 +557,8 @@ ChatImageRounds run_chat_image_rounds(GenerationRequest& request, GenerationOutc
         reasoning_tokens += loop.answer.reasoning_tokens;
 
         const ChatImageToolRound round =
-            run_chat_image_tool_round(request, loop.answer, image_model_id, artifact_url_base, now,
-                                      loop.generations, make_picture);
+            run_chat_image_tool_round(request, loop.answer, image_model_id, constants,
+                                      artifact_url_base, now, loop.generations, make_picture);
         loop.generations += round.executed;
         loop.urls.insert(loop.urls.end(), round.urls.begin(), round.urls.end());
         // The round number is the loop's, not the call's: one call knows what it asked for, only the

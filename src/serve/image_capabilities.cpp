@@ -14,13 +14,24 @@
 namespace infernix::serve {
 
 void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options,
-                            std::string_view image_model_id) {
+                            std::string_view image_model_id,
+                            const infernix::image::FamilyConstants& constants) {
     // The document's own type, named the way make_capabilities_json names it (http_server.cpp:660).
     // Everything below this line, up to the four keys this function adds at the end, is copied byte
     // for byte out of that function -- literals and comments alike, because the comments are the
     // reason each string says what it says. _p43_verify_caps_seam.py re-checks the copy against
     // HEAD's file line by line.
     using Json = nlohmann::json;
+    // The contract's geometry, in the shape the prose that restates a rule writes it in: the grid a
+    // side is snapped to, and the pixels per latent row that make a canvas cost (W/16)x(H/16) tokens.
+    // Named once here so a sentence about a number and the block stating that number can never quote
+    // two different families.
+    const std::string grid_text =
+        std::to_string(image_latent_grid_px(constants.spatial_downscale));
+    const std::string downscale_text = std::to_string(constants.spatial_downscale);
+    const std::string min_dimension_text = std::to_string(constants.minimum_dimension);
+    const std::string max_dimension_text = std::to_string(constants.maximum_dimension);
+    const std::string reference_cap_text = std::to_string(constants.maximum_references);
     Json image = Json(nullptr);
     if (!image_model_id.empty()) {
         image = Json{{"model", image_model_id},
@@ -38,11 +49,16 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                            {"meaning", "an in_flight above 0 means the card is drawing a picture, not "
                                        "hung: the chat routes resume once the interlude restores the LLM"}}},
                      {"response_formats", Json::array({"b64_json", "url"})},
-                     {"dimensions",
-                      Json{{"min", kMinimumImageDimension}, {"max", kMaximumImageDimension}}},
-                     {"steps", Json{{"min", kMinimumImageSteps}, {"max", kMaximumImageSteps}}},
+                     // Every number in the three blocks below, and in the prose that restates them, is
+                     // the selected family's field: this document is the client's copy of the contract
+                     // openai_images.cpp validates against, and the two read the one FamilyConstants.
+                     {"dimensions", Json{{"min", constants.minimum_dimension},
+                                         {"max", constants.maximum_dimension}}},
+                     {"steps", Json{{"min", constants.minimum_steps},
+                                    {"max", constants.maximum_steps}}},
                      {"true_cfg_scale",
-                      Json{{"min", kMinimumImageCFGScale}, {"max", kMaximumImageCFGScale}}},
+                      Json{{"min", constants.minimum_cfg_scale},
+                           {"max", constants.maximum_cfg_scale}}},
                      // The other half of steering, named so a client that reads nothing but this
                      // document can find it: scale above 1 means a second DiT forward against this
                      // text, and without it the steer would silently mean nothing, so the pair is
@@ -50,7 +66,8 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                      {"negative_prompt",
                       Json{{"type", "string"},
                            {"max_bytes", kMaximumImagePromptBytes},
-                           {"required_when", "true_cfg_scale above 1"},
+                           {"required_when",
+                            "true_cfg_scale above " + image_limit_text(constants.minimum_cfg_scale)},
                            {"omitted_with_scale_above_1",
                             "HTTP 400 image_negative_prompt_required"}}},
                      // Reference-image conditioning runs on the diffusion pipeline's own vision tower,
@@ -81,7 +98,9 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                                       "fits instead of refused; the answer then names both, in data[0].size "
                                       "(drawn) and data[0].size_asked (sent), and the same pair rides on "
                                       "image_tool_attempts[].result"},
-                                     {"size", "WIDTHxHEIGHT, multiples of 32 in [32,2048]"},
+                                     {"size",
+                                      "WIDTHxHEIGHT, multiples of " + grid_text + " in [" +
+                                          min_dimension_text + "," + max_dimension_text + "]"},
                                      {"wh_ratio", "\"W:H\" held at the working area, e.g. \"16:9\""},
                                      {"ratio_follow", "\"<image1>\": the canvas keeps the reference's aspect"},
                                      // The one ceiling a canvas can break that is NOT about memory: the DiT
@@ -91,10 +110,13 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                                      // so nobody reaches for free VRAM to raise it, because freeing memory
                                      // changes nothing: 2048x2048 draws from words and is refused as an edit.
                                      {"joint_sequence",
-                                      Json{{"ceiling_tokens", ops::kImageJointMaxTokens},
-                                           {"counts", "the canvas costs (W/16)x(H/16) tokens, every "
-                                                      "reference triple its vision tokens, and every text "
-                                                      "row one token; the sum must stay under the ceiling"},
+                                      Json{{"ceiling_tokens", constants.joint_max_tokens},
+                                           {"counts",
+                                            "the canvas costs (W/" + downscale_text + ")x(H/" +
+                                                downscale_text +
+                                                ") tokens, every reference triple its vision tokens, "
+                                                "and every text row one token; the sum must stay under "
+                                                "the ceiling"},
                                            {"measured", "2048x2048 fits a draw from words alone; with one "
                                                         "reference the largest edit measured to draw here "
                                                         "is 1792x1792"},
@@ -107,7 +129,8 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                                      // document teaches the format and the wire answers in a vocabulary the
                                      // client has to already know.
                                      {"refusals",
-                                      Json{{"size_not_a_multiple_of_32_or_out_of_range",
+                                      Json{{"size_not_a_multiple_of_" + grid_text +
+                                               "_or_out_of_range",
                                            "HTTP 400 image_size_invalid"},
                                            {"wh_ratio_malformed_or_outside_the_supported_span",
                                             "HTTP 400 image_ratio_invalid"},
@@ -117,7 +140,12 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                                             "HTTP 400 image_size_conflict: the keys are mutually "
                                             "exclusive, name at most one"}}},
                                      {"default_with_reference", "the reference's own aspect"},
-                                     {"default_without_reference", "768x768"}}},
+                                     // The canvas a request with no reference and no aspect gets: the
+                                     // contract's own default sides, which are the request defaults the
+                                     // parser hands the service.
+                                     {"default_without_reference",
+                                      std::to_string(constants.default_width) + "x" +
+                                          std::to_string(constants.default_height)}}},
                      // What a prompt may be. The byte bound is what one request may carry; the whole
                      // text reaches the model, nothing is truncated, and the model's own limit is the
                      // joint sequence -- which depends on the canvas, so it is answered per request (400
@@ -138,14 +166,15 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                       Json{{"steps_out_of_range", "HTTP 400 image_steps_invalid"},
                            {"true_cfg_scale_out_of_range", "HTTP 400 image_cfg_scale_invalid"},
                            {"n_other_than_one", "HTTP 400 image_n_not_supported"},
-                           // The route takes the family's LIST form: one to kMaximumImageReferences
-                           // pictures, each one conditioning the forward. The number is written from the
-                           // constant the parser enforces, so the document can never advertise a cap the
-                           // route does not have -- it used to promise "exactly one picture", which the
-                           // parser has not enforced since the list form landed.
+                           // The route takes the family's LIST form: one to the contract's
+                           // `maximum_references` pictures, each one conditioning the forward. The
+                           // number is written from the field the parser enforces, so the document can
+                           // never advertise a cap the route does not have -- it used to promise
+                           // "exactly one picture", which the parser has not enforced since the list
+                           // form landed.
                            {"reference_count_out_of_range",
                             "HTTP 400 image_count_invalid: the reference takes between 1 and " +
-                                std::to_string(kMaximumImageReferences) +
+                                reference_cap_text +
                                 " base64 pictures, each of them conditioning the draw"},
                            {"reference_given_as_a_url",
                             "HTTP 400 image_url_not_supported: base64 only, never a URL"},
@@ -301,7 +330,7 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                      {"fields", "every field /v1/images/generations takes"},
                      {"content_types", Json::array({"application/json", "multipart/form-data"})},
                      {"reference_required", true},
-                     {"reference_max", kMaximumImageReferences},
+                     {"reference_max", constants.maximum_references},
                      {"reference_formats",
                       Json::array({"base64 in the image field (a data: URI prefix is accepted)",
                                    "a multipart file part named image",
@@ -324,7 +353,7 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                      {"mask", "not supported: HTTP 400 image_mask_not_supported"},
                      {"prompt_enhancer",
                       Json{{"available", enhancer_configured},
-                           {"model", std::string(kImagePromptEnhancerModel)},
+                           {"model", std::string(constants.prompt_enhancer_model)},
                            {"field", "prompt_enhance"},
                            // Which route the field belongs to, said out loud. The tool this server injects
                            // into every chat request -- the path a fresh client reaches for first, because
@@ -426,6 +455,14 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
     // image_edit also exists one level up. Copied out of the edit block rather than written twice,
     // so the two blocks cannot advertise different rules for the same argument.
     if (!image.is_null() && !edit.is_null()) { image["prompt_enhancer"] = edit["prompt_enhancer"]; }
+    // A family that ships no rewriter names no model: the key is left out of both blocks rather than
+    // published empty, so a client reading `model` finds the family's own enhancer or finds no key at
+    // all, and never the name of a rewriter a family this process does not serve ships. The shipped
+    // family declares one, so its document is unchanged.
+    if (constants.prompt_enhancer_model.empty()) {
+        if (!edit.is_null())  { edit["prompt_enhancer"].erase("model"); }
+        if (!image.is_null()) { image["prompt_enhancer"].erase("model"); }
+    }
     // Both blocks always join the document, under the two names it has always published them by: a
     // null block is the lane's own way of reporting a process with no image model, so a client that
     // reads only this document still learns which routes exist and which answers 503. The endpoints

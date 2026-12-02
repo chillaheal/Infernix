@@ -48,6 +48,21 @@ inline std::optional<ImageFamilyKind> parse_image_family(std::string_view name) 
 
 inline std::string_view image_family_names_for_help() noexcept { return "qwen-image-2-1"; }
 
+// The selected family's advertised contract, for the kind the operator's name resolved to. It lives in
+// the plain-data half, above the steps gate, for the same reason the constants themselves do: it is a
+// struct of numbers with no std::expected in it, and the C++20 serving layer is what publishes and
+// enforces these limits -- src/serve/image_startup.cpp resolves the family once at startup and hands
+// this contract to the request parsers, the capability document, the injected chat tool and the
+// generation service, so no request limit is a protocol literal on the surface they validate and publish
+// -- the numbers they enforce and the numbers a client reads are the same fields of the same object. The
+// chat tool's schema PROSE is a separate surface and is not that yet: src/serve/chat_image_tool.cpp
+// states its ranges as literal text ("a multiple of 32 in [32,2048]", "(W/16)x(H/16)", "2 to 100",
+// "1 to 20") and derives only the joint ceiling and the reference cap from this contract; deriving the
+// rest of it is the chat tool's own task, not settled by this file's claim. Defined in the
+// family's own file over the one switch below: a contract is only ever reachable through a family the
+// operator named, and a family that was not named is never reached.
+[[nodiscard]] const FamilyConstants& family_constants_for(ImageFamilyKind kind) noexcept;
+
 } // namespace infernix::image
 
 // The family's three steps return std::expected, which the project compiles per target at C++23 (the

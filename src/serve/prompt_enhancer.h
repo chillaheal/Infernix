@@ -51,7 +51,12 @@ struct EnhancerAnswer {
 // image_prompt_enhancer_* code, so the route's answer names which part is missing.
 class PromptEnhancer {
 public:
-    PromptEnhancer(std::string base_url, std::chrono::milliseconds timeout);
+    // `prompt_enhancer_model` is the selected family's field of that name (FamilyConstants, empty when
+    // the family ships no rewriter): the client-facing refusal names the model this family's route
+    // expects, which is the same name /v1/capabilities publishes, so a client is never told to run a
+    // rewriter a different family ships.
+    PromptEnhancer(std::string base_url, std::chrono::milliseconds timeout,
+                   std::string_view prompt_enhancer_model);
     virtual ~PromptEnhancer() = default;
 
     // True when a URL was configured. It says nothing about whether the sidecar answers -- that is
@@ -85,6 +90,7 @@ private:
 
     std::string base_url_;
     std::chrono::milliseconds timeout_;
+    std::string prompt_enhancer_model_;
 };
 
 } // namespace infernix::serve

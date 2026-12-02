@@ -657,12 +657,17 @@ void HttpServer::handle_models(const httplib::Request&, httplib::Response& res) 
 }
 
 void HttpServer::handle_capabilities(const httplib::Request&, httplib::Response& res) const {
-    res.set_content(make_capabilities_json(options_, public_model_id_, image_model_id()),
-                    "application/json");
+    // The image limits are published from the contract the attached service draws by, not from a
+    // number this file keeps: the two are one object, so a client reading this document is reading the
+    // limits the image parsers enforce.
+    res.set_content(
+        make_capabilities_json(options_, public_model_id_, image_model_id(), family_constants()),
+        "application/json");
 }
 
 std::string make_capabilities_json(const ServeOptions& options, std::string_view chat_model_id,
-                                   std::string_view image_model_id) {
+                                   std::string_view image_model_id,
+                                   const infernix::image::FamilyConstants& constants) {
     using Json = nlohmann::json;
     Json payload = {
         {"object", "infernix.capabilities"},
@@ -797,9 +802,13 @@ std::string make_capabilities_json(const ServeOptions& options, std::string_view
                            {"responses", "/v1/responses"},
                            {"messages", "/v1/messages"}}}};
 #ifdef INFERNIX_IMAGE
-    add_image_capabilities(payload, options, image_model_id); // the image lane's own blocks: serve/image_capabilities.cpp
+    // The image lane's own blocks, published from the family's contract: serve/image_capabilities.cpp
+    add_image_capabilities(payload, options, image_model_id, constants);
 #else
-    (void)image_model_id; // INFERNIX_IMAGE=OFF: the capabilities document carries no image blocks
+    // INFERNIX_IMAGE=OFF: the capabilities document carries no image blocks, so no family's limits are
+    // read into it -- and no family is named by a chat-only server.
+    (void)image_model_id;
+    (void)constants;
 #endif
     return payload.dump();
 }
@@ -885,6 +894,9 @@ void HttpServer::attach_images(ImageGenerationService& images) {
         throw std::logic_error("HTTP image generation service is already attached");
     }
     images_ = &images;
+    // The limits this server advertises arrive with the service that draws by them, so the document
+    // and the pipeline cannot be two families' answers to two questions.
+    family_constants_ = &images.family_constants();
 }
 
 bool HttpServer::listen() {

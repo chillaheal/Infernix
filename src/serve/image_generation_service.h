@@ -17,6 +17,7 @@
 // restarts (the recovery unit the C5 state machine defines).
 
 #include "infernix/engine.h"
+#include "infernix/image/family.h"            // FamilyConstants: the limits this service draws with
 #include "models/qwen_image/image_device_need.h" // VisionLaneDims: the ledger's ViT lane
 #include "models/qwen_image/image_weights.h"
 #include "models/qwen_image/text_tower.h"        // ConditionedVision: the edit route's vision rows
@@ -369,6 +370,13 @@ private:
 
 class ImageGenerationService {
 public:
+    // `family` is the selected picture family's advertised contract -- the numbers this process draws
+    // with and publishes: the CFG floor a second forward is measured against, the working area and grid
+    // a canvas is filled and snapped to, the joint-sequence ceiling the admission sizes on, and the
+    // prompt enhancer the 503 names. It is the service's first argument and it has no default: a
+    // service that was not told which family it serves must not pick one, because the contract it
+    // advertises on /v1/capabilities is the same object, and a silently chosen family would advertise
+    // one set of limits behind a pipeline built from another.
     // `vision_dims` and `reference_prompt_renderer` are only needed by the edit route (a request that
     // carries an `image`); both default to null so every text-to-image caller and test keeps the exact
     // same admission as before. A request WITH a reference and either one missing is refused as
@@ -382,7 +390,8 @@ public:
     // every existing caller and host test keeps its signature -- but unlike the vision lane it is needed
     // by EVERY image job, so a service that was given no topology refuses a job as unconfigured (503)
     // instead of admitting one it cannot size. Nothing compiled stands in for the artifact here.
-    ImageGenerationService(std::unique_ptr<ImageInterludeRunner> runner, ImageJobStore& store,
+    ImageGenerationService(const infernix::image::FamilyConstants& family,
+                           std::unique_ptr<ImageInterludeRunner> runner, ImageJobStore& store,
                            PromptRendererProvider prompt_renderer, PromptEmbedsProvider prompt_embeds,
                            DiTDimsProvider dit_dims, ImageJobExecutor job_executor,
                            VisionLaneDimsProvider vision_dims = {},
@@ -390,6 +399,14 @@ public:
                            std::shared_ptr<PromptEnhancer> enhancer = {},
                            VaeTopologyProvider vae_topology = {},
                            ResidentLedgerProvider resident_ledger = {});
+
+    // The contract this service draws with and publishes. HttpServer reads it for /v1/capabilities at
+    // attach time and the chat hook reads it for the tool schema it injects, so the capability
+    // document, the parsers, the admission and the injected tool all quote one object: the one the
+    // family's file declares.
+    [[nodiscard]] const infernix::image::FamilyConstants& family_constants() const noexcept {
+        return family_;
+    }
 
     // False when serve started without the image pipeline: the route answers a documented 503.
     [[nodiscard]] bool is_configured() const noexcept;
@@ -446,6 +463,9 @@ private:
     ResidentLedgerProvider resident_ledger_;
     ReferencePromptRendererProvider reference_prompt_renderer_;
     ImageJobExecutor job_executor_;
+    // The selected family's advertised limits, by value: the service must not be able to outlive the
+    // object the contract came from and read a dead one.
+    const infernix::image::FamilyConstants family_;
     std::shared_ptr<PromptEnhancer> enhancer_;
     std::mutex dims_mutex_;
     infernix::models::qwen_image::DiTDims dims_cache_;

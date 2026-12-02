@@ -37,7 +37,8 @@ make_chat_image_hook(HttpServer&, const httplib::Request&, std::string_view, std
 }
 
 void inject_chat_image_tool(const std::shared_ptr<ChatImageHook>&, GenerationRequest&) {
-    // No pipeline -> append_chat_image_tool(request, false): the hidden tool is never added.
+    // No pipeline -> no tool: the lane's append_chat_image_tool(request, true, family) is never
+    // reached, so a chat-only build names no family and offers no schema to read one from.
 }
 
 bool chat_image_round_needed(const std::shared_ptr<ChatImageHook>&, const GenerationOutcome&) noexcept {

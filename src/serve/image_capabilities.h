@@ -1,5 +1,6 @@
 #pragma once
 
+#include "infernix/image/family.h"
 #include "serve/serve_options.h"
 
 #include <nlohmann/json.hpp>
@@ -20,7 +21,14 @@ namespace infernix::serve {
 // nlohmann::json;`), spelled out here because that alias is file-local to http_server.cpp: it is
 // nlohmann's key-sorted default container -- not serve/request_json.h's ordered_json -- so the order
 // these keys are added in cannot move a byte of the dumped document.
+//
+// `constants` is the selected family's advertised contract, and every request limit this document
+// publishes is read from it: the dimension range, the step range, the CFG range, the reference cap,
+// the working area, the snap grid, the joint-sequence ceiling and the prompt enhancer's model. The
+// document is the client's copy of the contract the parsers enforce, so it has no number of its own:
+// a block published with no family configured is the null block, and no family is ever chosen here.
 void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options,
-                            std::string_view image_model_id);
+                            std::string_view image_model_id,
+                            const infernix::image::FamilyConstants& constants);
 
 } // namespace infernix::serve

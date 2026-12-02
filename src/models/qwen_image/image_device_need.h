@@ -277,9 +277,12 @@ struct VisionLaneDims {
 // the decoded reference's size (W, H) it computes the two exact targets
 //     exact_w = sqrt(kReferenceTargetArea * W / H)   and   exact_h = sqrt(kReferenceTargetArea * H / W)
 // whose product is exactly kReferenceTargetArea (1024*1024, reference_image.cpp:21), and rounds EACH
-// SIDE INDEPENDENTLY to a multiple of 32 with serve::snap_to_32 (src/serve/openai_images.cpp:75-89 --
-// Python round()'s half-to-even at the 32-grid). It then refuses anything whose snapped side fell below
-// 32 (reference_image.cpp:350-352), and run_vision_tower is handed the plane as a
+// SIDE INDEPENDENTLY to a multiple of 32 with serve::snap_to_latent (src/serve/openai_images.cpp --
+// Python round()'s half-to-even at the 32-grid). The grid is the selected family's: the snap takes the
+// family's spatial_downscale and multiplies it by the DiT's 2x2 latent packing (serve::
+// image_latent_grid_px), and for this family -- the one whose ViT this header prices -- that is 16 * 2
+// = 32, the grid kReferenceSnapGridPx below restates. It then refuses anything whose snapped side fell
+// below the grid (reference_image.cpp), and run_vision_tower is handed the plane as a
 // {1, target_h/16, target_w/16} patch grid (patch 16 x spatial_merge 2, src/serve/reference_image.h:56-63).
 // Two consequences, and the second is why this is arithmetic rather than a square:
 //   * the snap moves a side by at most half the grid (16 px) and it can round BOTH sides UP, so a
@@ -298,15 +301,15 @@ struct VisionLaneDims {
 // the exact partner inside the target area, and keeps the most patches. Every plane the route can
 // produce meets that condition -- each snapped side is within slack of its exact value and the exact
 // values multiply to the area -- so what is scanned is a SUPERSET: it can over-bill, never under-bill.
-// tests/test_image_device_need.cpp enumerates the REAL route (the exported serve::snap_to_32, and the
-// real prepare_reference_planes on encoded references) to prove the constant is reached and never
+// tests/test_image_device_need.cpp enumerates the REAL route (the exported serve::snap_to_latent, and
+// the real prepare_reference_planes on encoded references) to prove the constant is reached and never
 // exceeded, so it is not a padded guess and a change to the route's snapping is caught there.
 //
 // The three route constants below are restated here because src/serve owns them and src/models may not
 // depend on src/serve; that host suite is the tie back to the route, and the serve boundary refuses a
 // plane this header did not bill (reference_image.cpp), so a drift answers the client 400 instead of 500.
 inline constexpr std::uint64_t kReferenceTargetAreaPx = 1024ULL * 1024ULL; // reference_image.cpp:21
-inline constexpr std::uint64_t kReferenceSnapGridPx   = 32ULL;             // serve::snap_to_32's grid
+inline constexpr std::uint64_t kReferenceSnapGridPx   = 32ULL;  // the family's grid (16 x 2)
 inline constexpr std::uint64_t kVisionPatchSidePx     = 16ULL;             // the ViT's patch side
 
 [[nodiscard]] inline consteval std::uint64_t worst_reference_plane_patches(

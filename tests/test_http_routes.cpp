@@ -8,6 +8,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -126,8 +128,10 @@ int main() {
 
     // The capability advertisement is read off the options, so it can never promise a surface the
     // process does not have.
-    const Json plain =
-        Json::parse(infernix::serve::make_capabilities_json(options, "qwen3.8-27b", {}));
+    // No image model, so no family and no image limits: the publisher is handed an all-zero contract it
+    // never reads, exactly as a server that attached no image service presents it.
+    const Json plain = Json::parse(infernix::serve::make_capabilities_json(
+        options, "qwen3.8-27b", {}, infernix::image::FamilyConstants{}));
     // With INFERNIX_IMAGE=OFF add_image_capabilities is compiled out, so the plain document simply
     // carries no image_generation key; with the lane on, a no-pipeline server sets it to null. Accept both.
     failures += check(plain.at("object") == "infernix.capabilities" &&
@@ -139,10 +143,16 @@ int main() {
     // emits, the /v1/images request parsers, the chat image tool's schema, and the image ops' joint-sequence
     // ceiling. With INFERNIX_IMAGE=OFF the plain chat server advertises none of it (checked above:
     // plain.at("image_generation").is_null()), so the whole image section is compiled out.
+    // The contract this whole section is measured against: the shipped family's own fields, read from
+    // the family. The document under test publishes them, the parsers below enforce them, and the chat
+    // tool's schema quotes them, so the test ties three surfaces to one object -- and a limit that
+    // stopped being read from the family stops matching here.
+    const infernix::image::FamilyConstants& family =
+        infernix::image::qwen_image_2_1_family().constants;
     infernix::serve::ServeOptions image_options;
     image_options.enable_vision = true;
-    const Json configured = Json::parse(
-        infernix::serve::make_capabilities_json(image_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3"));
+    const Json configured = Json::parse(infernix::serve::make_capabilities_json(
+        image_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3", family));
     failures += check(configured.at("vision_input") == true &&
                           configured.at("image_generation").at("model") == "Qwen-Image-2.1-FP8-v3" &&
                           configured.at("image_generation").at("artifact_endpoint") ==
@@ -168,12 +178,15 @@ int main() {
     // The other half of sizing, and the half a client cannot infer: the ceiling the canvas shares with
     // the words belongs to the model, not to the card, so freeing VRAM never raises it. Without this the
     // two limits look like one and a client keeps asking the machine for memory it cannot spend.
+    const std::string counting = "(W/" + std::to_string(family.spatial_downscale) + ")x(H/" +
+                                 std::to_string(family.spatial_downscale) + ")";
     failures += check(
         configured.at("image_generation").at("canvas").at("joint_sequence").at("ceiling_tokens") ==
-            static_cast<int>(infernix::ops::kImageJointMaxTokens) &&
+            static_cast<int>(family.joint_max_tokens) &&
             configured.at("image_generation").at("canvas").at("joint_sequence").at("counts")
-                    .get<std::string>().find("(W/16)x(H/16)") != std::string::npos,
-        "the capability names the joint sequence ceiling and how a canvas is counted against it");
+                    .get<std::string>().find(counting) != std::string::npos,
+        "the capability publishes the family's joint sequence ceiling and counts a canvas by the "
+        "family's own latent downscale");
     // Steering needs TWO fields and the document used to name only one of them: a client that read
     // nothing else could ask for true_cfg_scale 3.5 and get a 400 it had no way to predict. The
     // refusal's own code travels here so the pair is discoverable, not just the bound.
@@ -283,7 +296,7 @@ int main() {
     failures += check(edit.at("prompt_enhancer").at("available") == false &&
                           edit.at("prompt_enhancer").at("field") == "prompt_enhance" &&
                           edit.at("prompt_enhancer").at("model") ==
-                              "Qwen/Qwen-Image-2.1-PE-I2I" &&
+                              std::string(family.prompt_enhancer_model) &&
                           edit.at("prompt_enhancer").at("when_true").get<std::string>()
                               .find("image_prompt_enhancer_unavailable") != std::string::npos,
                       "the edit capability names the enhancer field, the model that is missing and "
@@ -323,7 +336,7 @@ int main() {
     enhanced_options.enable_vision = true;
     enhanced_options.image_prompt_enhancer_url = "http://127.0.0.1:8899";
     const Json enhanced = Json::parse(infernix::serve::make_capabilities_json(
-        enhanced_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3"));
+        enhanced_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3", family));
     const Json enhancer = enhanced.at("image_edit").at("prompt_enhancer");
     failures += check(enhancer.at("available") == true &&
                           enhancer.at("when_true").get<std::string>()
@@ -344,7 +357,7 @@ int main() {
     // already address as <imageN>; true refuses when no rewriter runs). A document that promises what the
     // schema does not offer, or a schema that drifts from the document, fails here.
     const std::string chat_schema =
-        infernix::serve::make_chat_image_tool_definition().input_schema_json;
+        infernix::serve::make_chat_image_tool_definition(family).input_schema_json;
     failures += check(enhanced.at("image_edit").at("prompt_enhancer").at("via").get<std::string>()
                               .find("chat") != std::string::npos &&
                           edit.at("prompt_enhancer").at("via").get<std::string>()
@@ -438,7 +451,7 @@ int main() {
          "image_cfg_scale_invalid"},
         {"n other than one", image_body({{"n", 2}}), "image_n_not_supported"},
         {"one reference past the served cap",
-         image_body({{"image", reference_list(infernix::serve::kMaximumImageReferences + 1)}}),
+         image_body({{"image", reference_list(family.maximum_references + 1)}}),
          "image_count_invalid"},
         {"a reference given as a URL", image_body({{"image", "https://example.com/a.png"}}),
          "image_url_not_supported"},
@@ -446,8 +459,8 @@ int main() {
          "image_data_uri_not_base64"},
     };
     for (const auto& c : refused) {
-        const std::string produced = refusal_code([&c] {
-            return infernix::serve::parse_openai_images_request(c.body);
+        const std::string produced = refusal_code([&c, &family] {
+            return infernix::serve::parse_openai_images_request(c.body, family);
         });
         failures += check(produced == c.code,
                           (std::string("the parser refuses ") + c.what + " with " + c.code +
@@ -459,11 +472,12 @@ int main() {
     // The edit route's own refusal, and the two the parsers cannot reach because they are the device's
     // answer rather than the request's: those are advertised too, and a client has to be able to tell a
     // retry from a rewrite of the request.
-    failures += check(refusal_code([] {
+    failures += check(refusal_code([&family] {
                           return infernix::serve::parse_openai_images_edit_request(
                               Body{{"model", "Qwen-Image-2.1-FP8-v4"},
                                    {"prompt", "make the ground green"},
-                                   {"size", "768x768"}});
+                                   {"size", "768x768"}},
+                              family);
                       }) == "image_reference_required" &&
                         configured.dump().find("image_reference_required") != std::string::npos,
                     "the edit route's missing-reference refusal is the parser's and is documented");
@@ -475,14 +489,88 @@ int main() {
     failures += check(
         refusal_code([&] {
             return infernix::serve::parse_openai_images_request(
-                image_body({{"image", reference_list(infernix::serve::kMaximumImageReferences)}}));
+                image_body({{"image", reference_list(family.maximum_references)}}), family);
         }) == "<accepted, no refusal>" &&
-            advertised.find(std::to_string(infernix::serve::kMaximumImageReferences)) !=
-                std::string::npos,
+            advertised.find(std::to_string(family.maximum_references)) != std::string::npos,
         "the route takes the full list of references and the document advertises that same cap");
     failures += check(advertised.find("image_interlude_in_flight") != std::string::npos &&
                           advertised.find("image_vram_insufficient") != std::string::npos,
                       "the document separates 'retry the same request' from 'this canvas cannot fit'");
+
+    // The documented answer of the two image routes in a process that has NO image pipeline: the 503
+    // image_generation_not_configured, and nothing else -- not a crash, not a 400. This is the route's
+    // FIRST answer, before the body is parsed and before the model gate, and it is a function of nothing:
+    // write_image_not_configured takes no request at all, so on such a process no body can be measured
+    // against a contract. That is the regression pinned here. With no pipeline attached,
+    // HttpServer::family_constants() is an all-zero contract; a body that reached the parsers with it
+    // would take "size":"0x0" through the range [minimum_dimension, maximum_dimension] = [0, 0], which
+    // admits a side of 0, and then take that side modulo image_latent_grid_px(0) = 0 -- an integer
+    // division by zero in the server, caused by a client's body, in the one configuration whose
+    // documented answer (INFERNIX_IMAGE=ON, no --image-artifact) is the 503 below.
+    const struct { const char* route; const char* log_name; } unconfigured[] = {
+        {"/v1/images/generations", "infernix_task2_not_configured_generations.jsonl"},
+        {"/v1/images/edits", "infernix_task2_not_configured_edits.jsonl"},
+    };
+    for (const auto& c : unconfigured) {
+        httplib::Response response;
+        const std::filesystem::path log_path = std::filesystem::temp_directory_path() / c.log_name;
+        std::error_code removed;
+        std::filesystem::remove(log_path, removed);  // a fresh file, and a refusal to log onto an old run
+        {
+            infernix::serve::JsonlRequestLog log(log_path.string());
+            infernix::serve::write_image_not_configured(response, c.route, log);
+        }  // the log closes and flushes before the line is read back
+        const Json answer = Json::parse(response.body, nullptr, false);
+        failures += check(response.status == 503 && !answer.is_discarded() &&
+                              answer.at("error").at("code") == "image_generation_not_configured" &&
+                              answer.at("error").at("message") ==
+                                  "the image pipeline is not configured" &&
+                              answer.at("error").at("type") == "server_error",
+                          "the unconfigured image route answers the documented 503 and envelope, on both "
+                          "routes: not a crash and not a 400");
+        std::string line;
+        {
+            std::ifstream lines(log_path);
+            std::getline(lines, line);
+        }  // closed before the file is deleted: an open handle makes Windows refuse the remove
+        const Json record = Json::parse(line, nullptr, false);
+        failures += check(!record.is_discarded() && record.at("source") == "images_route" &&
+                              record.at("protocol") == c.route &&
+                              record.at("outcome") == "not_configured" &&
+                              record.at("stage") == "configured" &&
+                              record.at("error").at("code") == "image_generation_not_configured" &&
+                              record.at("error").at("status") == 503,
+                          "the operator's record of the unconfigured refusal names the route, the outcome, "
+                          "the stage, the code and the status the client was given");
+        // And no invented request facts: model, size, steps, seed and the reference count belong to the
+        // parser that settles them, and none runs on this path. Filling them from the raw body would put a
+        // second, lenient reading of the request beside the route's one authoritative reading.
+        failures += check(record.at("model").get<std::string>().empty() &&
+                              record.at("params").at("size").get<std::string>().empty() &&
+                              record.at("params").at("steps") == 0 &&
+                              record.at("params").at("seed").is_null() &&
+                              record.at("params").at("image_count") == 0,
+                          "the unconfigured record carries no request facts, because no parser ran to "
+                          "settle them: the route reads no body before it answers 503");
+        std::filesystem::remove(log_path, removed);
+    }
+    // Why the gate's POSITION, and not only its answer, is what is pinned. Executing the modulo above IS
+    // the crash, so it cannot be a test; what can be pinned is the pair of facts that make the gate
+    // load-bearing. First, an unattached lane's contract really is the zero lattice: a [0, 0] range on a
+    // grid of 0, which is the triple that turns the size gate into a division by zero.
+    const infernix::image::FamilyConstants none_attached;
+    failures += check(none_attached.minimum_dimension == 0U && none_attached.maximum_dimension == 0U &&
+                          none_attached.spatial_downscale == 0U &&
+                          infernix::serve::image_latent_grid_px(none_attached.spatial_downscale) == 0U,
+                      "an unattached lane's contract is the zero grid that the route's first answer keeps "
+                      "every body away from");
+    // Second, the served process never divides by zero: the shipped family's grid is non-zero, which
+    // plugins/image/families/qwen_image_2_1.cpp proves at compile time (the static_assert over
+    // spatial_downscale and the DiT's 2x2 packing) and which is the divisor every side is snapped to and
+    // taken modulo -- 16 x 2 = 32, the grid the reference plane is billed at.
+    failures += check(infernix::serve::image_latent_grid_px(family.spatial_downscale) == 32U,
+                      "the shipped family's latent grid is non-zero: 16 x 2 = 32, the divisor the size gate "
+                      "and the canvas snap take a side by");
 #endif // INFERNIX_IMAGE
 
     if (failures == 0) { std::cout << "http routes tests passed\n"; }

@@ -35,12 +35,20 @@ inline constexpr std::string_view kChatImageToolName = "generate_image";
 inline constexpr std::size_t kMaximumChatImageGenerations = 4;
 
 // The single definition every protocol injects, so the rendered prompt is identical everywhere.
-[[nodiscard]] ToolDefinition make_chat_image_tool_definition();
+// `constants` is the selected family's advertised contract, and the schema carries two of its numbers:
+// the joint-sequence ceiling the model sizes a canvas against and the reference cap the parser enforces
+// on the `image` argument. Both are substituted from the contract rather than typed into the schema
+// text, so a model is never asked to stay inside a limit this process does not enforce -- and never
+// told about a limit the family does not have.
+[[nodiscard]] ToolDefinition make_chat_image_tool_definition(
+    const infernix::image::FamilyConstants& constants);
 
 // Adds the hidden tool when `image_pipeline_configured` and the client left tool choice free: a
 // request with `tool_choice:"none"`, a forced single tool, a required call, or its own tool of this
-// name keeps exactly the tool list it sent.
-void append_chat_image_tool(GenerationRequest& request, bool image_pipeline_configured);
+// name keeps exactly the tool list it sent. `constants` is the family of the pipeline that is
+// configured, and it is the schema's two numbers come from.
+void append_chat_image_tool(GenerationRequest& request, bool image_pipeline_configured,
+                            const infernix::image::FamilyConstants& constants);
 
 // True when the model answered with ONLY internal image calls. A round that mixes in a client tool
 // is handed to the client untouched, so no client call is ever swallowed here.
@@ -143,8 +151,8 @@ struct ChatImageToolRound {
 // [[nodiscard]] so a caller cannot run the pictures and forget to feed the results back.
 [[nodiscard]] ChatImageToolRound run_chat_image_tool_round(
     GenerationRequest& request, const GenerationOutcome& outcome, std::string_view image_model_id,
-    std::string_view artifact_url_base, std::int64_t now, std::size_t already_generated,
-    const ChatImageGenerator& generate);
+    const infernix::image::FamilyConstants& constants, std::string_view artifact_url_base,
+    std::int64_t now, std::size_t already_generated, const ChatImageGenerator& generate);
 
 // The answer must carry the picture. A model that described the image instead of quoting its URL
 // would otherwise drop the only usable reference, so any URL still missing is appended. Empty when
@@ -187,9 +195,14 @@ struct ChatImageRounds {
 // Ending on the round bound cannot hand the client a call to a tool it never saw, so that last
 // outcome is turned into a plain answer: its hidden calls are dropped and the finish reason is
 // `stop`. Token usage is summed over every round because every round really ran.
+// `image_model_id` and `constants` are the two halves of what this process serves as an image model:
+// its public id, and the family whose contract every call's arguments are validated against (the
+// rounds hand each argument set to the images route's own parser, so the cap, the ranges and the grid
+// a chat draw is measured by are the same ones the route publishes and enforces).
 [[nodiscard]] ChatImageRounds run_chat_image_rounds(GenerationRequest& request,
                                                    GenerationOutcome answer,
                                                    std::string_view image_model_id,
+                                                   const infernix::image::FamilyConstants& constants,
                                                    std::string_view artifact_url_base,
                                                    std::int64_t now,
                                                    const ChatImageGenerator& make_picture,

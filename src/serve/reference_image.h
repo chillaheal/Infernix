@@ -75,14 +75,21 @@ void resize_rgba_pil_lanczos(const std::uint8_t* rgba, int src_w, int src_h, int
 
 // Decode the base64 payload, decode the image (PNG keeps its alpha as the fourth channel; other
 // formats get an opaque alpha), snap to the reference geometry -- the pipeline's
-// calculate_dimensions(1024^2, aspect ratio), rounded to multiples of 32 -- and resize it with
+// calculate_dimensions(1024^2, aspect ratio), rounded to the family's pixel grid -- and resize it with
 // resize_rgba_pil_lanczos above, which is what VaeImageProcessor does (its processor is constructed
 // with no resample override, so the "lanczos" default governs BOTH the VAE copy and the vision copy).
-// Throws std::invalid_argument for invalid base64 or an undecodable/degenerate image and
-// media::decode::Error for a decoded-size budget violation.
-[[nodiscard]] ReferencePlanes prepare_reference_planes(const std::string& payload);
+// `spatial_downscale` is the selected family's pixels-per-latent-row field, and the grid the plane is
+// snapped to is that times the DiT's 2x2 packing (serve::image_latent_grid_px): the same snap the
+// output canvas goes through, because a reference plane and the picture drawn from it have to land on
+// one lattice. The 1024^2 target area is the pipeline's own condition-image size, not a family limit,
+// and stays here. Throws std::invalid_argument for invalid base64 or an undecodable/degenerate image
+// and media::decode::Error for a decoded-size budget violation.
+[[nodiscard]] ReferencePlanes prepare_reference_planes(const std::string& payload,
+                                                       std::uint32_t spatial_downscale);
 
-// The VAE plane alone (the historical entry point; == prepare_reference_planes(payload).vae).
-[[nodiscard]] ReferencePixels prepare_reference_image(const std::string& payload);
+// The VAE plane alone (the historical entry point; == prepare_reference_planes(payload,
+// spatial_downscale).vae).
+[[nodiscard]] ReferencePixels prepare_reference_image(const std::string& payload,
+                                                      std::uint32_t spatial_downscale);
 
 } // namespace infernix::serve

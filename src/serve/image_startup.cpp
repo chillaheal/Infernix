@@ -33,10 +33,18 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
         // pipeline of a family nobody chose. Task 2 and Task 3 take the family the rest of the way --
         // the advertised limits, then the three steps -- and the check is in place from the first day
         // so a misnamed family never reaches a running server.
-        if (!infernix::image::parse_image_family(options.image_family).has_value()) {
+        const auto family_kind = infernix::image::parse_image_family(options.image_family);
+        if (!family_kind.has_value()) {
             throw std::runtime_error("image artifact configured without a family: --image-family must name one of " +
                                      std::string(infernix::image::image_family_names_for_help()));
         }
+        // Resolved once, here, and everything under this point is built from it: the contract below is
+        // the object the request parsers validate against, the document /v1/capabilities publishes, the
+        // injected chat tool quotes to the model, and the service admits a job on. family_constants_for
+        // is the same one switch image_family_for is, so there is no second place a family could be
+        // chosen and no lane that draws with one family's pipeline while advertising another's numbers.
+        const infernix::image::FamilyConstants& constants =
+            infernix::image::family_constants_for(*family_kind);
         logger->info("image family {} serving artifact {}", options.image_family,
                      options.image_artifact_path);
 
@@ -74,12 +82,14 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
             std::shared_ptr<infernix::serve::PromptEnhancer> enhancer;
             if (!options.image_prompt_enhancer_url.empty()) {
                 enhancer = std::make_shared<infernix::serve::PromptEnhancer>(
-                    options.image_prompt_enhancer_url, std::chrono::minutes(15));
+                    options.image_prompt_enhancer_url, std::chrono::minutes(15),
+                    constants.prompt_enhancer_model);
                 logger->info("image prompt enhancer configured at {} ({})",
                              options.image_prompt_enhancer_url,
                              enhancer->healthy() ? "answering" : "not answering now");
             }
             images     = std::make_unique<infernix::serve::ImageGenerationService>(
+                constants,
                 infernix::serve::make_engine_interlude_runner(service.engine()), *image_jobs,
                 std::move(prompt_renderer), std::move(prompt_embeds),
                 infernix::serve::make_artifact_dit_dims_provider(options.image_artifact_path),

@@ -10,6 +10,9 @@
 #include "product/media_acquire/source.h"
 #include "serve/image_generation_service.h"
 
+// The contract the injected tool's schema is built from and every argument set is parsed against.
+#include "infernix/image/family.h"
+
 // The three protocol renderers the hidden-call rule is asserted against, and the lane's own doors
 // they all read it through (serve/image_chat_hook.h).
 #include "serve/anthropic_messages.h"
@@ -36,6 +39,13 @@
 namespace {
 
 using namespace infernix::serve;
+
+// The shipped family's advertised contract, read from the family that ships it. The tool schema quotes
+// two of its numbers and every argument set in these rounds is parsed against all of them, so the
+// suite ties what the model is told to what the route enforces -- and nothing here restates a number.
+[[nodiscard]] const infernix::image::FamilyConstants& qwen_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
+}
 
 int failures = 0;
 
@@ -127,38 +137,48 @@ struct FakeGenerator {
 
 void test_injection() {
     GenerationRequest free_choice;
-    append_chat_image_tool(free_choice, true);
+    append_chat_image_tool(free_choice, true, qwen_constants());
     check(free_choice.tools.size() == 1 && free_choice.tools[0].name == kChatImageToolName,
           "a free tool choice gains the hidden tool");
 
-    const ToolDefinition definition = make_chat_image_tool_definition();
+    const ToolDefinition definition = make_chat_image_tool_definition(qwen_constants());
     check(RequestJson::parse(definition.input_schema_json).contains("required"),
           "the hidden tool carries a parseable input schema with a required prompt");
-    // The schema is the only place the model reads its limits, so the joint-sequence ceiling belongs in
-    // its text: a model that learns the ceiling only from a 400 spends a round per guess to find it,
-    // which is the five wasted rounds the refusal was measured costing.
-    check(definition.input_schema_json.find("20480") != std::string::npos &&
-              definition.input_schema_json.find("(W/16)x(H/16)") != std::string::npos,
+    // The schema is the only place the model reads its limits, so the family's numbers belong in its
+    // text: a model that learns the ceiling only from a 400 spends a round per guess to find it, which
+    // is the five wasted rounds the refusal was measured costing. Both figures are taken from the
+    // contract the tool was built with, so a schema that stopped reading the family fails here.
+    const std::string ceiling  = std::to_string(qwen_constants().joint_max_tokens);
+    const std::string counting = "(W/" + std::to_string(qwen_constants().spatial_downscale) +
+                                 ")x(H/" + std::to_string(qwen_constants().spatial_downscale) + ")";
+    check(definition.input_schema_json.find(ceiling) != std::string::npos &&
+              definition.input_schema_json.find(counting) != std::string::npos,
           "the schema states the ceiling the canvas and the words share and how a canvas is counted");
+    // The reference cap is the schema's other number, and the parser enforces it on the chat arguments
+    // exactly as it does on the route's: a model told "up to N" must be told the N the route holds to.
+    check(definition.input_schema_json.find(
+              "(up to " + std::to_string(qwen_constants().maximum_references) + ")") !=
+              std::string::npos,
+          "the schema states the reference cap the parser enforces on the image argument");
 
     GenerationRequest disabled;
     disabled.tool_choice.mode = ToolChoiceMode::None;
-    append_chat_image_tool(disabled, true);
+    append_chat_image_tool(disabled, true, qwen_constants());
     check(disabled.tools.empty(), "tool_choice none keeps a request without tools");
 
     GenerationRequest pinned;
     pinned.tool_choice.allowed_names = std::vector<std::string>{"lookup"};
-    append_chat_image_tool(pinned, true);
+    append_chat_image_tool(pinned, true, qwen_constants());
     check(pinned.tools.empty(), "a pinned tool selection is not widened");
 
     GenerationRequest owns_the_name;
     owns_the_name.tools.push_back(ToolDefinition{.name = std::string(kChatImageToolName)});
-    append_chat_image_tool(owns_the_name, true);
+    append_chat_image_tool(owns_the_name, true, qwen_constants());
     check(owns_the_name.tools.size() == 1 && owns_the_name.tools[0].input_schema_json.empty(),
           "a client tool of this name is never taken over");
 
     GenerationRequest no_pipeline;
-    append_chat_image_tool(no_pipeline, false);
+    append_chat_image_tool(no_pipeline, false, qwen_constants());
     check(no_pipeline.tools.empty(), "without an image pipeline nothing is injected");
 }
 
@@ -181,7 +201,7 @@ void test_single_round() {
 
     const ChatImageToolRound round = run_chat_image_tool_round(
         request, image_call_outcome({R"({"prompt":"a red fox","size":"1024x1024","steps":7})"}),
-        kImageModel, kUrlBase, 0, 0, observer_of(generator));
+        kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
 
     check(round.executed == 1 && round.rejected == 0 && round.urls.size() == 1 &&
               round.ids.size() == 1 && round.ids[0] == "img-1",
@@ -207,7 +227,7 @@ void test_cap_and_bad_arguments() {
     GenerationRequest request;
     FakeGenerator generator;
     const ChatImageToolRound over_cap =
-        run_chat_image_tool_round(request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel,
+        run_chat_image_tool_round(request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel, qwen_constants(),
                                   kUrlBase, 0, kMaximumChatImageGenerations,
                                   observer_of(generator));
     check(over_cap.executed == 0 && over_cap.rejected == 1 && generator.calls == 0,
@@ -217,14 +237,15 @@ void test_cap_and_bad_arguments() {
 
     GenerationRequest malformed;
     const ChatImageToolRound bad_json = run_chat_image_tool_round(
-        malformed, image_call_outcome({"this is not json"}), kImageModel, kUrlBase, 0, 0, observer_of(generator));
+        malformed, image_call_outcome({"this is not json"}), kImageModel, qwen_constants(),
+        kUrlBase, 0, 0, observer_of(generator));
     check(bad_json.executed == 0 && bad_json.rejected == 0 &&
               tool_result_text(malformed, 1).find("image_arguments_invalid") != std::string::npos,
           "unparseable arguments become a tool error, not a failure of the request");
 
     GenerationRequest bad_size;
     const ChatImageToolRound rejected_size = run_chat_image_tool_round(
-        bad_size, image_call_outcome({R"({"prompt":"a","size":"123"})"}), kImageModel, kUrlBase, 0,
+        bad_size, image_call_outcome({R"({"prompt":"a","size":"123"})"}), kImageModel, qwen_constants(), kUrlBase, 0,
         0, observer_of(generator));
     check(rejected_size.executed == 0 && generator.calls == 0,
           "an argument set the images contract refuses never reaches the pipeline");
@@ -243,7 +264,7 @@ void test_pipeline_failure_becomes_a_tool_result() {
         generator.fail_status = 503;
         generator.fail_code   = code;
         const ChatImageToolRound round = run_chat_image_tool_round(
-            request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel, kUrlBase, 0, 0,
+            request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel, qwen_constants(), kUrlBase, 0, 0,
             observer_of(generator));
         const std::string what{code};
 
@@ -290,7 +311,7 @@ void test_round_loop() {
 
     std::vector<GenerationOutcome> pending{std::move(second), std::move(final)};
     const ChatImageRounds loop = run_chat_image_rounds(
-        request, std::move(first), kImageModel, kUrlBase, 0, observer_of(generator), [&] {
+        request, std::move(first), kImageModel, qwen_constants(), kUrlBase, 0, observer_of(generator), [&] {
             GenerationOutcome next = std::move(pending.front());
             pending.erase(pending.begin());
             return next;
@@ -318,7 +339,8 @@ void test_round_bound_and_cancellation() {
     GenerationRequest request;
     FakeGenerator generator;
     const ChatImageRounds bounded = run_chat_image_rounds(
-        request, image_call_outcome({R"({"prompt":"again"})"}), kImageModel, kUrlBase, 0, observer_of(generator),
+        request, image_call_outcome({R"({"prompt":"again"})"}), kImageModel, qwen_constants(),
+        kUrlBase, 0, observer_of(generator),
         [] { return image_call_outcome({R"({"prompt":"again"})"}); });
 
     check(bounded.rounds == kMaximumChatImageRounds,
@@ -334,7 +356,7 @@ void test_round_bound_and_cancellation() {
     GenerationOutcome cancelled = image_call_outcome({R"({"prompt":"a"})"});
     cancelled.finish_reason     = infernix::FinishReason::Cancelled;
     const ChatImageRounds stopped =
-        run_chat_image_rounds(cancelled_request, std::move(cancelled), kImageModel, kUrlBase, 0,
+        run_chat_image_rounds(cancelled_request, std::move(cancelled), kImageModel, qwen_constants(), kUrlBase, 0,
                               observer_of(idle), [] { return prose_outcome("unreachable"); });
     check(stopped.rounds == 0 && idle.calls == 0 && !stopped.answer.tool_calls.empty(),
           "a cancelled generation draws nothing and is reported as it is");
@@ -347,7 +369,7 @@ void test_image_argument_forms() {
     using MediaSource = infernix::product::media_acquire::Source;
     using MediaKind   = infernix::product::media_acquire::SourceKind;
 
-    const ToolDefinition definition = make_chat_image_tool_definition();
+    const ToolDefinition definition = make_chat_image_tool_definition(qwen_constants());
     const RequestJson schema        = RequestJson::parse(definition.input_schema_json);
     const std::string described     = schema.at("properties").at("image").dump();
     check(schema.at("properties").at("image").at("type") == "string",
@@ -382,14 +404,14 @@ void test_image_argument_forms() {
             FakeGenerator generator;
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"again","image":")" + name + R"("})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(round.executed == 1 && generator.requests.size() == 1 &&
                       generator.requests[0].images == std::vector<std::string>{expected},
                   "the picture named \"" + (name.size() > 40 ? name.substr(0, 40) : name) +
                       "\" is read back off disk as the route's reference");
         }
 
-        // The list form. The route takes up to kMaximumImageReferences pictures and the chat argument
+        // The list form. The route takes up to the family's maximum_references pictures and the chat argument
         // has the same two shapes, each element resolved by its own rule -- which is what lets an
         // instruction address <image1> and <image2> instead of one picture flattened in by hand. Before
         // this, a list was left exactly as the model typed it and every element died as an undecodable
@@ -401,7 +423,7 @@ void test_image_argument_forms() {
                 request,
                 image_call_outcome(
                     {R"({"prompt":"keep the pose","image":["attachment:0","img-100-1"]})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(round.executed == 1 && generator.requests.size() == 1 &&
                       generator.requests[0].images.size() == 2 &&
                       generator.requests[0].images[0] ==
@@ -421,7 +443,7 @@ void test_image_argument_forms() {
                 request,
                 image_call_outcome({
                     R"({"prompt":"keep the pose","image":"[\"attachment:0\",\"img-100-1\"]"})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(round.executed == 1 && generator.requests.size() == 1 &&
                       generator.requests[0].images.size() == 2 &&
                       generator.requests[0].images[0] ==
@@ -437,7 +459,7 @@ void test_image_argument_forms() {
             FakeGenerator generator;
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"a","image":"[not json]"})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(round.executed == 0 && generator.calls == 0,
                   "a string that only looks like a list draws nothing");
             check(tool_result_text(request, request.messages.size() - 1)
@@ -453,7 +475,7 @@ void test_image_argument_forms() {
             const std::string five =
                 R"({"prompt":"a","image":["img-100-1","img-100-1","img-100-1","img-100-1","img-100-1"]})";
             const ChatImageToolRound round = run_chat_image_tool_round(
-                request, image_call_outcome({five}), kImageModel, kUrlBase, 0, 0,
+                request, image_call_outcome({five}), kImageModel, qwen_constants(), kUrlBase, 0, 0,
                 observer_of(generator));
             check(round.executed == 0 && generator.calls == 0,
                   "five references in one list draw nothing");
@@ -481,7 +503,7 @@ void test_image_argument_forms() {
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"again","image":")" + refusal.argument +
                                                        R"("})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             const std::string result = tool_result_text(request, request.messages.size() - 1);
             check(round.executed == 0 && generator.calls == 0,
                   "the refused form (" + refusal.why + ") never reaches the pipeline");
@@ -499,7 +521,7 @@ void test_image_argument_forms() {
             FakeGenerator generator;
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"again","image":")" + argument + R"("})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             const bool accepted = argument == "attachment:0";
             check(generator.calls == (accepted ? 1 : 0) && round.executed == (accepted ? 1 : 0) &&
                       round.rejected == 0,
@@ -529,7 +551,7 @@ void test_image_argument_forms() {
             FakeGenerator generator;
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"again","image":"attachment:0"})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(generator.calls == 1 && round.executed == 1 &&
                       generator.requests[0].images ==
                           std::vector<std::string>{base64_encode_bytes(bytes)},
@@ -550,7 +572,7 @@ void test_image_argument_forms() {
             FakeGenerator generator;
             const ChatImageToolRound round = run_chat_image_tool_round(
                 request, image_call_outcome({R"({"prompt":"again","image":"attachment:0"})"}),
-                kImageModel, kUrlBase, 0, 0, observer_of(generator));
+                kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
             check(generator.calls == 0 && round.executed == 0 &&
                       request.messages.back().tool_result_is_error,
                   "an attachment larger than a reference may be is refused before any work");
@@ -576,7 +598,7 @@ void test_attempts_are_reported() {
             request,
             image_call_outcome({R"({"prompt":"a","size":"768x768","steps":20,"seed":7,)"
                                R"("image":"attachment:0","prompt_enhance":"auto"})"}),
-            kImageModel, kUrlBase, 0, 0, observer_of(generator));
+            kImageModel, qwen_constants(), kUrlBase, 0, 0, observer_of(generator));
         const RequestJson attempts = chat_image_attempts_json(round.attempts);
         check(round.attempts.size() == 1 && attempts.size() == 1,
               "one tool call is one attempt");
@@ -601,7 +623,7 @@ void test_attempts_are_reported() {
         generator.fail_status = 503;
         generator.fail_code   = "image_vram_insufficient";
         const ChatImageToolRound round = run_chat_image_tool_round(
-            request, image_call_outcome({R"({"prompt":"a","size":"2048x2048"})"}), kImageModel,
+            request, image_call_outcome({R"({"prompt":"a","size":"2048x2048"})"}), kImageModel, qwen_constants(),
             kUrlBase, 0, 0, observer_of(generator));
         const RequestJson item = chat_image_attempts_json(round.attempts).at(0);
         check(item.at("outcome") == "refused" &&
@@ -619,7 +641,7 @@ void test_attempts_are_reported() {
         generator.fail_status = 500;
         generator.fail_code   = "image_generation_failed";
         const ChatImageToolRound round = run_chat_image_tool_round(
-            request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel, kUrlBase, 0, 0,
+            request, image_call_outcome({R"({"prompt":"a"})"}), kImageModel, qwen_constants(), kUrlBase, 0, 0,
             observer_of(generator));
         const RequestJson item = chat_image_attempts_json(round.attempts).at(0);
         check(item.at("outcome") == "failed" &&
@@ -648,7 +670,7 @@ void test_attempts_are_reported() {
         GenerationRequest capped;
         FakeGenerator generator;
         const ChatImageToolRound over_cap = run_chat_image_tool_round(
-            capped, image_call_outcome({R"({"prompt":"a","size":"512x512"})"}), kImageModel, kUrlBase,
+            capped, image_call_outcome({R"({"prompt":"a","size":"512x512"})"}), kImageModel, qwen_constants(), kUrlBase,
             0, kMaximumChatImageGenerations, observer_of(generator));
         const RequestJson limited = chat_image_attempts_json(over_cap.attempts).at(0);
         check(limited.at("outcome") == "refused" &&
@@ -658,7 +680,7 @@ void test_attempts_are_reported() {
 
         GenerationRequest malformed;
         const ChatImageToolRound bad_json = run_chat_image_tool_round(
-            malformed, image_call_outcome({"this is not json"}), kImageModel, kUrlBase, 0, 0,
+            malformed, image_call_outcome({"this is not json"}), kImageModel, qwen_constants(), kUrlBase, 0, 0,
             observer_of(generator));
         const RequestJson bad = chat_image_attempts_json(bad_json.attempts).at(0);
         check(bad.at("outcome") == "refused" &&
@@ -677,7 +699,7 @@ void test_attempts_are_reported() {
         std::vector<GenerationOutcome> pending{std::move(second),
                                                prose_outcome("both drawn")};
         const ChatImageRounds loop = run_chat_image_rounds(
-            request, std::move(first), kImageModel, kUrlBase, 0, observer_of(generator), [&] {
+            request, std::move(first), kImageModel, qwen_constants(), kUrlBase, 0, observer_of(generator), [&] {
                 GenerationOutcome next = std::move(pending.front());
                 pending.erase(pending.begin());
                 return next;
@@ -696,7 +718,7 @@ void test_attempts_are_reported() {
         GenerationRequest request;
         FakeGenerator generator;
         const ChatImageRounds loop = run_chat_image_rounds(
-            request, prose_outcome("just an answer"), kImageModel, kUrlBase, 0,
+            request, prose_outcome("just an answer"), kImageModel, qwen_constants(), kUrlBase, 0,
             observer_of(generator), [] { return prose_outcome("unreachable"); });
         check(!loop.answer.image_tool_attempts_json.has_value() &&
                   loop.attempts.empty() && chat_image_attempts_for_response(loop.answer).is_null(),
@@ -896,7 +918,7 @@ struct PictureRound {
     PictureRound state;
     state.request.messages.push_back(ChatTurn{.role = infernix::ChatRole::User});
     state.rounds = run_chat_image_rounds(
-        state.request, image_call_outcome({std::string(arguments)}), kImageModel, kUrlBase, 0,
+        state.request, image_call_outcome({std::string(arguments)}), kImageModel, qwen_constants(), kUrlBase, 0,
         observer_of(state.generator), [&] { return prose_outcome(std::string(prose)); });
     return state;
 }
@@ -1295,7 +1317,7 @@ void test_prompt_enhance_passes_through() {
         GenerationRequest request;
         FakeGenerator generator;
         const ChatImageToolRound round = run_chat_image_tool_round(
-            request, image_call_outcome({item.arguments}), kImageModel, kUrlBase, 0, 0,
+            request, image_call_outcome({item.arguments}), kImageModel, qwen_constants(), kUrlBase, 0, 0,
             observer_of(generator));
         check(round.executed == 1 && generator.requests.size() == 1 &&
                   generator.requests[0].prompt_enhance == item.expected,
@@ -1305,7 +1327,7 @@ void test_prompt_enhance_passes_through() {
     GenerationRequest request;
     FakeGenerator generator;
     const ChatImageToolRound refused = run_chat_image_tool_round(
-        request, image_call_outcome({R"({"prompt":"a","prompt_enhance":"yes"})"}), kImageModel,
+        request, image_call_outcome({R"({"prompt":"a","prompt_enhance":"yes"})"}), kImageModel, qwen_constants(),
         kUrlBase, 0, 0, observer_of(generator));
     check(refused.executed == 0 && generator.calls == 0 &&
               tool_result_text(request, 1).find("prompt_enhance") != std::string::npos,
@@ -1322,7 +1344,7 @@ void test_prompt_enhance_passes_through() {
     no_rewriter.fail_status = 503;
     no_rewriter.fail_code   = "image_prompt_enhancer_unavailable";
     const ChatImageToolRound refused_hard = run_chat_image_tool_round(
-        asked, image_call_outcome({R"({"prompt":"a","prompt_enhance":true})"}), kImageModel, kUrlBase,
+        asked, image_call_outcome({R"({"prompt":"a","prompt_enhance":true})"}), kImageModel, qwen_constants(), kUrlBase,
         0, 0, observer_of(no_rewriter));
     const std::string said = tool_result_text(asked, 1);
     check(refused_hard.executed == 0 && refused_hard.urls.empty() &&

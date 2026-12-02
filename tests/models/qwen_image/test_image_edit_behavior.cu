@@ -728,7 +728,12 @@ int main() {
                 b64.push_back(i + 2ULL < bytes.size() ? kB64[v & 63U] : '=');
             }
 
-            const srv::ReferencePlanes real = srv::prepare_reference_planes(b64);
+            // The snap's step is the artifact's own declared pixels per latent row -- the number the
+            // binding verified and the family's advertised contract names for the artifact it was chosen
+            // for. The CUDA lane cannot name a family (the family type is C++23, this target is C++20),
+            // and geometry that comes from an artifact stays the artifact's.
+            const srv::ReferencePlanes real = srv::prepare_reference_planes(
+                b64, vae.topology.spatial_downscale);
             const std::uint64_t ref_vision =
                 srv::vision_token_count(real.vision.height_px, real.vision.width_px);
             const std::string prompt = env_or("INFERNIX_EDIT_PROMPT",

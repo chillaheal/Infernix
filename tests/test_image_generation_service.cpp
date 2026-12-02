@@ -4,6 +4,7 @@
 #include "serve/image_generation_service.h"
 
 #include "artifact/schema.h"
+#include "infernix/image/family.h"
 #include "media/encode/png_encode.h"
 #include "models/qwen_image/vae_topology_fixture.h"
 
@@ -29,6 +30,15 @@ int failures = 0;
 void check(bool ok, const std::string& what) {
     std::cout << (ok ? "ok: " : "FAIL: ") << what << '\n' << std::flush;
     if (!ok) { ++failures; }
+}
+
+// The family the service is built with. The service admits a job on this contract's joint ceiling, prices
+// a canvas step off its grid, snaps a reference on its downscale and refuses guidance above its CFG floor
+// (src/serve/openai_images.h owns no request limits), so every service in this file is constructed over
+// the shipped family and every boundary in it is computed from these numbers -- a limit the service read
+// from a literal of its own would no longer meet the case that probes it.
+const infernix::image::FamilyConstants& qwen_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
 }
 
 class FakeRunner final : public ImageInterludeRunner {
@@ -117,7 +127,11 @@ private:
 // the claim under test is usually that it was asked for nothing.
 class FakeEnhancer final : public PromptEnhancer {
 public:
-    FakeEnhancer() : PromptEnhancer("http://127.0.0.1:9", std::chrono::milliseconds{50}) {}
+    // The handle the service hands the enhancer is the family's: the model the 503 names when no sidecar
+    // is running is the one this family's contract declares, not a protocol string.
+    FakeEnhancer()
+        : PromptEnhancer("http://127.0.0.1:9", std::chrono::milliseconds{50},
+                         qwen_constants().prompt_enhancer_model) {}
 
     [[nodiscard]] bool healthy() const override { return healthy_result; }
     void load() const override {
@@ -346,7 +360,7 @@ int main() {
     // Not configured: no runner, no provider, no executor -> no stored job at all.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(nullptr, store, PromptRendererProvider{}, PromptEmbedsProvider{}, DiTDimsProvider{}, ImageJobExecutor{}, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), nullptr, store, PromptRendererProvider{}, PromptEmbedsProvider{}, DiTDimsProvider{}, ImageJobExecutor{}, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         check(!service.is_configured(), "empty service is not configured");
         expect_precheck("not configured", 503, "image_generation_not_configured", service);
         check(store.size() == 0U, "not-configured stores nothing");
@@ -361,7 +375,7 @@ int main() {
     // an image job must not advertise one.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService without_decoder(std::make_unique<FakeRunner>(), store, fixed_renderer(),
+        ImageGenerationService without_decoder(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(),
                                      fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {});
         check(!without_decoder.is_configured(),
               "a service with no decoder topology is not configured, so capabilities stay off");
@@ -378,7 +392,7 @@ int main() {
     // then fill the card, so it is refused AT the admission with the 500 named for the field.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(),
                                        fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {},
                                        fixed_vae_topology());
         check(!service.is_configured(),
@@ -389,7 +403,7 @@ int main() {
 
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(),
                                        fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {},
                                        fixed_vae_topology(),
                                        [] { return infernix::models::qwen_image::ResidentLedger{}; });
@@ -455,7 +469,7 @@ int main() {
                     };
                     break;
             }
-            ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
+            ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(),
                                           fixed_provider(), std::move(dims), fixed_executor(),
                                           std::move(vision), fixed_reference_renderer(), nullptr,
                                           std::move(topology), std::move(ledger));
@@ -482,7 +496,7 @@ int main() {
 
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
                                        fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         check(service.is_configured(), "full service is configured");
         const auto response = service.generate(sample_request(), 1000);
@@ -506,7 +520,7 @@ int main() {
         // The seed is decided at submit time, so the record says which pixels this job drew: an
         // explicit seed verbatim, an omitted one the engine draw that nobody can recover after.
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
                                        fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest pinned = sample_request();
         pinned.seed = 123456789ULL;
@@ -522,7 +536,7 @@ int main() {
         auto runner = std::make_unique<FakeRunner>();
         runner->supports = false;
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         expect_precheck("interlude unsupported", 503, "image_interlude_unsupported", service);
         check(store.size() == 0U, "unsupported stores nothing");
     }
@@ -531,7 +545,7 @@ int main() {
         auto runner = std::make_unique<FakeRunner>();
         runner->available = false;
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         expect_precheck("engine unavailable", 503, "engine_unavailable", service);
         check(store.size() == 0U, "unavailable stores nothing");
     }
@@ -539,7 +553,7 @@ int main() {
     // The job itself fails while the interlude restores cleanly.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
                                        throwing_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 500 && outcome.code == "image_generation_failed",
@@ -570,7 +584,7 @@ int main() {
             throw infernix::artifact::ArtifactError("text/embed_tokens is not bound");
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService refused_by_an_op(std::make_unique<FakeRunner>(), store,
+        ImageGenerationService refused_by_an_op(qwen_constants(), std::make_unique<FakeRunner>(), store,
                                                 fixed_renderer(), fixed_provider(), fixed_dims(),
                                                 rejected_by_an_op, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto op_outcome =
@@ -580,7 +594,7 @@ int main() {
               "an Op refusing the job geometry -> 500 image_request_unservable, not a draw failure");
 
         ImageJobStore artifact_store(8, 1 << 20);
-        ImageGenerationService artifact_failed(std::make_unique<FakeRunner>(), artifact_store,
+        ImageGenerationService artifact_failed(qwen_constants(), std::make_unique<FakeRunner>(), artifact_store,
                                                fixed_renderer(), fixed_provider(), fixed_dims(),
                                                artifact_unbound, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto artifact_outcome =
@@ -593,7 +607,7 @@ int main() {
     // A second concurrent request is told the interlude is already in flight (429).
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::InFlight),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(FakeRunner::Mode::InFlight),
                                        store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 429 && outcome.code == "image_interlude_in_flight",
@@ -613,7 +627,7 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1700); });
         check(refusal.threw && refusal.status == 503 &&
@@ -634,7 +648,7 @@ int main() {
         eyes->probe_answer   = FakeRunner::Fit{.fits = false,
                                                .expert_pool_frozen_by_lease = true,
                                                .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1750); });
         check(!outcome.threw, "a no from a frame pool the chat is holding admits the job");
@@ -660,7 +674,7 @@ int main() {
                 executor_ran = true;
                 return fake_picture(0x01U);
             };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1760); });
         // The keep-path denial the brief requires: a lease that kept the expert pool, admitted on the blind
@@ -679,7 +693,7 @@ int main() {
     // the fix, and a 500 tells the model to change something that was never the problem.
     {
         ImageJobStore store(8, 8ULL << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::Busy), store,
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(FakeRunner::Mode::Busy), store,
                                        fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1770); });
         check(outcome.threw && outcome.status == 429 && outcome.code == "image_interlude_busy",
@@ -694,7 +708,7 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest big    = sample_request();
         big.width    = 1024;
@@ -711,7 +725,7 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest tiny  = sample_request();
         tiny.width   = 256;
@@ -741,7 +755,7 @@ int main() {
                 executor_ran = true;
                 return fake_picture(0x01U);
             };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1800); });
         check(refusal.threw && refusal.code == "image_vram_insufficient",
@@ -750,7 +764,7 @@ int main() {
         check(eyes->run_margin == 512ULL * 1024ULL * 1024ULL, "the yield is asked for a real margin");
     }
 
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::DrainFail),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(FakeRunner::Mode::DrainFail),
                                        store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 503 && outcome.code == "image_interlude_failed",
@@ -764,6 +778,7 @@ int main() {
     {
         ImageJobStore store(8, 1 << 20);
         ImageGenerationService service(
+            qwen_constants(),
             std::make_unique<FakeRunner>(FakeRunner::Mode::RestorationFault), store,
             fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
@@ -797,7 +812,7 @@ int main() {
                 age_ahead = self->oldest_in_flight_age_seconds(static_cast<std::int64_t>(now) + 3600);
                 return fake_picture(0x01U);
             };
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(),
                                        fixed_provider(), fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         self = &service;
         check(service.in_flight_jobs() == 0, "no job means nothing is in flight");
@@ -811,7 +826,7 @@ int main() {
         // The path that makes RAII the point: generate() leaves through a throw on almost every
         // failure, and a count surviving one of those would tell a supervisor the card is busy forever.
         ImageJobStore failing_store(8, 1ULL << 20);
-        ImageGenerationService failing(std::make_unique<FakeRunner>(), failing_store, fixed_renderer(),
+        ImageGenerationService failing(qwen_constants(), std::make_unique<FakeRunner>(), failing_store, fixed_renderer(),
                                        fixed_provider(), fixed_dims(), throwing_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto failed = attempt([&] { return failing.generate(sample_request(), 1000); });
         check(failed.threw, "the throwing executor really threw");
@@ -871,7 +886,7 @@ int main() {
         };
 
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
                                        capture, fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest request = sample_request();
         request.images              = {payload};
@@ -892,7 +907,7 @@ int main() {
               "a reference renders the ti2i prompt: 1036 vision pad rows on top of the text rows");
 
         ImageJobStore bad_store(8, 1 << 20);
-        ImageGenerationService bad_service(std::make_unique<FakeRunner>(), bad_store,
+        ImageGenerationService bad_service(qwen_constants(), std::make_unique<FakeRunner>(), bad_store,
                                            fixed_renderer(), fixed_provider(), fixed_dims(), capture, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest bad = sample_request();
         bad.images              = {"not base64 at all!!"};
@@ -916,6 +931,7 @@ int main() {
         auto runner = std::make_unique<FakeRunner>();
         FakeRunner* eyes = runner.get();
         ImageGenerationService service(
+            qwen_constants(),
             std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(),
             [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
                std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
@@ -1009,7 +1025,7 @@ int main() {
             drawn_prompt = req.prompt;
             return fake_picture(0x02U);
         };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), watch, fixed_vision(),
                                        fixed_reference_renderer(), enhancer, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest request        = sample_request();
@@ -1044,7 +1060,7 @@ int main() {
         auto refusing_runner         = std::make_unique<FakeRunner>();
         refusing_runner->freed_for   = short_for_rewriter;
         auto refusing_enhancer       = std::make_shared<FakeEnhancer>();
-        ImageGenerationService refusing(std::move(refusing_runner), store, fixed_renderer(),
+        ImageGenerationService refusing(qwen_constants(), std::move(refusing_runner), store, fixed_renderer(),
                                         fixed_provider(), fixed_dims(), watch, fixed_vision(),
                                         fixed_reference_renderer(), refusing_enhancer, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest asked      = request;
@@ -1078,7 +1094,7 @@ int main() {
             rewritten_seen = req.prompt;
             return fake_picture(0x03U);
         };
-        ImageGenerationService generous(std::move(generous_runner), store, fixed_renderer(),
+        ImageGenerationService generous(qwen_constants(), std::move(generous_runner), store, fixed_renderer(),
                                         fixed_provider(), fixed_dims(), note, fixed_vision(),
                                         fixed_reference_renderer(), generous_enhancer, fixed_vae_topology(), fixed_resident_ledger());
         const auto paid_outcome = attempt([&] { return generous.generate(asked, 1102); });
@@ -1109,7 +1125,7 @@ int main() {
             auto card_runner   = std::make_unique<FakeRunner>();
             card_runner->device_free = kYieldedDeviceFree;
             auto card_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService card(std::move(card_runner), store, fixed_renderer(),
+            ImageGenerationService card(qwen_constants(), std::move(card_runner), store, fixed_renderer(),
                                         fixed_provider(), fixed_dims(), note, fixed_vision(),
                                         fixed_reference_renderer(), card_enhancer, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest on_card = asked;
@@ -1139,7 +1155,7 @@ int main() {
                 return 24ULL * FakeRunner::kGiB;
             };
             auto tight_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService tight(std::move(tight_runner), store, fixed_renderer(),
+            ImageGenerationService tight(qwen_constants(), std::move(tight_runner), store, fixed_renderer(),
                                          fixed_provider(), fixed_dims(), note, fixed_vision(),
                                          fixed_reference_renderer(), tight_enhancer,
                                          fixed_vae_topology(), fixed_resident_ledger());
@@ -1174,7 +1190,7 @@ int main() {
             own_words = req.prompt;
             return fake_picture(0x05U);
         };
-        ImageGenerationService dead(std::move(dead_runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService dead(qwen_constants(), std::move(dead_runner), store, fixed_renderer(), fixed_provider(),
                                     fixed_dims(), remember, fixed_vision(),
                                     fixed_reference_renderer(), dead_enhancer, fixed_vae_topology(), fixed_resident_ledger());
         const auto dead_outcome = attempt([&] { return dead.generate(request, 1104); });
@@ -1197,7 +1213,7 @@ int main() {
         dead_asked_runner->device_free = 24ULL * FakeRunner::kGiB;
         auto dead_asked         = std::make_shared<FakeEnhancer>();
         dead_asked->load_throws = true;
-        ImageGenerationService dead_true(std::move(dead_asked_runner), store, fixed_renderer(),
+        ImageGenerationService dead_true(qwen_constants(), std::move(dead_asked_runner), store, fixed_renderer(),
                                          fixed_provider(), fixed_dims(), remember, fixed_vision(),
                                          fixed_reference_renderer(), dead_asked, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest asked_dead = request;
@@ -1239,7 +1255,7 @@ int main() {
                 kept_prompt = req.prompt;
                 return fake_picture(0x04U);
             };
-            ImageGenerationService noservice(std::move(nofit_runner), store, fixed_renderer(),
+            ImageGenerationService noservice(qwen_constants(), std::move(nofit_runner), store, fixed_renderer(),
                                              fixed_provider(), fixed_dims(), keep, fixed_vision(),
                                              fixed_reference_renderer(), nofit_enhancer, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest ask          = request;
@@ -1262,7 +1278,7 @@ int main() {
             auto            nofit_refusing   = std::make_unique<FakeRunner>();
             nofit_refusing->probe_for         = nofit_for_rewriter;
             auto            nofit_refuse_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService nofit_refusal(std::move(nofit_refusing), store, fixed_renderer(),
+            ImageGenerationService nofit_refusal(qwen_constants(), std::move(nofit_refusing), store, fixed_renderer(),
                                                  fixed_provider(), fixed_dims(), keep, fixed_vision(),
                                                  fixed_reference_renderer(), nofit_refuse_enhancer, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest believed = ask;
@@ -1328,7 +1344,7 @@ int main() {
                     drawn = req.prompt;
                     return fake_picture(0x06U);
                 };
-                ImageGenerationService service(std::move(lie_runner), lie_store, fixed_renderer(),
+                ImageGenerationService service(qwen_constants(), std::move(lie_runner), lie_store, fixed_renderer(),
                                               fixed_provider(), fixed_dims(), note, fixed_vision(),
                                               fixed_reference_renderer(), lied, fixed_vae_topology(), fixed_resident_ledger());
                 OpenAIImagesRequest asked  = sample_request();
@@ -1431,7 +1447,7 @@ int main() {
                 seen = req.prompt;
                 return fake_picture(0x04U);
             };
-            ImageGenerationService skip(std::move(skip_runner), skip_store, fixed_renderer(),
+            ImageGenerationService skip(qwen_constants(), std::move(skip_runner), skip_store, fixed_renderer(),
                                         fixed_provider(), fixed_dims(), note2, fixed_vision(),
                                         fixed_reference_renderer(), skip_enhancer, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest r = sample_request();
@@ -1503,7 +1519,7 @@ int main() {
         ImageJobStore store(8, 1 << 20);
         auto runner = std::make_unique<FakeRunner>();
         FakeRunner* eyes = runner.get();
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), capture, fixed_vision(), recorder, {}, fixed_vae_topology(), fixed_resident_ledger());
 
         OpenAIImagesRequest request = sample_request();
@@ -1554,7 +1570,7 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest request = sample_request();
             request.images = {payload};
@@ -1574,7 +1590,7 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), fixed_executor(), fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
             (void)attempt([&] { return service.generate(sample_request(), 1910); });
@@ -1600,7 +1616,7 @@ int main() {
                     executor_ran = true;
                     return fake_picture(0x01U);
                 };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), watch, fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest request = sample_request();
@@ -1634,7 +1650,7 @@ int main() {
                 ImageJobStore measure_store(8, 8ULL << 20);
                 auto measure_runner = std::make_unique<FakeRunner>(); // generous: every ask fits
                 FakeRunner* measure_eyes = measure_runner.get();
-                ImageGenerationService measure(std::move(measure_runner), measure_store, fixed_renderer(),
+                ImageGenerationService measure(qwen_constants(), std::move(measure_runner), measure_store, fixed_renderer(),
                                                fixed_provider(), fixed_dims(), fixed_executor(),
                                                fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
                 OpenAIImagesRequest r = sample_request();
@@ -1674,7 +1690,7 @@ int main() {
                 for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                 return picture;
             };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), watch, fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest request = sample_request();
@@ -1736,7 +1752,7 @@ int main() {
                     for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                     return picture;
                 };
-                ImageGenerationService service(std::move(r), s, fixed_renderer(), fixed_provider(),
+                ImageGenerationService service(qwen_constants(), std::move(r), s, fixed_renderer(), fixed_provider(),
                                                fixed_dims(), note, fixed_vision(),
                                                fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
                 OpenAIImagesRequest request = sample_request();
@@ -1806,7 +1822,7 @@ int main() {
                     for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                     return picture;
                 };
-                ImageGenerationService gave_service(std::move(gave_runner), gave_store, fixed_renderer(),
+                ImageGenerationService gave_service(qwen_constants(), std::move(gave_runner), gave_store, fixed_renderer(),
                                                     fixed_provider(), fixed_dims(), gave_watch,
                                                     fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
                 OpenAIImagesRequest gave_request = sample_request();
@@ -1842,7 +1858,7 @@ int main() {
                 tight->probe_for  = lier;
                 tight->freed_for  = [](std::uint64_t) { return 1ULL << 30; }; // 1 GiB: nothing is drawable
                 const auto tight_out = attempt([&] {
-                    ImageGenerationService tight_service(std::move(tight_runner), tight_store,
+                    ImageGenerationService tight_service(qwen_constants(), std::move(tight_runner), tight_store,
                                                          fixed_renderer(), fixed_provider(), fixed_dims(),
                                                          fixed_executor(), fixed_vision(),
                                                          fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
@@ -1880,7 +1896,7 @@ int main() {
             ImageJobStore measure_store(8, 8ULL << 20);
             auto          measure_runner = std::make_unique<FakeRunner>(); // generous: every ask fits
             FakeRunner*   measure_eyes   = measure_runner.get();
-            ImageGenerationService measure(std::move(measure_runner), measure_store, fixed_renderer(),
+            ImageGenerationService measure(qwen_constants(), std::move(measure_runner), measure_store, fixed_renderer(),
                                            fixed_provider(), fixed_dims(), fixed_executor(),
                                            fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
             OpenAIImagesRequest r = sample_request();
@@ -1922,7 +1938,7 @@ int main() {
             for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
             return picture;
         };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+        ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                        fixed_dims(), watch, fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest request = sample_request();
         request.images         = {payload};
@@ -2053,7 +2069,7 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), fixed_executor(), fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(),
                                            fixed_resident_ledger());
@@ -2118,7 +2134,7 @@ int main() {
             // lane.peak_committed is written by the executor's peak argument below: the lane reads the
             // reservation the serve handed it, and today the serve hands none, so the lane asks for its
             // largest buffer last -- after every step -- and dies there, as the deployed job did.
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), watch, fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(),
                                            fixed_resident_ledger());
@@ -2186,7 +2202,7 @@ int main() {
                 for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                 return picture;
             };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
+            ImageGenerationService service(qwen_constants(), std::move(runner), store, fixed_renderer(), fixed_provider(),
                                            fixed_dims(), watch, fixed_vision(),
                                            fixed_reference_renderer(), {}, fixed_vae_topology(),
                                            fixed_resident_ledger());
@@ -2238,7 +2254,7 @@ int main() {
         };
 
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), recording, fixed_dims(), capture, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), recording, fixed_dims(), capture, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         OpenAIImagesRequest steered     = sample_request();
         steered.true_cfg_scale          = 3.5;
         steered.negative_prompt         = "blurry, low quality";
@@ -2271,7 +2287,7 @@ int main() {
             return picture;
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), embeds, fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), embeds, fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
 
         const std::filesystem::path saved =
             std::filesystem::current_path() / "images" / "img-2000-1.png";
@@ -2299,7 +2315,7 @@ int main() {
             return picture;
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
 
         OpenAIImagesRequest request = sample_request();
         request.response_format     = ImageResponseFormat::Url;
@@ -2345,7 +2361,7 @@ int main() {
             return fake_picture(0x01U);
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
+        ImageGenerationService service(qwen_constants(), std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
                                        stepping, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         (void)service.generate(sample_request(), 4000);
         const auto live = service.last_job_progress();
@@ -2367,7 +2383,7 @@ int main() {
             return fake_picture(0x01U);
         };
         ImageJobStore stalled_store(8, 1 << 20);
-        ImageGenerationService stalled_service(std::make_unique<FakeRunner>(), stalled_store,
+        ImageGenerationService stalled_service(qwen_constants(), std::make_unique<FakeRunner>(), stalled_store,
                                                fixed_renderer(), fixed_provider(), fixed_dims(), stalled, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         bool threw = false;
         try {
@@ -2495,7 +2511,21 @@ int main() {
     // canvas cannot be assembled is a 400 that names its own numbers, not a job that yields the card and
     // then dies inside the attention Op with a 500. 2048x2048 is 16384 target tokens, so 4096 prompt
     // rows sit exactly on the 20480 ceiling (admitted) and 4097 is the first refusal.
+    //
+    // The service admits on the FAMILY's joint_max_tokens and counts a canvas on the family's downscale,
+    // so both boundary row counts are computed from that contract here rather than written down: the
+    // admitted prompt is the ceiling less exactly what the asked canvas costs, and the first refusal is
+    // one row more. For the shipped family that is the 4096/4097 the deployed engine produced.
     {
+        const std::size_t downscale = qwen_constants().spatial_downscale;
+        const std::size_t asked_canvas_tokens = (2048U / downscale) * (2048U / downscale);
+        const std::size_t ceiling_rows        = qwen_constants().joint_max_tokens - asked_canvas_tokens;
+        // The smallest canvas the snap can produce is one grid step on a side, and a prompt that leaves
+        // the target one token short of it cannot be carried by any canvas.
+        const std::size_t grid_step_tokens =
+            (image_latent_grid_px(qwen_constants().spatial_downscale) / downscale) *
+            (image_latent_grid_px(qwen_constants().spatial_downscale) / downscale);
+        const std::size_t hopeless_rows = qwen_constants().joint_max_tokens - grid_step_tokens + 1U;
         const auto rows_renderer = [](std::size_t rows) {
             return [rows](const std::string&) {
                 TowerPrompt rendered;
@@ -2513,7 +2543,7 @@ int main() {
         ImageJobStore store(8, 1 << 20);
         auto at_ceiling = std::make_unique<FakeRunner>();
         FakeRunner& ceiling_runner = *at_ceiling;
-        ImageGenerationService at_limit(std::move(at_ceiling), store, rows_renderer(4096),
+        ImageGenerationService at_limit(qwen_constants(), std::move(at_ceiling), store, rows_renderer(ceiling_rows),
                                         fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         check(!attempt([&] { return at_limit.generate(big_canvas(), 1000); }).threw,
               "a joint sequence of exactly the ceiling is served");
@@ -2522,7 +2552,7 @@ int main() {
         ImageJobStore refused_store(8, 1 << 20);
         auto over = std::make_unique<FakeRunner>();
         FakeRunner& over_runner = *over;
-        ImageGenerationService past_limit(std::move(over), refused_store, rows_renderer(4097),
+        ImageGenerationService past_limit(qwen_constants(), std::move(over), refused_store, rows_renderer(ceiling_rows + 1U),
                                           fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto outcome = attempt([&] { return past_limit.generate(big_canvas(), 1000); });
         check(outcome.threw && outcome.status == 400 && outcome.code == "image_prompt_too_long",
@@ -2542,11 +2572,11 @@ int main() {
               "and never offers back the canvas it just refused");
 
         // When the rows alone overflow the ceiling, no canvas helps and "a smaller size" is a lie that
-        // costs the caller another round. 20477 rows leave 3 tokens for the target, and the smallest
-        // canvas there is -- 32x32 -- costs 4.
+        // costs the caller another round. hopeless_rows is that prompt: the family's ceiling less one
+        // token of what its smallest canvas costs, so the target is left with 3 of the 4 a 32x32 needs.
         ImageJobStore hopeless_store(8, 1 << 20);
-        ImageGenerationService hopeless(std::make_unique<FakeRunner>(), hopeless_store,
-                                        rows_renderer(20477), fixed_provider(), fixed_dims(),
+        ImageGenerationService hopeless(qwen_constants(), std::make_unique<FakeRunner>(), hopeless_store,
+                                        rows_renderer(hopeless_rows), fixed_provider(), fixed_dims(),
                                         fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
         const auto hopeless_outcome = attempt([&] { return hopeless.generate(big_canvas(), 1000); });
         check(hopeless_outcome.threw && hopeless_outcome.code == "image_prompt_too_long" &&

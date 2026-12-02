@@ -53,9 +53,31 @@ httplib::Server::HandlerResponse handle_unrendered_http_error(const ServeOptions
 // This is a documented Infernix extension, not an OpenAI or Anthropic object; clients are free to
 // ignore it. `image_model_id` is empty when the image pipeline is not attached, which reports the
 // image surface as absent rather than as an endpoint that always answers 503.
-[[nodiscard]] std::string make_capabilities_json(const ServeOptions& options,
-                                                 std::string_view chat_model_id,
-                                                 std::string_view image_model_id);
+// `constants` is the selected family's advertised contract, and it is what the image blocks publish
+// their limits from -- the document has no image number of its own. It is threaded in from the caller
+// that owns the family (HttpServer, from the attached image service), never chosen here: a caller with
+// no image lane passes an id that is empty, and then no block reads a number at all.
+[[nodiscard]] std::string make_capabilities_json(
+    const ServeOptions& options, std::string_view chat_model_id, std::string_view image_model_id,
+    const infernix::image::FamilyConstants& constants);
+
+// POST /v1/images/generations and POST /v1/images/edits in a process that has no image pipeline: the
+// documented 503 image_generation_not_configured, and the operator's record of it. This is the route's
+// FIRST answer -- before the body is parsed and before the model gate -- and it takes no request at all:
+// the request is the thing this process cannot serve, so nothing of it is consulted, and the signature is
+// the proof. It reads no FamilyConstants either, because a process with no attached pipeline has no
+// family and the parsers validate against the contract they are handed: a body that reached them on such
+// a process would be measured against a contract of zeros -- a grid of 0, a dimension range of [0, 0] --
+// which is an integer division by zero in the size gate, not a 503.
+//
+// The record is the route's own facts (source, protocol, outcome, stage, code, message, status) and
+// nothing else. The request fields -- model, size, steps, seed, reference count -- belong to the parser
+// that settles them, and no parser runs on this path: filling them from the raw body would put a second,
+// lenient reading of the request beside the one authoritative reading, for a request the process refused
+// on its configuration alone. The answer is the same 503 for every body, a malformed one included,
+// because what this process can serve does not depend on what the request asked for.
+void write_image_not_configured(httplib::Response& res, std::string_view route,
+                                JsonlRequestLog& log);
 
 // Anthropic SDKs append /v1/<endpoint> to their base URL, so a client given the OpenAI-style base
 // URL that already ends in /v1 requests /v1/v1/<endpoint>. Every API route also answers there:
@@ -76,8 +98,20 @@ public:
     bool bind();
     void attach(GenerationService& service);
     // The synchronous image route serves 503 image_generation_not_configured until this is called
-    // (serve started without --image-artifact, or the pipeline is still incomplete).
+    // (serve started without --image-artifact, or the pipeline is still incomplete). The attached
+    // service is also where this server's advertised image limits come from: it was built with the
+    // selected family's contract, and attach_images is the one moment that contract is known.
     void attach_images(ImageGenerationService& images);
+
+    // The contract attach_images took in with the service: the selected family's advertised limits, as
+    // /v1/capabilities publishes them and as the chat tool's schema quotes them to the model. A server
+    // that attached no image service has no family, so this is an all-zero contract -- which nothing
+    // reads, because with no image model every block that quotes a limit is the null block -- and no
+    // family is ever chosen on a server's behalf.
+    [[nodiscard]] const infernix::image::FamilyConstants& family_constants() const noexcept {
+        static const infernix::image::FamilyConstants k_no_family{};
+        return family_constants_ != nullptr ? *family_constants_ : k_no_family;
+    }
     // Returns once stop() or an Engine-wide failure (engine_failed()) ends the accept loop.
     bool listen();
     // Whether listen() returned because the Engine failed: it then answers nothing but errors
@@ -170,6 +204,10 @@ private:
 
     GenerationService* service_ = nullptr;
     ImageGenerationService* images_ = nullptr;
+    // The attached service's family contract, set by attach_images from the service that owns it. A
+    // pointer to a member of that service, which outlives the server's routes by construction: the lane
+    // is attached once at startup and the service is never destroyed under a running server.
+    const infernix::image::FamilyConstants* family_constants_ = nullptr;
     ServeOptions options_;
     std::string public_model_id_;
     infernix::ModelMetadata model_metadata_;

@@ -40,7 +40,12 @@ class ChatImageHook {
 public:
     ChatImageHook(HttpServer& server, const ServeOptions& options, const httplib::Request& req,
                   std::string_view route_label, std::uint64_t req_id, const ChatImageDoors& doors)
-        : image_model_(server.image_model_id()), url_base_(artifact_url_base(req, options)),
+        : image_model_(server.image_model_id()),
+          // The contract the tool this request is offered was built from, read from the server the
+          // pipeline is attached to: the schema the model sees and the parser the model's arguments go
+          // through are measured by the one family this process serves.
+          family_(server.family_constants()),
+          url_base_(artifact_url_base(req, options)),
           route_label_(route_label), req_id_(req_id), doors_(doors) {}
 
     // The tool's pictures go through the same witness the images route uses -- one door, one record --
@@ -74,6 +79,11 @@ public:
     }
 
     [[nodiscard]] const std::string& image_model_id() const noexcept { return image_model_; }
+    // The selected family's advertised contract: the schema's two numbers, and the limits every
+    // argument set of every round is parsed against.
+    [[nodiscard]] const infernix::image::FamilyConstants& family_constants() const noexcept {
+        return family_;
+    }
     // Named for what it holds, not after the free `artifact_url_base(req, options)` this hook was built
     // with, which the constructor still calls below.
     [[nodiscard]] const std::string& url_base() const noexcept { return url_base_; }
@@ -82,6 +92,7 @@ private:
     // The image resource's public id, read from the server this request belongs to: the hidden tool is
     // offered under it, exactly as the handlers read it before it was a member here.
     std::string image_model_;
+    const infernix::image::FamilyConstants family_;
     std::string url_base_;
     // The handler's own word for the protocol the picture was asked on, kept as it arrived.
     std::string route_label_;
@@ -109,8 +120,11 @@ make_chat_image_hook(HttpServer& server, const httplib::Request& req, std::strin
 void inject_chat_image_tool(const std::shared_ptr<ChatImageHook>& hook,
                             GenerationRequest& request) {
     // The handler asks unconditionally; a null hook is the lane's own answer that this process has no
-    // image pipeline, which is what `image_pipeline_configured` said when the handler computed it.
-    append_chat_image_tool(request, hook != nullptr);
+    // image pipeline, which is what `image_pipeline_configured` said when the handler computed it. No
+    // pipeline means no tool, and a server with no pipeline has no family to name -- the contract is
+    // only ever read from the hook that the attached pipeline produced.
+    if (hook == nullptr) { return; }
+    append_chat_image_tool(request, true, hook->family_constants());
 }
 
 bool chat_image_round_needed(const std::shared_ptr<ChatImageHook>& hook,
@@ -147,7 +161,7 @@ ChatImageRounds run_chat_image_rounds(const ChatImageHook& hook, GenerationReque
     // The segment's calls follow its generation: the hidden image call of the
     // round before is no longer part of this one.
     return run_chat_image_rounds(request, std::move(answer), hook.image_model_id(),
-                                 hook.url_base(), unix_time_now(),
+                                 hook.family_constants(), hook.url_base(), unix_time_now(),
                                  [&hook](const OpenAIImagesRequest& image_request) {
                                      return hook.draw(image_request);
                                  },

@@ -31,6 +31,10 @@ set_tests_properties(infernix_dit_adaln_test PROPERTIES SKIP_RETURN_CODE 77)
 # One joint-sequence ceiling, shared by the image ops, /v1/capabilities and the chat tool
 # schema. Host-only: the ops' token check runs before any device work is enqueued, so the
 # refusals need no CUDA device and the suite must never skip.
+# The two serving places now quote the shipped family's FamilyConstants, so the suite names the family
+# target too, whose header returns std::expected and is compiled per target at C++23 (the CUDA lane
+# stays at C++20).
 infernix_add_test(infernix_image_joint_limits_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_joint_limits.cpp"
-  LIBRARIES infernix_ops infernix_serve)
+  LIBRARIES infernix_ops infernix_serve infernix_image_plugin)
+target_compile_features(infernix_image_joint_limits_test PRIVATE cxx_std_23)

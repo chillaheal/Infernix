@@ -181,8 +181,11 @@ EnhancerAnswer validate_enhancer_answer(const RequestJson& reply,
     return answer;
 }
 
-PromptEnhancer::PromptEnhancer(std::string base_url, const std::chrono::milliseconds timeout)
-    : base_url_(std::move(base_url)), timeout_(timeout) {}
+PromptEnhancer::PromptEnhancer(std::string base_url, const std::chrono::milliseconds timeout,
+                               std::string_view prompt_enhancer_model)
+    : base_url_(std::move(base_url)),
+      timeout_(timeout),
+      prompt_enhancer_model_(prompt_enhancer_model) {}
 
 namespace {
 // Split "http://host:port" (or a bare "host:port") into the two parts httplib::Client wants. A URL
@@ -314,10 +317,17 @@ bool PromptEnhancer::healthy() const {
 
 RequestJson PromptEnhancer::post(const char* path, const RequestJson& body) const {
     if (!configured()) {
-        enhancer_unavailable("this build has no prompt enhancer configured; the family's is " +
-                             std::string(kImagePromptEnhancerModel) +
-                             ", and in its absence the client writes the instruction itself (see GET "
-                             "/v1/capabilities image_edit.instruction)");
+        // The model named here is the selected family's, carried in at construction -- the same name
+        // /v1/capabilities publishes for this process, so the refusal and the document cannot point at
+        // two rewriters. A family that ships none is told it has none, in the same words that say what
+        // to do about it.
+        std::string message = "this build has no prompt enhancer configured";
+        if (!prompt_enhancer_model_.empty()) {
+            message += "; the family's is " + prompt_enhancer_model_;
+        }
+        message += ", and in its absence the client writes the instruction itself (see GET "
+                   "/v1/capabilities image_edit.instruction)";
+        enhancer_unavailable(std::move(message));
     }
     const Endpoint endpoint = split_endpoint(base_url_);
     httplib::Client client(endpoint.host, endpoint.port);

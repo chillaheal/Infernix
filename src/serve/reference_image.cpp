@@ -27,8 +27,11 @@ namespace md = media::decode;
 // output_resolution^2 area (1024 default) regardless of the requested output size.
 constexpr double kReferenceTargetArea = 1024.0 * 1024.0;
 
-// The 32-snap itself is serve::snap_to_32 (openai_images.h): the reference plane and the output
-// canvas are the same rounding of the same calculate_dimensions, so they share one implementation.
+// The snap itself is serve::snap_to_latent (openai_images.h): the reference plane and the output
+// canvas are the same rounding of the same calculate_dimensions, on the same lattice, so they share one
+// implementation -- and the lattice is the selected family's, which is why the grid arrives as this
+// module's argument. For the shipped family it is 32, and everything below that quotes a 32 (the
+// {1, h/16, w/16} patch grid, the plane the device ledger bills) is that family's measured geometry.
 
 } // namespace (the geometry constants above stay internal)
 
@@ -324,7 +327,8 @@ std::vector<std::uint8_t> composite_rgba_over_white(const std::uint8_t* rgba, st
     return out;
 }
 
-ReferencePlanes prepare_reference_planes(const std::string& payload) {
+ReferencePlanes prepare_reference_planes(const std::string& payload,
+                                         std::uint32_t spatial_downscale) {
     std::vector<std::uint8_t> bytes = base64_decode(payload);
     if (bytes.size() > kMaximumImageInputBytes) {
         throw std::invalid_argument("the decoded reference image exceeds the size limit");
@@ -350,11 +354,18 @@ ReferencePlanes prepare_reference_planes(const std::string& payload) {
         throw std::invalid_argument("the reference image has no pixels");
     }
 
-    const int target_w = snap_to_32(std::sqrt(kReferenceTargetArea *
-                                              static_cast<double>(rgba.width) / rgba.height));
-    const int target_h = snap_to_32(std::sqrt(kReferenceTargetArea *
-                                              static_cast<double>(rgba.height) / rgba.width));
-    if (target_w < 32 || target_h < 32) {
+    // Both sides go through the one snap the canvas uses, on the family's grid: the plane the VAE is
+    // fed and the picture drawn from it have to be tileable by the same latent lattice. The gate below
+    // is the same one the canvas has -- a snapped side has to clear a whole grid step -- measured
+    // against that grid.
+    const int grid = static_cast<int>(image_latent_grid_px(spatial_downscale));
+    const int target_w = snap_to_latent(std::sqrt(kReferenceTargetArea *
+                                                  static_cast<double>(rgba.width) / rgba.height),
+                                        spatial_downscale);
+    const int target_h = snap_to_latent(std::sqrt(kReferenceTargetArea *
+                                                  static_cast<double>(rgba.height) / rgba.width),
+                                        spatial_downscale);
+    if (target_w < grid || target_h < grid) {
         throw std::invalid_argument("the reference image aspect ratio is too extreme");
     }
 
@@ -410,8 +421,9 @@ ReferencePlanes prepare_reference_planes(const std::string& payload) {
     return out;
 }
 
-ReferencePixels prepare_reference_image(const std::string& payload) {
-    return prepare_reference_planes(payload).vae;
+ReferencePixels prepare_reference_image(const std::string& payload,
+                                        std::uint32_t spatial_downscale) {
+    return prepare_reference_planes(payload, spatial_downscale).vae;
 }
 
 } // namespace infernix::serve

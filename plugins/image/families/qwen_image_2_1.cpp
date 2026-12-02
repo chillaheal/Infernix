@@ -25,7 +25,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -334,26 +336,97 @@ execute_qwen_image_2_1(const PreparedJob& job, void* image_stream,
     }
 }
 
-// The shipped numbers, copied from the values the route advertises today: the canvas defaults and the
-// wire ranges in src/serve/openai_images.h (:43-51, :93-94, :110, :123-124, :131, :147, :180-181), the
-// joint ceiling in infernix/ops/image_joint_limits.h, and the latent geometry the checkpoint's own
-// vae/config.json declares (z_dim 64, scale_factor_spatial 16 -- the same pair read_vae_topology
-// adopts from a live artifact and check_vae_topology verifies against every bound decoder weight).
+// The family's pixels-per-latent-row, named so that the guard under it and the contract over it are one
+// reading of it: this is the checkpoint's own vae/config.json scale_factor_spatial, the same value
+// read_vae_topology adopts from a live artifact and check_vae_topology verifies against every bound
+// decoder weight.
+constexpr std::uint32_t kSpatialDownscale = 16u;
+// The DiT's 2x2 latent packing -- the same factor the serving layer names kDiTLatentPatchMerge, whose own
+// header's static_assert(image_latent_grid_px(16U) == 32U) is what ties that factor to the artifact's
+// packing. Spelled here as the guard's divisor only: the grid's ONE definition stays the serving layer's.
+constexpr std::uint32_t kDiTLatentPatchMerge = 2u;
+// The grid a side is snapped to and taken modulo, computed as the serving layer computes it.
+constexpr std::uint32_t kLatentGridPx = kSpatialDownscale * kDiTLatentPatchMerge;
+
+// The one guard on the number the route divides by, and it is compile time. The serving layer snaps a
+// side to, and takes a side modulo, this grid. A grid of ZERO would put "0 % 0" in the request path -- an
+// integer division by zero in the server, caused by a client's body -- and the route cannot check it at
+// run time: the grid is a family fact, not a per-request one, and the process with no image lane has no
+// contract to check at all (it answers 503 before it reads a request, which is why that gate is a
+// function of nothing). So the shipped family's own declaration proves it, over the exact non-wrapping
+// condition, with no runtime guard anywhere.
+static_assert(kSpatialDownscale != 0u &&
+                  kSpatialDownscale <= std::numeric_limits<std::uint32_t>::max() / kDiTLatentPatchMerge,
+              "the shipped family's declared pixels-per-latent-row is non-zero and small enough that the "
+              "grid cannot wrap to zero: a family that declares a 0 downscale, or one large enough for "
+              "spatial_downscale * 2 to wrap, is refused at compile time and never reaches a request");
+static_assert(kLatentGridPx != 0u,
+              "the shipped family's latent grid -- spatial_downscale times the DiT's 2x2 latent packing, "
+              "the divisor every side is snapped to and taken modulo by in the serving layer's size gate "
+              "-- is non-zero, so no request can ever divide by it");
+
+// The shipped family's advertised request limits, and the reason each number says what it says. The
+// protocol keeps no copy of any of them: these fields are what src/serve/openai_images.h's parsers
+// validate a request against, what /v1/capabilities publishes, what the chat tool this server injects
+// quotes to the model, and what the service admits a job on -- one object, read by all four, so the
+// client's document, the model's schema and the route's refusals cannot describe three families.
 const FamilyConstants kQwenImage21Constants{
+    // The canvas a request with no size, no ratio and no reference gets: the deployment's working
+    // square, published as canvas.default_without_reference.
     /*default_width=*/768,
     /*default_height=*/768,
     /*default_steps=*/40,
+    // Inclusive range for a requested image dimension (pixels). The floor is the snap grid itself: a
+    // side shorter than one latent patch is not a picture the geometry can tile.
     /*minimum_dimension=*/32,
     /*maximum_dimension=*/2048,
+    // Inclusive range for the denoise-step count (num_inference_steps == the number of DiT forwards).
+    // The floor is 2, not 1: the resolution-dependent schedule (build_schedule) divides by (steps - 1)
+    // and is defined only for two or more steps. The ceiling bounds one request's wall-clock/interlude
+    // hold so a client cannot pin the shared LLM's VRAM for an unbounded run.
     /*minimum_steps=*/2,
     /*maximum_steps=*/100,
+    // Inclusive range for the true-CFG guidance scale. 1.0 means off: one DiT forward per step, the
+    // route certified before CFG existed. Above 1 each step also runs the negative prompt and the
+    // velocity becomes neg + scale * (cond - neg), so the wall clock of a step roughly doubles. The
+    // floor is the one line, read by the parser that requires the negative prompt above it and by the
+    // service that runs the second forward above it.
     /*minimum_cfg_scale=*/1.0,
     /*maximum_cfg_scale=*/20.0,
+    // How many references one request may carry. The family allows up to 10, and every one of them
+    // conditions the same forward, so this is a route policy and not a model limit. What really bounds
+    // it is measured per request, not here: each reference costs 4 * its vision tokens of joint sequence
+    // (models/qwen_image/joint_layout.h joint_token_count, admitted against the ceiling below before any
+    // VRAM is yielded) plus its latent tokens in the reservation (image_device_need.h: all_img ==
+    // ref_tokens + target). Four 1024^2-area references reach roughly half the joint ceiling with room
+    // left for the instruction and a CFG pass; a fifth, or any set that does not fit, is the admission's
+    // refusal -- never a silent drop. The joint attention, the rope walk and the host template were built
+    // for N from the start (build_joint_layout scatters the blocks in order, render_ti2i_template loops
+    // image_count, expand_image_pads takes tokens_per_image); it was the serve plumbing that held one of
+    // each.
     /*maximum_references=*/4,
+    // The area an aspect-only request is filled to. This is a DEPLOYMENT policy, not a request semantic:
+    // 768^2 is the canvas the interlude yield on this card affords (1024^2 OOM'd it), and it keeps the
+    // joint sequence roughly token-neutral however the canvas is rotated -- `ratio_follow` turns a
+    // landscape into a portrait, it does not make it bigger. Raising it is P14, which also has to raise
+    // the joint-attention token ceiling and add VAE tiling; it is not a constant change on its own.
     /*canvas_target_area=*/768.0 * 768.0,
+    // The latent geometry the checkpoint's own vae/config.json declares: z_dim 64 and
+    // scale_factor_spatial 16, the same pair read_vae_topology adopts from a live artifact and
+    // check_vae_topology verifies against every bound decoder weight. The serving layer snaps a side to
+    // spatial_downscale * the DiT's 2x2 latent packing (serve::image_latent_grid_px), which for this
+    // family is the 32-px grid models/qwen_image/image_device_need.h restates as kReferenceSnapGridPx.
     /*latent_channels=*/64,
-    /*spatial_downscale=*/16,
+    /*spatial_downscale=*/kSpatialDownscale,
+    // The one attention sequence the DiT serves: the text rows, the reference pads and the canvas tokens
+    // together. Published as canvas.joint_sequence.ceiling_tokens, quoted into the chat tool's schema,
+    // and refused over by the admission -- one number, so a client that sized itself to the document is
+    // sized to the op.
     /*joint_max_tokens=*/static_cast<std::uint32_t>(infernix::ops::kImageJointMaxTokens),
+    // The enhancer this family's prompt_enhance parameter names: a SEPARATE shipped checkpoint, run by
+    // the sidecar serve's --image-prompt-enhancer-url points at. One string, so the refusal, the
+    // capability block and the docs cannot disagree about what is missing. A family that ships no
+    // rewriter leaves this empty, and the route then refuses a request that asked for one.
     /*prompt_enhancer_model=*/"Qwen/Qwen-Image-2.1-PE-I2I",
 };
 
@@ -368,6 +441,14 @@ const ImageFamily& qwen_image_2_1_family() {
         /*execute=*/&execute_qwen_image_2_1,
     };
     return family;
+}
+
+// The plain-data half of the same one switch, for the C++20 serving layer that publishes and enforces
+// these limits (see infernix/image/family.h): the contract of the family the operator named, reached
+// through image_family_for, so there is no second route to a family and no contract that was not
+// chosen. A family is never selected on a caller's behalf here.
+const FamilyConstants& family_constants_for(ImageFamilyKind kind) noexcept {
+    return image_family_for(kind).constants;
 }
 
 } // namespace infernix::image

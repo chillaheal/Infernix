@@ -1,11 +1,15 @@
 // One joint-sequence ceiling, observable from the three places that must never disagree: the image
 // ops' own ceiling check (it must refuse above the shared number and admit up to it), /v1/capabilities,
 // and the chat tool schema the model reads. Public behaviour only -- no mirror of the validation code.
+// The two serving places quote the selected family's FamilyConstants, so the suite ties the family's
+// number to the ops' as well: an agreement between serve and the model, over a limit nothing enforces,
+// is not agreement with the code that refuses the job.
 // IMAGE_JOINT_LIMITS_TEST: PASS
 #include "infernix/ops/image_joint_limits.h"
 #include "infernix/ops/attn_dit_joint.h"
 #include "infernix/ops/rope_c64.h"
 #include "infernix/ops/dit_adaln.h"
+#include "infernix/image/family.h"
 #include "serve/chat_image_tool.h"
 #include "serve/http_server.h"
 #include "serve/serve_options.h"
@@ -196,12 +200,21 @@ int main() {
               name + " admits a sequence one under the ceiling, refusing only past the joint check");
     }
 
-    const std::string ceiling = std::to_string(kCeiling);
-    check(infernix::serve::make_chat_image_tool_definition().input_schema_json.find(ceiling) !=
+    // The two publishers above are the serving surface, and the serving surface quotes the SELECTED
+    // FAMILY for its limits (src/serve/openai_images.h owns no numbers of its own). So the invariant is
+    // two-fold here: the publishers must quote the family, and the family must carry the ops' number --
+    // a family whose contract named a different ceiling would advertise one limit and enforce another,
+    // which is exactly the drift this suite exists to catch.
+    const infernix::image::FamilyConstants& family =
+        infernix::image::qwen_image_2_1_family().constants;
+    check(static_cast<std::int32_t>(family.joint_max_tokens) == kCeiling,
+          "the shipped family's contract carries the ops' ceiling");
+    const std::string ceiling = std::to_string(family.joint_max_tokens);
+    check(infernix::serve::make_chat_image_tool_definition(family).input_schema_json.find(ceiling) !=
               std::string::npos,
           "the tool schema the model reads names the shared ceiling");
     const std::string capabilities = infernix::serve::make_capabilities_json(
-        infernix::serve::ServeOptions{}, "chat-model", "image-model");
+        infernix::serve::ServeOptions{}, "chat-model", "image-model", family);
     check(capabilities.find("\"ceiling_tokens\":" + ceiling) != std::string::npos,
           "/v1/capabilities publishes the same ceiling");
 

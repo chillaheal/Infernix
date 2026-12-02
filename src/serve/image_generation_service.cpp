@@ -217,17 +217,19 @@ enum class AutoWish : std::uint8_t { Rewrite, SkipNoReference, SkipAlreadyRewrit
 // build_joint_layout pinned by a host test), and of those three terms only the target is the canvas: the
 // rendered rows and the reference's vision tokens are fixed by this request. So the ask minus the target
 // is what the canvas has to leave room for, and the largest canvas that fits is the asked one shrunk
-// until its token count does -- longer side first, one 32 grid step at a time, never below one step,
-// which keeps the aspect the client chose instead of trading it for a square.
+// until its token count does -- longer side first, one grid step at a time, never below one step, which
+// keeps the aspect the client chose instead of trading it for a square. The step is the family's grid
+// (image_latent_grid_px), passed in: this walk may only ever land a canvas on the lattice the family's
+// latent geometry can tile, which is the same reason the parser's size gate reads the contract.
 //
 // This exists because a refusal that says only "too long" sends the caller away to guess. Measured on
 // the deployed engine: an edit asked for 2048x2048, was refused five rounds running with a message that
 // named both numbers and no size, and only on the sixth did the model find 1536 by itself. Naming the
 // size is the difference between one round and six.
 [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> largest_fitting_canvas(
-    std::uint32_t width_px, std::uint32_t height_px, const long long target_budget) noexcept
+    std::uint32_t width_px, std::uint32_t height_px, const long long target_budget,
+    std::uint32_t step) noexcept
 {
-    constexpr std::uint32_t step = qi::ImageGeometry::multiple_of();
     const auto tokens = [](const std::uint32_t w, const std::uint32_t h) {
         return static_cast<long long>(qi::ImageGeometry::derive(h, w).tokens);
     };
@@ -780,7 +782,8 @@ void GeneratedImageRetention::run_loop() {
     }
 }
 
-ImageGenerationService::ImageGenerationService(std::unique_ptr<ImageInterludeRunner> runner,
+ImageGenerationService::ImageGenerationService(const infernix::image::FamilyConstants& family,
+                                               std::unique_ptr<ImageInterludeRunner> runner,
                                                ImageJobStore& store,
                                                PromptRendererProvider prompt_renderer,
                                                PromptEmbedsProvider prompt_embeds,
@@ -801,6 +804,7 @@ ImageGenerationService::ImageGenerationService(std::unique_ptr<ImageInterludeRun
       resident_ledger_(std::move(resident_ledger)),
       reference_prompt_renderer_(std::move(reference_prompt_renderer)),
       job_executor_(std::move(job_executor)),
+      family_(family),
       enhancer_(std::move(enhancer)) {}
 
 namespace {
@@ -1084,15 +1088,20 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     if (enhance) { enhancer_up = enhancer_ != nullptr && enhancer_->healthy(); }
     if (enhance && !enhancer_up) {
         if (!auto_mode) {
-            throw ApiException{ApiError{503, "server_error",
-                                        std::string("this build has no prompt enhancer running; the "
-                                                    "family's is ") +
-                                            std::string(kImagePromptEnhancerModel) +
-                                            " (serve --image-prompt-enhancer-url, see "
-                                            "tools/prompt_enhancer/pe_worker.py), and in its absence "
-                                            "the client writes the instruction itself (see GET "
-                                            "/v1/capabilities image_edit.instruction)",
-                                    "prompt_enhance", "image_prompt_enhancer_unavailable"}};
+            // The enhancer this refusal names is the selected family's, read from the same field
+            // /v1/capabilities publishes under image_edit.prompt_enhancer.model: the client that was
+            // told a rewriter exists and the client refused for want of one are told about the same
+            // model. A family that declares none has no sidecar to point the route at, and the refusal
+            // says it has none rather than naming a model no such family ships.
+            std::string message = "this build has no prompt enhancer running";
+            if (!family_.prompt_enhancer_model.empty()) {
+                message += "; the family's is " + std::string(family_.prompt_enhancer_model);
+            }
+            message += " (serve --image-prompt-enhancer-url, see tools/prompt_enhancer/pe_worker.py), "
+                       "and in its absence the client writes the instruction itself (see GET "
+                       "/v1/capabilities image_edit.instruction)";
+            throw ApiException{ApiError{503, "server_error", std::move(message), "prompt_enhance",
+                                        "image_prompt_enhancer_unavailable"}};
         }
         enhance          = false;
         enhancer_outcome = EnhancerOutcome::SkippedNoRewriter;
@@ -1241,7 +1250,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
         // limits, which is both a leak and noise to a client that only wants to know its picture was
         // bad. The CODE distinguishes the cases a caller can act on.
         try {
-            planes.push_back(prepare_reference_planes(payload));
+            planes.push_back(prepare_reference_planes(payload, family_.spatial_downscale));
         } catch (const md::Error& error) {
             throw ApiException{ApiError{400, "invalid_request_error",
                                         error.kind() == md::ErrorKind::BudgetExceeded
@@ -1260,7 +1269,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     }
 
     // The canvas, decided once and here: an edit that named no size follows its reference's aspect
-    // (openai_images.h resolve_canvas_geometry), filled to the deployment's configured area. The
+    // (openai_images.h resolve_canvas_geometry), filled to the family's working area. The
     // reference it follows is the picture decoded just above, so the grid an edit is sampled onto and
     // the picture conditioning it cannot disagree -- a fixed square default used to make a portrait
     // reference generate a square, which is a conditioning mismatch the model was never trained on.
@@ -1279,7 +1288,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     resolve_canvas_geometry(effective,
                             followed < planes.size() ? planes[followed].source_width_px : 0U,
                             followed < planes.size() ? planes[followed].source_height_px : 0U,
-                            effective.width, effective.height);
+                            effective.width, effective.height, family_);
 
     // Admission, entirely before the LLM is touched. The reference's geometry comes first because the
     // prompt the admission sizes on is the one that carries the reference: the ti2i template with every
@@ -1355,16 +1364,20 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     };
     const TowerPrompt prompt = render(effective.prompt);
     const TowerPrompt negative_prompt =
-        request.true_cfg_scale > kMinimumImageCFGScale ? render(effective.negative_prompt)
-                                                      : TowerPrompt{};
+        request.true_cfg_scale > family_.minimum_cfg_scale ? render(effective.negative_prompt)
+                                                          : TowerPrompt{};
 
     // The joint sequence's LENGTH is a host fact once the prompt is rendered, so it is admitted here
     // and not discovered by the attention Op inside the interlude: every text row is one position and
     // every image slot four (models/qwen_image/joint_layout.h), and the Op refuses a sequence longer
-    // than ops::kImageJointMaxTokens. A request over that is the client's -- its prompt, its canvas --
-    // and it gets the numbers and a 400 before the LLM is quiesced, instead of a job that yields the
-    // card, throws and comes back a 500. The CFG negative pass is its own joint sequence over the SAME
-    // references, so its rows are admitted on their own count.
+    // than the family's ceiling -- the same field /v1/capabilities publishes under
+    // canvas.joint_sequence.ceiling_tokens and the chat tool's schema quotes to the model, so the
+    // number a client was told and the number this gate refuses on are one number. A request over it is
+    // the client's -- its prompt, its canvas -- and it gets the numbers and a 400 before the LLM is
+    // quiesced, instead of a job that yields the card, throws and comes back a 500. The CFG negative
+    // pass is its own joint sequence over the SAME references, so its rows are admitted on their own
+    // count.
+    const long long joint_ceiling = static_cast<long long>(family_.joint_max_tokens);
     const qi::ImageGeometry canvas = qi::ImageGeometry::derive(effective.height, effective.width);
     const std::pair<const char*, std::size_t> lanes[] = {
         {"prompt", prompt.tokens()}, {"negative prompt", negative_prompt.tokens()}};
@@ -1372,7 +1385,7 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
         const long long joint = qi::joint_token_count(static_cast<long long>(rows),
                                                       static_cast<long long>(vision_tokens),
                                                       static_cast<long long>(canvas.tokens));
-        if (joint > ops::kImageJointMaxTokens) {
+        if (joint > joint_ceiling) {
             // What the canvas may cost is the ceiling minus everything the request already fixed: the
             // joint count without the target term, taken from the same call that produced `joint` so the
             // two can never drift apart. Then name the biggest canvas that fits -- or, when not even the
@@ -1380,14 +1393,14 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
             // sending the caller to shrink a canvas that was never the problem.
             const long long overhead = joint - static_cast<long long>(canvas.tokens);
             const auto [fit_w, fit_h] =
-                largest_fitting_canvas(effective.width, effective.height,
-                                       ops::kImageJointMaxTokens - overhead);
+                largest_fitting_canvas(effective.width, effective.height, joint_ceiling - overhead,
+                                       image_latent_grid_px(family_.spatial_downscale));
             const std::string advice =
                 qi::joint_token_count(static_cast<long long>(rows),
                                       static_cast<long long>(vision_tokens),
                                       static_cast<long long>(
                                           qi::ImageGeometry::derive(fit_h, fit_w).tokens)) <=
-                        ops::kImageJointMaxTokens
+                        joint_ceiling
                     ? "a smaller size or a shorter " + std::string(lane) + " both work: " +
                           std::to_string(fit_w) + "x" + std::to_string(fit_h) + " fits"
                     : "no canvas fits this many " + std::string(lane) +
@@ -1396,14 +1409,14 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                 400, "invalid_request_error",
                 std::string("the ") + lane + " is too long for this canvas: it makes a joint sequence of " +
                     std::to_string(joint) + " tokens, and the model serves at most " +
-                    std::to_string(ops::kImageJointMaxTokens) + " (" + advice + ")",
+                    std::to_string(joint_ceiling) + " (" + advice + ")",
                 "prompt", "image_prompt_too_long"}};
         }
     }
 
     // What the card can hold is a function of the canvas, and the probe that answers for it is PURE --
     // no quiesce, no drain, no unmap, just the yield plan over the live pools -- so a refusal at this
-    // canvas is an invitation to ask again one 32-px step smaller rather than the end of the request.
+    // canvas is an invitation to ask again one grid step smaller rather than the end of the request.
     // Measured on the deployed engine: an edit refused here for 768x768 was 508 MiB short of the gate,
     // and its own client redrew it at 512x512 one model round later (142 s lost, then 157 s drawn) and
     // got its picture. The server can make that judgement inside the round it already has, on the same
@@ -1416,7 +1429,9 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
     // as, so a canvas settled here is the canvas that is drawn.
     const std::uint32_t asked_width  = effective.width;
     const std::uint32_t asked_height = effective.height;
-    const std::uint32_t canvas_step  = qi::ImageGeometry::multiple_of();
+    // The walk's step is the family's grid, the same lattice the parser's size gate and the canvas snap
+    // use: a canvas this code settles on is one the family's latent geometry can tile.
+    const std::uint32_t canvas_step  = image_latent_grid_px(family_.spatial_downscale);
     std::uint64_t need = 0;
     std::uint64_t peak = 0;
     ImageInterludeRunner::Fit fit{};
@@ -1628,12 +1643,12 @@ RequestJson ImageGenerationService::generate(const OpenAIImagesRequest& request,
                          const std::vector<std::uint16_t> positive =
                              edit_route ? std::vector<std::uint16_t>{} : prompt_embeds_(prompt);
                          const std::vector<std::uint16_t> negative =
-                             edit_route || request.true_cfg_scale <= kMinimumImageCFGScale
+                             edit_route || request.true_cfg_scale <= family_.minimum_cfg_scale
                                  ? std::vector<std::uint16_t>{}
                                  : prompt_embeds_(negative_prompt);
                          const EditConditioning edit{
                              edit_route ? &prompt : nullptr,
-                             (edit_route && request.true_cfg_scale > kMinimumImageCFGScale)
+                             (edit_route && request.true_cfg_scale > family_.minimum_cfg_scale)
                                  ? &negative_prompt : nullptr};
                          // `peak` is the committed reservation of the canvas this job is submitted on:
                          // the net above re-priced it at every step it walked, so the number handed down

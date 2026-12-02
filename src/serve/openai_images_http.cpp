@@ -1,10 +1,12 @@
-// POST /v1/images/generations and POST /v1/images/edits: the synchronous image routes. Wire parsing
-// and the model value-equality gate run before the ImageGenerationService, which owns the interlude,
-// the job lifecycle and the failure mapping; the response is the OpenAI images object.
+// POST /v1/images/generations and POST /v1/images/edits: the synchronous image routes. The pipeline's
+// presence is checked first, then wire parsing and the model value-equality gate run before the
+// ImageGenerationService, which owns the interlude, the job lifecycle and the failure mapping; the
+// response is the OpenAI images object.
 //
 // The two routes are one handler with one flag: they differ in exactly one rule (an edit requires its
-// reference), and everything else - parse order, the model gate, the 503 until the pipeline is
-// attached, the response shape - must not be able to drift between them. The multipart half of the
+// reference), and everything else - the 503 that stands in front of the parsing until the pipeline is
+// attached, the parse order, the model gate, the response shape - must not be able to drift between
+// them. The multipart half of the
 // edit contract is translated here, into the same JSON document the JSON route parses, so a validation
 // rule cannot exist on one wire shape and be missing from the other.
 #include "serve/http_server.h"
@@ -45,8 +47,33 @@ namespace {
 
 } // namespace
 
-RequestJson edit_body_from_multipart(const MultipartEditParts& parts) {
+void write_image_not_configured(httplib::Response& res, std::string_view route,
+                                JsonlRequestLog& log) {
+    const ApiError not_configured{.status  = 503,
+                                  .type    = "server_error",
+                                  .message = "the image pipeline is not configured",
+                                  .code    = "image_generation_not_configured"};
+    // The route's own facts, and only those: the request fields belong to the parser that settles them,
+    // and no parser runs here. See the declaration -- this answer reads no body and no contract, which is
+    // what keeps an unconfigured process's 503 from becoming a division by zero on a zero grid.
+    ImageJobLogRecord record;
+    record.source      = "images_route";
+    record.protocol    = std::string(route);
+    record.outcome     = "not_configured";
+    record.stage       = "configured";
+    record.code        = not_configured.code;
+    record.message     = not_configured.message;
+    record.http_status = not_configured.status;
+    log.write_image_job(record);
+    write_openai_error(res, not_configured);
+}
+
+RequestJson edit_body_from_multipart(const MultipartEditParts& parts,
+                                      const infernix::image::FamilyConstants& constants) {
     RequestJson body = RequestJson::object();
+    // The same cap the JSON parser enforces, measured against the same contract, in the same words:
+    // the two wire shapes of one route refuse the same requests.
+    const std::string reference_cap_text = std::to_string(constants.maximum_references);
 
     // Every reference the form carries, in the order it arrived. The two halves of a multipart body
     // are separate containers in the wire library, so the order is text parts first and then file
@@ -63,9 +90,8 @@ RequestJson edit_body_from_multipart(const MultipartEditParts& parts) {
             // Some clients post the reference as a text field holding the base64 rather than as a file.
             // It is the same picture; refusing the shape because it arrived in the other half of the
             // form would be a wire rule with no reason behind it.
-            if (references.size() >= kMaximumImageReferences) {
-                bad_request("image accepts at most " +
-                                std::to_string(kMaximumImageReferences) + " reference images",
+            if (references.size() >= constants.maximum_references) {
+                bad_request("image accepts at most " + reference_cap_text + " reference images",
                             "image", "image_count_invalid");
             }
             references.push_back(value);
@@ -107,9 +133,8 @@ RequestJson edit_body_from_multipart(const MultipartEditParts& parts) {
         if (name != "image") {
             bad_request("unsupported file field: " + name, name, "image_unsupported_file_field");
         }
-        if (references.size() >= kMaximumImageReferences) {
-            bad_request("image accepts at most " +
-                            std::to_string(kMaximumImageReferences) + " reference images",
+        if (references.size() >= constants.maximum_references) {
+            bad_request("image accepts at most " + reference_cap_text + " reference images",
                         "image", "image_count_invalid");
         }
         references.push_back(bytes_to_base64(bytes));
@@ -218,8 +243,20 @@ void HttpServer::handle_images_edits(const httplib::Request& req, httplib::Respo
 
 void HttpServer::handle_images(const httplib::Request& req, httplib::Response& res,
                                bool require_reference) {
-    OpenAIImagesRequest request;
     const std::string_view route = require_reference ? "/v1/images/edits" : "/v1/images/generations";
+    // The unconfigured answer is FIRST: before the body is parsed, before the model gate, and reading
+    // neither the request nor a contract. The parsers below validate against the family this process
+    // serves, and a process that attached no pipeline has none: the all-zero contract
+    // HttpServer::family_constants() hands back would put a 0-wide lattice and a [0, 0] dimension range
+    // in front of the size gate, where a side of 0 passes the range and is then taken modulo the grid --
+    // an integer division by zero in the request path, where the documented answer is the 503. It stays
+    // the 503 for every body, a malformed one and a wrong model name included: what this process can
+    // serve is a fact about the process.
+    if (images_ == nullptr) {
+        write_image_not_configured(res, route, request_jsonl_);
+        return;
+    }
+    OpenAIImagesRequest request;
     try {
         if (require_reference && req.is_multipart_form_data()) {
             MultipartEditParts parts;
@@ -229,11 +266,14 @@ void HttpServer::handle_images(const httplib::Request& req, httplib::Response& r
             for (const auto& file : req.form.files) {
                 parts.files.emplace_back(file.first, file.second.content);
             }
-            request = parse_openai_images_edit_request(edit_body_from_multipart(parts));
+            // The route's parser validates against the family this process serves -- the same contract
+            // /v1/capabilities answers with, read from the same object.
+            request = parse_openai_images_edit_request(
+                edit_body_from_multipart(parts, family_constants()), family_constants());
         } else if (require_reference) {
-            request = parse_openai_images_edit_request(parse_json_body(req));
+            request = parse_openai_images_edit_request(parse_json_body(req), family_constants());
         } else {
-            request = parse_openai_images_request(parse_json_body(req));
+            request = parse_openai_images_request(parse_json_body(req), family_constants());
         }
         // Either public id names this process: the image resource's own id, or the chat id every
         // client already sends (one process, one routeable image pipeline).
@@ -252,28 +292,6 @@ void HttpServer::handle_images(const httplib::Request& req, httplib::Response& r
         record.http_status = exception.error().status;
         request_jsonl_.write_image_job(record);
         write_openai_error(res, exception.error());
-        return;
-    }
-    if (images_ == nullptr) {
-        const ApiError not_configured{.status  = 503,
-                                      .type    = "server_error",
-                                      .message = "the image pipeline is not configured",
-                                      .code    = "image_generation_not_configured"};
-        ImageJobLogRecord record;
-        record.source      = "images_route";
-        record.protocol    = std::string(route);
-        record.model       = request.model;
-        record.size        = std::to_string(request.width) + "x" + std::to_string(request.height);
-        record.steps       = request.steps;
-        record.seed        = request.seed;
-        record.image_count = request.images.size();
-        record.outcome     = "not_configured";
-        record.stage       = "configured";
-        record.code        = not_configured.code;
-        record.message     = not_configured.message;
-        record.http_status = not_configured.status;
-        request_jsonl_.write_image_job(record);
-        write_openai_error(res, not_configured);
         return;
     }
     try {
