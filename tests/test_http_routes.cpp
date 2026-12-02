@@ -15,6 +15,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -150,6 +151,73 @@ int main() {
                           plain.at("chat_model") == "qwen3.8-27b" &&
                           (!plain.contains("image_generation") || plain.at("image_generation").is_null()),
                       "without the image options the capability says so instead of guessing");
+
+#ifndef INFERNIX_IMAGE
+    // THE OFF BUILD'S ADVERTISED ANSWER, OVER A SOCKET. This configuration is the reason the lane is a
+    // plugin at all, and its picture answer is promised in two authorities: docs/serving.md's 404 row of
+    // the /v1/images error table and its --image-artifact row, and plugins/image/serve/image_module.h's
+    // header comment ("GET and POST /v1/images/generations, POST /v1/images/edits, GET /v1/images/<id> and
+    // the doubled /v1/v1/images/generations form all answer 404 with no body and no Content-Type, while a
+    // route that IS registered answers 200 on the same server"). Nothing in ctest guarded it: the checks
+    // above read the capability document, and the /v1/images/edits == 200 checks earlier in this file run
+    // on a route THIS test registers for its prefix case, so they say nothing about the lane. The
+    // regression this pins is the realistic one: a lane route registration creeping back into a file the
+    // OFF build compiles, which yields a server that advertises a picture surface with no lane to answer
+    // it. The router below carries the plain server's own error handler -- the same free function
+    // HttpServer's constructor installs (src/serve/http_server.cpp:429-431) -- so the 404 asserted here is
+    // the answer the OFF server gives an unrendered request, not httplib's default one.
+    httplib::Server off_server;
+    off_server.set_error_handler([&options](const httplib::Request& req, httplib::Response& res) {
+        return infernix::serve::handle_unrendered_http_error(options, req, res);
+    });
+    // The positive control, on the same router: a route that IS registered is answered, so a 404 below is
+    // the absence of the picture routes and not a router that refuses everything.
+    off_server.Post("/v1/chat/completions", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("chat", "text/plain");
+    });
+    const int off_port = off_server.bind_to_any_port("127.0.0.1");
+    failures += check(off_port > 0, "the OFF suite could not bind a loopback port");
+    if (off_port > 0) {
+        std::thread off_listener([&off_server] { off_server.listen_after_bind(); });
+        off_server.wait_until_ready();
+        httplib::Client off_client("127.0.0.1", off_port);
+        // No keep-alive: each request closes its own connection, so stopping the router below does not wait
+        // on a worker that is parked in a kept connection.
+        off_client.set_keep_alive(false);
+        const auto off_post = [&off_client](const char* path) {
+            return off_client.Post(path, R"({"model":"x","prompt":"a","size":"0x0"})",
+                                   "application/json");
+        };
+        const auto off_get = [&off_client](const char* path) { return off_client.Get(path); };
+        // One entry per advertised picture surface. `answer` is the whole wire result, so the body and the
+        // headers are judged with the status: the promise is a bare 404, and a lane that had registered a
+        // route would answer 503 with an envelope (its documented no-pipeline answer) or 200.
+        const struct {
+            const char* path;
+            bool      is_post;
+        } off_routes[] = {
+            {"/v1/images/generations", true},
+            {"/v1/images/edits", true},
+            {"/v1/images/img-1770000000-1", false},
+            {"/v1/v1/images/generations", true},
+        };
+        for (const auto& c : off_routes) {
+            const httplib::Result answer = c.is_post ? off_post(c.path) : off_get(c.path);
+            failures += check(
+                static_cast<bool>(answer) && answer->status == 404 && answer->body.empty() &&
+                    !answer->has_header("Content-Type"),
+                "every advertised picture path (generations, edits, the artifact id, the doubled /v1 form) "
+                "is the plain server's own 404 with no body and no Content-Type: no lane registered a "
+                "picture route in this build, so nothing here can answer a picture");
+        }
+        const httplib::Result chat = off_post("/v1/chat/completions");
+        failures += check(static_cast<bool>(chat) && chat->status == 200 && chat->body == "chat",
+                          "the same router answers a route it does have, so the 404s above are the absence "
+                          "of the picture routes and not a dead server");
+        off_server.stop();
+        off_listener.join();
+    }
+#endif // !INFERNIX_IMAGE
 #ifdef INFERNIX_IMAGE
     // Everything below drives the image lane: the configured/edit capability blocks add_image_capabilities
     // emits, the /v1/images request parsers, the chat image tool's schema, and the image ops' joint-sequence
@@ -587,6 +655,150 @@ int main() {
     failures += check(infernix::serve::image_latent_grid_px(family.spatial_downscale) == 32U,
                       "the shipped family's latent grid is non-zero: 16 x 2 = 32, the divisor the size gate "
                       "and the canvas snap take a side by");
+
+    // THE GATE'S POSITION, OVER A SOCKET. The block above pins what the no-pipeline answer IS (the 503
+    // envelope and the operator's record, written by the lane's own writer). The defect that produced it
+    // (Task 2's C1) was an ORDERING one: the body was parsed before the `service_ == nullptr` gate, and on
+    // a lane with no pipeline the parsers are handed the all-zero contract, where a side of 0 passes the
+    // [0, 0] range and is then taken modulo image_latent_grid_px(0) = 0 -- a server-side integer division
+    // by zero caused by a client's body. A test on the writer cannot fail if that gate moves below the
+    // parse; only a mutation run demonstrated it once, and mutations are not a committed guard. This block
+    // drives the two routes the way a client reaches them, with the body that triggered it, and asks for
+    // the documented 503. The server has the lane ATTACHED and no pipeline, which is exactly the state
+    // whose advertised answer is the 503 (INFERNIX_IMAGE=ON, serve started without --image-artifact).
+    //
+    // The accept loop runs on the test's own router: HttpServer::listen() refuses to run without an
+    // attached GenerationService, and that needs a loaded Engine (a card), which no host suite may take. So
+    // the three registrations below mirror, line for line, what ImageModule::register_routes installs
+    // (plugins/image/serve/image_module.cpp:70-91): the same api_route_pattern patterns, the same
+    // require_reference flag per path, and the lane's real handlers. register_routes' own fidelity -- that
+    // one call installs the three routes and returns the advertised id -- is pinned in
+    // tests/image/test_image_module.cpp:270 and :427.
+    {
+        const std::filesystem::path log_path =
+            std::filesystem::temp_directory_path() / "infernix_finalfix_wire_not_configured.jsonl";
+        std::error_code removed;
+        std::filesystem::remove(log_path, removed);  // a fresh file: never judge an old run's records
+        infernix::serve::ServeOptions wire_options;  // no image artifact: the lane has no pipeline, and the
+                                                     // server's own request log stays off (empty path), so
+                                                     // the three records below can only be the lane's
+        {
+            infernix::serve::JsonlRequestLog log(log_path.string());
+            infernix::serve::ImageModule module(wire_options, log);  // the lane WITHOUT a pipeline
+            infernix::serve::HttpServer wire_server(wire_options, nullptr);
+            wire_server.attach_image_module(module);
+            failures += check(wire_server.image_module() == &module,
+                              "the no-pipeline lane is the server's attached image module");
+            failures += check(module.register_routes(wire_server).empty(),
+                              "the attached lane registers its routes and advertises no image model, because "
+                              "this process draws nothing");
+
+            httplib::Server wire_router;
+            wire_router.set_error_handler(
+                [&wire_options](const httplib::Request& req, httplib::Response& res) {
+                    return infernix::serve::handle_unrendered_http_error(wire_options, req, res);
+                });
+            wire_router.Post(infernix::serve::api_route_pattern("/images/generations"),
+                             [&module](const httplib::Request& req, httplib::Response& res) {
+                                 module.handle_images(req, res, /*require_reference=*/false, {});
+                             });
+            wire_router.Post(infernix::serve::api_route_pattern("/images/edits"),
+                             [&module](const httplib::Request& req, httplib::Response& res) {
+                                 module.handle_images(req, res, /*require_reference=*/true, {});
+                             });
+            wire_router.Get(infernix::serve::api_route_pattern(R"(/images/([^/]+))"),
+                            [&module](const httplib::Request& req, httplib::Response& res) {
+                                module.handle_image_artifact(req, res);
+                            });
+            const int wire_port = wire_router.bind_to_any_port("127.0.0.1");
+            failures += check(wire_port > 0, "the ON wire suite could not bind a loopback port");
+            if (wire_port > 0) {
+                std::thread wire_listener([&wire_router] { wire_router.listen_after_bind(); });
+                wire_router.wait_until_ready();
+                httplib::Client client("127.0.0.1", wire_port);
+                // No keep-alive: each request closes its own connection, so the server's accept loop has no
+                // live worker left when it is stopped below and the join is instant, not a socket timeout.
+                client.set_keep_alive(false);
+                // The body that divided by zero once the parse ran first: a side of 0 is inside the
+                // unattached lane's [0, 0] range and is then taken modulo a grid of 0.
+                const char* const zero_canvas = R"({"model":"x","prompt":"a","size":"0x0"})";
+                const struct {
+                    const char* path;
+                    const char* route;
+                } picture_routes[] = {
+                    {"/v1/images/generations", "/v1/images/generations"},
+                    {"/v1/images/edits", "/v1/images/edits"},
+                    {"/v1/v1/images/generations", "/v1/images/generations"},
+                };
+                for (const auto& c : picture_routes) {
+                    const httplib::Result answer =
+                        client.Post(c.path, zero_canvas, "application/json");
+                    bool envelope = false;
+                    if (answer && answer->status == 503) {
+                        const Json body = Json::parse(answer->body, nullptr, false);
+                        envelope = !body.is_discarded() && body.is_object() &&
+                                   body.contains("error") && body.at("error").is_object() &&
+                                   body.at("error").value("code", "") ==
+                                       "image_generation_not_configured";
+                    }
+                    failures += check(
+                        static_cast<bool>(answer) && answer->status == 503 && envelope,
+                        "both picture routes, and the doubled /v1 form, answer the documented 503 over the "
+                        "wire on a body that would divide by zero if the parse ran before the pipeline gate: "
+                        "not a 400, and not a crash");
+                }
+                // The artifact route is the lane's third, and it is answered by the lane too: a name with
+                // no picture and no job is the 404 that says polling will not help.
+                const httplib::Result artifact = client.Get("/v1/images/img-1770000000-1");
+                bool artifact_envelope = false;
+                if (artifact && artifact->status == 404) {
+                    const Json body = Json::parse(artifact->body, nullptr, false);
+                    artifact_envelope = !body.is_discarded() && body.is_object() &&
+                                        body.contains("error") && body.at("error").is_object() &&
+                                        body.at("error").value("code", "") == "image_not_found";
+                }
+                failures += check(static_cast<bool>(artifact) && artifact->status == 404 &&
+                                      artifact_envelope,
+                                  "the artifact route the lane registers answers its own 404 image_not_found "
+                                  "over the wire, with the pipeline absent");
+                wire_router.stop();
+                wire_listener.join();
+            }
+        }  // the log closes and flushes before the records are read back
+        // Every wire refusal left the route's own record: three picture posts, each witnessed under the
+        // route that answered it, and none of them a parse record (no parser ran on this path).
+        const auto is_not_configured_record = [](const std::string& line, const char* route) {
+            const Json record = Json::parse(line, nullptr, false);
+            if (record.is_discarded() || !record.is_object()) { return false; }
+            if (record.value("source", "") != "images_route") { return false; }
+            if (record.value("outcome", "") != "not_configured") { return false; }
+            if (record.value("stage", "") != "configured") { return false; }
+            if (record.value("protocol", "") != std::string(route)) { return false; }
+            return record.contains("error") && record.at("error").is_object() &&
+                   record.at("error").value("code", "") == "image_generation_not_configured";
+        };
+        std::vector<std::string> lines;
+        {
+            std::ifstream file(log_path);
+            std::string line;
+            while (std::getline(file, line)) {
+                if (!line.empty()) { lines.push_back(line); }
+            }
+        }
+        const auto count_records = [&lines, &is_not_configured_record](const char* route) {
+            int seen = 0;
+            for (const auto& line : lines) {
+                if (is_not_configured_record(line, route)) { ++seen; }
+            }
+            return seen;
+        };
+        failures += check(static_cast<int>(lines.size()) == 3 &&
+                              count_records("/v1/images/generations") == 2 &&
+                              count_records("/v1/images/edits") == 1,
+                          "each wire post wrote the configured-stage record of the route that answered it, "
+                          "and no request reached a parser to be recorded under any other stage");
+        std::filesystem::remove(log_path, removed);
+    }
 #endif // INFERNIX_IMAGE
 
     if (failures == 0) { std::cout << "http routes tests passed\n"; }
