@@ -73,15 +73,17 @@ Reproduce it with the vocabulary in the cheap-wins document (candidate C) before
 **The command that produces every `hunks:` and `lines:` number in this file** (Task 5; it is the same two
 conditions above, so a row is re-derivable and not a copy of a previous row):
 
-    py -3.13 -I .agent/_task5_measure_lane_hunks.py <upstream-ref> [<path> ...]
+    py -3.13 -I tools/measure_lane_hunks.py <upstream-ref> [<path> ...]
 
 For a `seam` row, `lines=` is what the checker counts, so the row's own `residue:` list must be passed
 with `tokens=<comma-list>`; for a `must-port` row the documented vocabulary is the one in the standard
 `residue:` rows (`image`, `Image`, `prompt_enhance`, `run_image_job`, `generate_image`,
 `kChatImageToolName`, `chat_tool`, `ChatImage` - `attach_images` dropped, Task 5, measured a no-op on every
 count), and `lane_lines=`/`hunks=` are the two-condition numbers. The tool prints every hit line, so a
-number can be inspected, not just trusted. It is a scratch tool under `.agent/`, not a shipped one; the
-shipped checker is `tools/check_image_seams.py`.
+number can be inspected, not just trusted. Task 5 vendored it out of the scratch directory into `tools/`,
+and `tools/image_lane_copy_set.py` carries it across a port (it is in the copy set's EXPLICIT list), so the
+ported tree can re-derive every row at the next sync instead of trusting the numbers shipped with it. The
+checker that gates the tree is `tools/check_image_seams.py`.
 
 ---
 
@@ -116,11 +118,15 @@ count moved on any serve, protocol, options, header or app path.
 
 **Attribution of the 10135 (read this before quoting the number):** `4179e2d4`
 ("fix: publish the n-gram gate when a round fails inside its launch window", landed by a parallel session
-as Task 5's BASE) contributes 304 insertions of **n-gram gate work, not image-lane work**, inside these
-paths - `src/models/qwen4_exp/program/program_impl.h` (+29/-4), `tests/test_device.cpp` (+120),
-`tests/cmake/CoreTests.cmake` (+8), `tests/models/qwen4_exp/tests.cmake` (+10) and the new
-`tests/models/qwen4_exp/test_gate_launch_window_real.cpp` (141). None of it is the lane's; subtract it
-before comparing this table with an earlier measurement. The image lane is the rest.
+as Task 5's BASE) is **n-gram gate work, not image-lane work**, and the two scopes of it must not be
+confused. Whole commit: `git show --shortstat 4179e2d4` = 5 files, 304 insertions, 4 deletions. Inside the
+path set measured above: `git diff --numstat 4179e2d4^ 4179e2d4 -- <those paths>` =
+**`src/models/qwen4_exp/program/program_impl.h` 25/-4, and no other file** - the other four of the five
+(`tests/test_device.cpp` +120, `tests/models/qwen4_exp/test_gate_launch_window_real.cpp` +141,
+`tests/models/qwen4_exp/tests.cmake` +10, `tests/cmake/CoreTests.cmake` +8, together the remaining 279)
+are all under `tests/`, which this table does not measure. So the non-lane contribution to subtract within
+these paths is **25, not 304**; 304 and 25 are the same commit at two scopes, and `25 + 279 = 304`. The
+image lane is the rest, and the checker counts the lane's lines, not this commit's.
 
 The four surfaces the brief names, and their insertion points today:
 
@@ -739,7 +745,6 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/serve/openai_chat_http.cpp
     upstream path: src/serve/openai_chat_http.cpp
     category: seam
-    hunks: 1
     anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 18
@@ -776,7 +781,6 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/serve/openai_responses_http.cpp
     upstream path: src/serve/openai_responses_http.cpp
     category: seam
-    hunks: 1
     anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, chat_image_replay_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 29
@@ -799,7 +803,6 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/serve/anthropic_messages_http.cpp
     upstream path: src/serve/anthropic_messages_http.cpp
     category: seam
-    hunks: 1
     anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 21
@@ -898,7 +901,7 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/serve/serve_options.cpp
     upstream path: src/serve/serve_options.cpp
     category: seam
-    hunks: 3
+    hunks: 5
     anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int), validate_image_options(options)
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 10
