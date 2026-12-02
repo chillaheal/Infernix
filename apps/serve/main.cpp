@@ -322,7 +322,11 @@ int main(int argc, char** argv) {
 
         // The image lane owns its own startup, its providers and its shutdown order:
         // serve/image_startup.h. Kept alive until after listen() returns, as before.
+#ifdef INFERNIX_IMAGE
         auto image_lane = infernix::serve::start_image_lane(server, service, options, logger);
+#else
+        (void)logger; // INFERNIX_IMAGE=OFF: the plain server starts no image lane
+#endif
 
         const ServingScope serving_scope(stop_control, server);
 

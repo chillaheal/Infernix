@@ -1107,8 +1107,21 @@ curl http://127.0.0.1:8080/v1/images/generations \
 ```
 
 The route is synchronous: it returns the finished image in one response. It is configured only when the
-server starts with both `--image-artifact` and `--image-text-processor`; without them it answers
-`503 image_generation_not_configured`. Generation runs over the image interlude: the resident model yields
+server starts with `--image-artifact`, `--image-family` naming the family that artifact is (the only
+family this build runs is `qwen-image-2-1`, and `--help` lists the names) and `--image-text-processor`;
+without them it answers `503 image_generation_not_configured`. That 503 is the answer of a build that has the
+image lane, which is the default (`INFERNIX_IMAGE=ON`). A server built with `-DINFERNIX_IMAGE=OFF` compiles the
+lane out and registers none of the three `/v1/images` routes, so every one of them is answered by the router
+itself: measured on the OFF binary over a socket, `GET` and `POST /v1/images/generations`,
+`POST /v1/images/edits`, `GET /v1/images/<id>` and the doubled `/v1/v1/images/generations` all answer
+`404` with no `Content-Type` and no body -- not the lane's `503`, because the route that gives the `503` is
+registered by the lane. The same OFF build accepts none of the four `--image-*` options below (passing one is
+`unknown argument` at startup), publishes no `image_generation` and no `image_edit` block and names no picture
+route in `/v1/capabilities`, carries no `image_jobs` field on `/health`, lists no image model in
+`/v1/models`, and offers no chat request the `generate_image` tool. There is no runtime fallback to an image
+lane on a build that compiled none. The processor is required with the artifact, not optional beside it: startup opens the artifact container, binds its declarations, loads the tokenizer and renders one probe prompt, so an artifact that cannot be opened, a component that is missing, a stored shape that disagrees with its declared topology, and a processor directory without a tokenizer are all startup errors that name the reason, not a `503` a running server discovers on the first job. The family is named, never guessed: an
+artifact with no family named, or a name the build cannot run, is a startup error that names the allowed
+set, not a route that draws with a pipeline nobody chose. Generation runs over the image interlude: the resident model yields
 its working VRAM to the image lane, one DiT-plus-VAE job runs on its own CUDA stream, and the model's VRAM
 is restored afterward, so chat traffic resumes unchanged. Only one image job runs at a time: a second
 caller while one is on the device is told `429 image_interlude_in_flight` rather than queued. How much
@@ -1199,7 +1212,8 @@ Every failure names its code in the standard OpenAI error envelope:
 reference whose snapped geometry the route cannot price -- a side below the 32-grid, or a plane above the
 ceiling the VRAM ledger charges the vision tower up to -- which is likewise refused before the resize.
 The decoders' own messages are never echoed |
-| 503 | `image_generation_not_configured` | the server started without the image options |
+| 503 | `image_generation_not_configured` | the server started without the image options, on a build that has the image lane (`INFERNIX_IMAGE=ON`, the default). An `INFERNIX_IMAGE=OFF` build has no lane to give this answer: the routes are not registered, and the answer is the row below |
+| 404 | none (no `error.code`, no body, no `Content-Type`) | only on an `INFERNIX_IMAGE=OFF` build, where the image lane is compiled out and none of `POST /v1/images/generations`, `POST /v1/images/edits` and `GET /v1/images/{id}` is registered at all: the router answers every one of them, and the doubled `/v1/v1/...` form, with a bare `404` (measured on the OFF binary over a socket, while a registered route answers `200` on the same server). Nothing below this row is reachable there, and `/v1/capabilities` advertises no picture surface for a client to poll |
 | 503 | `image_interlude_unsupported` | the loaded model has no image interlude (only Qwen3.8-Flash-Next does) |
 | 503 | `image_vram_insufficient` | the request's size, reference image or CFG pass needs more VRAM than the model can yield right now; refused before anything is yielded, so the message can name the need and what the device could give. Retry a smaller `size`, without `image`, or with `true_cfg_scale` 1 |
 | 503 | `engine_unavailable` | the Engine cannot accept work |
@@ -1802,8 +1816,9 @@ The table lists executable defaults. The startup example selects a long-context 
 | `--vision` | enable media input and load Vision GPU allocations | off |
 | `--vision-offload auto\|on\|off` | keep the vision tower in pinned system RAM and borrow Device memory only while encoding; `on` requires `--vision`. `auto` is on for artifacts with offloaded experts, Qwen3.8-Flash-Next and Qwen3.5-122B-A10B (the expert cache lends the encode memory), and off for the other Qwen3.5 artifacts | `auto` |
 | `--vision-max-merged N` | merged vision tokens per image or video, `64..32768` | `32768` |
-| `--image-artifact PATH` | the `.infernix` image artifact (DiT and image VAE) that enables `POST /v1/images/generations`; its weights bind lazily on the first job. Without it the route answers `503 image_generation_not_configured` | off: image route not configured |
-| `--image-text-processor DIR` | the Qwen-VL text-tower/processor directory that renders a prompt string into image embeddings; required together with `--image-artifact` for `POST /v1/images/generations` to configure | off |
+| `--image-artifact PATH` | the `.infernix` image artifact (DiT and image VAE) that enables `POST /v1/images/generations`; startup opens its container, binds its declarations and loads the DiT, the VAE, the prompt tower, the vision lane and the resident inventory, so an artifact that cannot be opened or disagrees with its own topology is a startup error that names the reason. Without it the route answers `503 image_generation_not_configured` on a build that has the image lane (`INFERNIX_IMAGE=ON`, the default); on a build configured `-DINFERNIX_IMAGE=OFF` the lane is compiled out, this option is not accepted, no `/v1/images` route is registered, and the answer is the router's bare `404` (see the image error table) | off: image route not configured |
+| `--image-family NAME` | the picture family that artifact is: one of the names `--help` lists (`qwen-image-2-1`). Required with `--image-artifact` - there is no guess, and any other name, an empty name, or none at all is a startup error that names the allowed set | unset |
+| `--image-text-processor DIR` | the Qwen-VL text-tower/processor directory that renders a prompt string into image embeddings; required together with `--image-artifact` for `POST /v1/images/generations` to configure, and a directory without a readable tokenizer, or one that cannot render a prompt, is a startup error that names the reason | off |
 | `--no-cuda-graph` | disable CUDA Graph decode | graphs on |
 | `--no-prefix-reuse` | disable the prefix cache: every request prefills from the root, and a paused request recovers by replay; rejected with `--host-context-mib` and the cache options below | prefix reuse on |
 | `--host-context-mib N` | pinned Host budget in decimal MiB that resolve to whole bytes: the slab pool the prefix cache's KV blocks and state snapshots share ([spec](maintainer/hybrid-prefix-cache-spec.md)), split at run time by eviction value. `0` keeps the cache on the Device only, and a nonzero budget below one snapshot is rejected. Qwen3.8-Flash-Next: must be positive (its state snapshots live in this pool). | `8192 MiB` |

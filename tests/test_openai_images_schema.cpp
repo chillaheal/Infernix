@@ -2,6 +2,8 @@
 #include "serve/request.h"
 #include "serve/request_json.h"
 
+#include "infernix/image/family.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -33,7 +35,53 @@ ApiError api_error(Function&& function) {
 
 Json base_request() { return Json{{"model", "qwen-image"}, {"prompt", "a red cube"}}; }
 
-OpenAIImagesRequest parse(Json body) { return parse_openai_images_request(body); }
+// The shipped family's advertised contract, read from the family that ships it. Every limit this suite
+// asserts against is the contract's field, never a copy of the number typed here: the protocol reads
+// these, so a test that restated them would keep passing when the protocol stopped reading them.
+[[nodiscard]] const infernix::image::FamilyConstants& qwen_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
+}
+
+// A second contract, of the same shape, with every number the protocol validates against moved: the
+// ranges straddle the shipped ones in both directions, and the latent geometry carries a different
+// downscale (8, so a snap grid of 8 * the DiT's 2x2 packing = 16, against the shipped 16 * 2 = 32).
+// This family is never registered, selected, configured or run -- it exists only as the argument the
+// parsers take. That is what makes it the test: a limit read from a literal answers a request from
+// this contract exactly as it answers one from the shipped family, and every check below that says
+// "the two families disagree" is the check that catches it.
+[[nodiscard]] infernix::image::FamilyConstants foreign_constants() {
+    infernix::image::FamilyConstants constants;
+    constants.default_width       = 256;
+    constants.default_height      = 256;
+    constants.default_steps       = 20;
+    constants.minimum_dimension   = 64;
+    constants.maximum_dimension   = 1024;
+    constants.minimum_steps       = 4;
+    constants.maximum_steps       = 150;
+    constants.minimum_cfg_scale   = 1.5;
+    constants.maximum_cfg_scale   = 30.0;
+    constants.maximum_references  = 2;
+    constants.canvas_target_area  = 256.0 * 256.0;
+    constants.latent_channels     = 16;
+    constants.spatial_downscale   = 8;
+    constants.joint_max_tokens    = 8192;
+    constants.prompt_enhancer_model = "example/Foreign-PE";
+    return constants;
+}
+
+// The two entry points, over a contract. The shipped family is this suite's baseline -- every case
+// written before the family owned the limits runs against it unchanged -- and the family-ownership
+// suite below hands the same calls a second contract and asserts the answers differ.
+OpenAIImagesRequest parse(Json body,
+                          const infernix::image::FamilyConstants& constants = qwen_constants()) {
+    return parse_openai_images_request(body, constants);
+}
+
+[[nodiscard]] Json multipart(
+    const MultipartEditParts& parts,
+    const infernix::image::FamilyConstants& constants = qwen_constants()) {
+    return edit_body_from_multipart(parts, constants);
+}
 
 int test_minimal_and_defaults() {
     int failures = 0;
@@ -182,12 +230,12 @@ int test_steps() {
     failures += check(few.steps == 8, "explicit steps captured");
 
     const OpenAIImagesRequest floor =
-        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", kMinimumImageSteps}});
-    failures += check(floor.steps == kMinimumImageSteps, "minimum steps accepted");
+        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", qwen_constants().minimum_steps}});
+    failures += check(floor.steps == qwen_constants().minimum_steps, "minimum steps accepted");
 
     const OpenAIImagesRequest ceil =
-        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", kMaximumImageSteps}});
-    failures += check(ceil.steps == kMaximumImageSteps, "maximum steps accepted");
+        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", qwen_constants().maximum_steps}});
+    failures += check(ceil.steps == qwen_constants().maximum_steps, "maximum steps accepted");
 
     // The schedule divides by (steps - 1), so a single step is rejected before it reaches the pipeline.
     const ApiError one =
@@ -227,8 +275,8 @@ int test_reference_image_field() {
                                                {"image", "data:image/png;base64,aGVsbG8="}});
     failures += check(uri.images.size() == 1ULL && uri.images[0] == "aGVsbG8=", "data: URI prefix stripped");
 
-    // The family's LIST form, accepted at this build's cap of one (openai_images.h
-    // kMaximumImageReferences): the shape is legal upstream, so it parses here; what the route can
+    // The family's LIST form, accepted up to the cap the selected family declares
+    // (FamilyConstants::maximum_references, openai_images.h): the shape is legal upstream, so it parses here; what the route can
     // actually draw is the ledger's decision, and asking for more than that is a count error rather
     // than a silently dropped picture. Every content rule below the shape is the string's own.
     const OpenAIImagesRequest one =
@@ -242,7 +290,7 @@ int test_reference_image_field() {
     failures += check(one_uri.images.size() == 1ULL && one_uri.images[0] == "aGVsbG8=", "array of one strips the data: URI prefix");
 
     Json too_many = Json::array();
-    for (std::size_t i = 0; i <= kMaximumImageReferences; ++i) too_many.push_back("aGVsbG8=");
+    for (std::size_t i = 0; i <= qwen_constants().maximum_references; ++i) too_many.push_back("aGVsbG8=");
     const ApiError over = api_error([&] {
         parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"image", too_many}});
     });
@@ -371,9 +419,9 @@ int test_true_cfg_fields() {
 
     const OpenAIImagesRequest boundary = parse(Json{{"model", "qwen-image"},
                                                     {"prompt", "x"},
-                                                    {"true_cfg_scale", kMaximumImageCFGScale},
+                                                    {"true_cfg_scale", qwen_constants().maximum_cfg_scale},
                                                     {"negative_prompt", "b"}});
-    failures += check(boundary.true_cfg_scale == kMaximumImageCFGScale,
+    failures += check(boundary.true_cfg_scale == qwen_constants().maximum_cfg_scale,
                       "the top of the CFG range is accepted");
 
     // Steering without something to steer away from would silently mean "no steering".
@@ -626,13 +674,18 @@ int test_canvas_keys() {
 
 int test_canvas_geometry() {
     int failures = 0;
-    auto divisible = [](std::uint32_t v) { return v % 32 == 0 && v >= kMinimumImageDimension; };
+    // On the family's grid, and inside the family's range: the same two numbers the size gate enforces.
+    const std::uint32_t grid = image_latent_grid_px(qwen_constants().spatial_downscale);
+    auto divisible = [&](std::uint32_t v) {
+        return v % grid == 0 && v >= qwen_constants().minimum_dimension;
+    };
 
     // width/height are in/out, exactly as the service calls it: the request's own fields go in and the
     // canvas comes back out, so "an explicit size is honored" is the early return rather than a branch
     // every caller has to remember.
     const auto canvas = [](OpenAIImagesRequest request, std::uint32_t ref_w, std::uint32_t ref_h) {
-        resolve_canvas_geometry(request, ref_w, ref_h, request.width, request.height);
+        resolve_canvas_geometry(request, ref_w, ref_h, request.width, request.height,
+                                qwen_constants());
         return std::pair<std::uint32_t, std::uint32_t>{request.width, request.height};
     };
 
@@ -642,7 +695,7 @@ int test_canvas_geometry() {
     failures += check(h > w && divisible(w) && divisible(h),
                       "a portrait reference gets a portrait canvas");
     const double area = static_cast<double>(w) * static_cast<double>(h);
-    failures += check(area > kCanvasTargetArea * 0.8 && area < kCanvasTargetArea * 1.25,
+    failures += check(area > qwen_constants().canvas_target_area * 0.8 && area < qwen_constants().canvas_target_area * 1.25,
                       "the aspect is filled to the configured area, not grown by it");
     failures += check(std::abs(static_cast<double>(w) / static_cast<double>(h) - 1000.0 / 1500.0) < 0.05,
                       "the reference aspect is preserved to within one snap");
@@ -678,9 +731,173 @@ int test_canvas_geometry() {
 
     // An extreme aspect is clamped into the drawable band rather than emitting a degenerate grid.
     const auto [xw, xh] = canvas(parse(base_request()), 4000, 32);
-    failures += check(xw <= kMaximumImageDimension && xh >= kMinimumImageDimension && divisible(xw) &&
+    failures += check(xw <= qwen_constants().maximum_dimension && xh >= qwen_constants().minimum_dimension && divisible(xw) &&
                           divisible(xh),
                       "an extreme reference aspect stays inside the dimension limits");
+    return failures;
+}
+
+// The advertised limits belong to the family, not to the protocol. Every check below hands the SAME
+// document to the same parser twice, once with the shipped contract and once with the foreign one, and
+// asserts the two answers DISAGREE. A limit read from a literal gives a foreign request the shipped
+// answer, so each of these pairs is a compile-time-and-behaviour proof that the number came in as the
+// contract; the message checks are the same proof for the text a client reads. The foreign contract's
+// values are copied from foreign_constants() above only by that function, never retyped here.
+int test_family_owns_the_advertised_limits() {
+    using infernix::image::FamilyConstants;
+    const FamilyConstants foreign  = foreign_constants();
+    const FamilyConstants& shipped = qwen_constants();
+    int failures = 0;
+
+    const auto refusal = [](Json body, const FamilyConstants& constants) {
+        return api_error([&] { (void)parse_openai_images_request(body, constants); });
+    };
+    const auto accepts = [&refusal](Json body, const FamilyConstants& constants) {
+        return refusal(std::move(body), constants).status == 0;
+    };
+    const auto with_field = [](std::string_view key, Json value) {
+        Json body = base_request();
+        body[std::string(key)] = std::move(value);
+        return body;
+    };
+    const auto at_area = [](std::pair<std::uint32_t, std::uint32_t> canvas, double target) {
+        const double area = static_cast<double>(canvas.first) * static_cast<double>(canvas.second);
+        return area > target * 0.8 && area < target * 1.25;
+    };
+    const auto canvas = [](const FamilyConstants& constants, std::uint32_t reference_width,
+                           std::uint32_t reference_height, std::optional<std::string> ratio = {}) {
+        OpenAIImagesRequest request = parse(base_request());
+        request.wh_ratio            = std::move(ratio);
+        resolve_canvas_geometry(request, reference_width, reference_height, request.width,
+                                request.height, constants);
+        return std::pair<std::uint32_t, std::uint32_t>{request.width, request.height};
+    };
+
+    // ---- the dimension range, at both ends, in both directions ---------------------------------
+    failures += check(accepts(with_field("size", "32x32"), shipped) &&
+                          refusal(with_field("size", "32x32"), foreign).code == "image_size_invalid",
+                      "the minimum dimension is the contract's: 32 is the shipped floor and below the foreign one");
+    failures += check(accepts(with_field("size", "2048x2048"), shipped) &&
+                          refusal(with_field("size", "2048x2048"), foreign).code == "image_size_invalid",
+                      "the maximum dimension is the contract's: 2048 is the shipped ceiling and above the foreign one");
+    failures += check(accepts(with_field("size", "1024x1024"), foreign),
+                      "a size inside the contract is accepted on its own terms");
+    failures += check(refusal(with_field("size", "2048x2048"), foreign).message.find("1024") !=
+                          std::string::npos,
+                      "the size refusal quotes the ceiling of the contract it enforced");
+
+    // ---- the snap grid: the family's latent geometry, not a protocol 32 ----------------------
+    failures += check(accepts(with_field("size", "80x80"), foreign) &&
+                          refusal(with_field("size", "80x80"), shipped).code == "image_size_invalid",
+                      "the size grid is spatial_downscale * the 2x2 packing: 80 is on the foreign 16-grid, off the shipped 32-grid");
+    failures += check(accepts(with_field("size", "64x64"), foreign),
+                      "the foreign minimum sits on its own grid");
+    // Each contract refuses on ITS OWN digits: 80 is off the shipped 32-grid (so the shipped family
+    // refuses it, naming 32) and 84 is off the foreign 16-grid (so the foreign one refuses it, naming
+    // 16). A pair that is both inside the range and off-grid for each contract, or the second refusal
+    // never happens and there are no digits to read.
+    failures += check(refusal(with_field("size", "80x80"), shipped).message.find("32") !=
+                              std::string::npos &&
+                          refusal(with_field("size", "84x84"), foreign).message.find("16") !=
+                              std::string::npos,
+                      "the grid refusal names the grid of the contract it enforced");
+
+    // ---- the denoise-step range -------------------------------------------------------------
+    failures += check(accepts(with_field("steps", 3), shipped) &&
+                          refusal(with_field("steps", 3), foreign).code == "image_steps_invalid",
+                      "the steps floor is the contract's: 3 clears the shipped 2 and not the foreign 4");
+    failures += check(accepts(with_field("steps", 120), foreign) &&
+                          refusal(with_field("steps", 120), shipped).code == "image_steps_invalid",
+                      "the steps ceiling is the contract's: 120 is under the foreign 150 and over the shipped 100");
+    failures += check(refusal(with_field("steps", 120), shipped).message.find("100") !=
+                              std::string::npos &&
+                          refusal(with_field("steps", 3), foreign).message.find("4") != std::string::npos,
+                      "the steps refusals quote the bounds of the contract they enforced");
+
+    // ---- the true-CFG range, and the floor a negative prompt is measured against -------------
+    const auto steered = [](double scale) {
+        Json body = base_request();
+        body["true_cfg_scale"]  = scale;
+        body["negative_prompt"] = "blurry";
+        return body;
+    };
+    failures += check(accepts(steered(1.25), shipped) &&
+                          refusal(steered(1.25), foreign).code == "image_cfg_scale_invalid",
+                      "the CFG floor is the contract's: 1.25 clears the shipped 1.0 and not the foreign 1.5");
+    failures += check(accepts(steered(25.0), foreign) &&
+                          refusal(steered(25.0), shipped).code == "image_cfg_scale_invalid",
+                      "the CFG ceiling is the contract's: 25 is under the foreign 30 and over the shipped 20");
+    failures += check(refusal(steered(25.0), shipped).message.find("20") != std::string::npos,
+                      "the CFG refusal quotes the ceiling of the contract it enforced");
+    {
+        // The pair rule measures the scale against the SAME floor the range uses: at a family's own
+        // floor a forward is single and no negative prompt is owed, at the other family's it is not.
+        Json at_the_foreign_floor = base_request();
+        at_the_foreign_floor["true_cfg_scale"] = 1.5;
+        failures += check(refusal(at_the_foreign_floor, shipped).code ==
+                                  "image_negative_prompt_required" &&
+                              accepts(at_the_foreign_floor, foreign),
+                          "a scale at the contract's floor is single-forward for that family, so it owes no negative prompt");
+    }
+
+    // ---- the reference cap: the count, the message, and the multipart builder ----------------
+    const auto references = [&with_field](std::size_t count) {
+        Json list = Json::array();
+        for (std::size_t index = 0; index < count; ++index) { list.push_back("aGVsbG8="); }
+        return with_field("image", list);
+    };
+    failures += check(accepts(references(2), foreign) && accepts(references(3), shipped) &&
+                          refusal(references(3), foreign).code == "image_count_invalid",
+                      "the reference cap is the contract's: three pictures is under the shipped 4 and over the foreign 2");
+    failures += check(refusal(references(3), foreign).message.find("1 and 2") != std::string::npos &&
+                          refusal(references(5), shipped).message.find("1 and 4") != std::string::npos,
+                      "the count refusal quotes the cap of the contract it enforced");
+    {
+        const auto multipart_references = [](std::size_t count) {
+            MultipartEditParts parts;
+            parts.fields.emplace_back("model", "qwen-image");
+            parts.fields.emplace_back("prompt", "x");
+            for (std::size_t index = 0; index < count; ++index) {
+                parts.files.emplace_back("image", "abc");
+            }
+            return parts;
+        };
+        failures += check(api_error([&] { (void)multipart(multipart_references(3), foreign); }).code ==
+                                  "image_count_invalid" &&
+                              api_error([&] { (void)multipart(multipart_references(3), shipped); }).status ==
+                                  0,
+                          "the multipart builder measures the same cap against the same contract");
+    }
+
+    // ---- the canvas: the working area, the grid, and both clamps -----------------------------
+    const auto foreign_square = canvas(foreign, 0, 0, std::optional<std::string>("1:1"));
+    const auto shipped_square = canvas(shipped, 0, 0, std::optional<std::string>("1:1"));
+    failures += check(at_area(foreign_square, foreign.canvas_target_area) &&
+                          !at_area(foreign_square, shipped.canvas_target_area) &&
+                          at_area(shipped_square, shipped.canvas_target_area),
+                      "an aspect is filled to the contract's area, not to a typed 768^2");
+    // 2:1 is the ratio whose snap PROVES the grid: at the foreign area the sides land on 368x176, both
+    // multiples of its 16 and neither a multiple of 32, so a canvas built on the raw downscale (or on a
+    // protocol 32) is a different picture, not the same one described twice. The shipped family's 2:1
+    // fills its own working area to 1088x544, both on its 32-grid.
+    const auto foreign_wide  = canvas(foreign, 0, 0, std::optional<std::string>("2:1"));
+    const auto shipped_wide  = canvas(shipped, 0, 0, std::optional<std::string>("2:1"));
+    failures += check(foreign_wide.first == 368U && foreign_wide.second == 176U &&
+                          foreign_wide.first % 32 != 0 && foreign_wide.second % 32 != 0 &&
+                          shipped_wide.first == 1088U && shipped_wide.second == 544U &&
+                          shipped_wide.first % 32 == 0 && shipped_wide.second % 32 == 0,
+                      "the canvas is snapped to the contract's grid: the foreign sides land on a grid the shipped family never emits");
+    const auto foreign_clamped = canvas(foreign, 0, 0, std::optional<std::string>("64:1"));
+    const auto shipped_clamped = canvas(shipped, 0, 0, std::optional<std::string>("64:1"));
+    failures += check(foreign_clamped.first == foreign.maximum_dimension &&
+                          foreign_clamped.second == foreign.minimum_dimension &&
+                          shipped_clamped.first == shipped.maximum_dimension,
+                      "the extreme-aspect clamps are the contract's own dimension bounds");
+    const auto foreign_portrait = canvas(foreign, 1000, 1500);
+    failures += check(foreign_portrait.second > foreign_portrait.first &&
+                          at_area(foreign_portrait, foreign.canvas_target_area) &&
+                          !at_area(foreign_portrait, shipped.canvas_target_area),
+                      "a reference's aspect is filled to the contract's area, in the foreign family too");
     return failures;
 }
 
@@ -690,7 +907,10 @@ int test_canvas_geometry() {
 // there, plus the multipart form an OpenAI SDK posts translated into the same document.
 int test_edit_route() {
     int failures = 0;
-    const auto edit_parse = [](Json body) { return parse_openai_images_edit_request(body); };
+    const auto edit_parse = [](Json body, const infernix::image::FamilyConstants& constants =
+                                               qwen_constants()) {
+        return parse_openai_images_edit_request(body, constants);
+    };
 
     const ApiError none = api_error([&] { edit_parse(base_request()); });
     failures += check(none.status == 400 && none.param == "image" &&
@@ -730,7 +950,7 @@ int test_edit_route() {
     parts.fields.emplace_back("seed", "7");
     parts.fields.emplace_back("true_cfg_scale", "1.5");
     parts.files.emplace_back("image", std::string("abc"));
-    const Json built = edit_body_from_multipart(parts);
+    const Json built = multipart(parts);
     failures += check(built.at("image") == "YWJj", "the file part becomes the base64 reference");
     failures += check(built.at("steps").is_number() && built.at("steps") == 30 &&
                           built.at("seed").is_number() && built.at("seed") == 7 &&
@@ -750,7 +970,7 @@ int test_edit_route() {
     two.fields.emplace_back("model", "qwen-image");
     two.fields.emplace_back("prompt", "x");
     two.files.emplace_back("image", std::string("b"));
-    const Json both_images = edit_body_from_multipart(two);
+    const Json both_images = multipart(two);
     failures += check(both_images.at("image").is_array() &&
                           both_images.at("image").size() == 2ULL &&
                           both_images.at("image")[0] == "YQ==" &&
@@ -764,54 +984,54 @@ int test_edit_route() {
     mixed.fields.emplace_back("model", "qwen-image");
     mixed.fields.emplace_back("prompt", "x");
     mixed.files.emplace_back("image", std::string("abc"));
-    failures += check(edit_parse(edit_body_from_multipart(mixed)).images.size() == 2ULL,
+    failures += check(edit_parse(multipart(mixed)).images.size() == 2ULL,
                       "a text reference and a file reference are both references");
 
     MultipartEditParts over;
     over.fields.emplace_back("model", "qwen-image");
     over.fields.emplace_back("prompt", "x");
-    for (std::size_t i = 0; i <= kMaximumImageReferences; ++i) {
+    for (std::size_t i = 0; i <= qwen_constants().maximum_references; ++i) {
         over.files.emplace_back("image", std::string("a"));
     }
-    const ApiError too_many = api_error([&] { (void)edit_body_from_multipart(over); });
+    const ApiError too_many = api_error([&] { (void)multipart(over); });
     failures += check(too_many.status == 400 && too_many.code == "image_count_invalid" &&
                           too_many.param == "image",
                       "a form past the cap is refused, never trimmed");
     MultipartEditParts masked;
     masked.files.emplace_back("mask", std::string("abc"));
-    const ApiError mask = api_error([&] { (void)edit_body_from_multipart(masked); });
+    const ApiError mask = api_error([&] { (void)multipart(masked); });
     failures += check(mask.code == "image_mask_not_supported" && mask.param == "mask",
                       "a mask is refused by name, never ignored");
 
     MultipartEditParts odd;
     odd.files.emplace_back("picture", std::string("abc"));
-    const ApiError other = api_error([&] { (void)edit_body_from_multipart(odd); });
+    const ApiError other = api_error([&] { (void)multipart(odd); });
     failures += check(other.code == "image_unsupported_file_field",
                       "an unknown file part is refused, not silently dropped");
 
     MultipartEditParts text_ref;
     text_ref.fields.emplace_back("image", "YWJj");
-    failures += check(edit_body_from_multipart(text_ref).at("image") == "YWJj",
+    failures += check(multipart(text_ref).at("image") == "YWJj",
                       "a base64 text part named image is the reference too");
 
     MultipartEditParts dup;
     dup.fields.emplace_back("prompt", "first");
     dup.fields.emplace_back("prompt", "second");
-    failures += check(edit_body_from_multipart(dup).at("prompt") == "first",
+    failures += check(multipart(dup).at("prompt") == "first",
                       "a repeated text part is the client's ambiguity, and the first wins");
 
     MultipartEditParts bad_steps;
     bad_steps.fields.emplace_back("model", "qwen-image");
     bad_steps.fields.emplace_back("prompt", "x");
     bad_steps.fields.emplace_back("steps", "abc");
-    const ApiError steps = api_error([&] { edit_parse(edit_body_from_multipart(bad_steps)); });
+    const ApiError steps = api_error([&] { edit_parse(multipart(bad_steps)); });
     failures += check(steps.status == 400 && steps.param == "steps",
                       "a non-numeric steps is the value error, not a type error");
 
     MultipartEditParts empty;
     empty.fields.emplace_back("model", "qwen-image");
     empty.fields.emplace_back("prompt", "x");
-    const ApiError no_ref = api_error([&] { edit_parse(edit_body_from_multipart(empty)); });
+    const ApiError no_ref = api_error([&] { edit_parse(multipart(empty)); });
     failures += check(no_ref.code == "image_reference_required",
                       "a form with no reference at all is the edit route's own refusal");
     return failures;
@@ -830,6 +1050,7 @@ int main() {
     failures += test_prompt_enhance_field();
     failures += test_canvas_keys();
     failures += test_canvas_geometry();
+    failures += test_family_owns_the_advertised_limits();
     failures += test_true_cfg_fields();
     failures += test_response_builder();
     failures += test_url_response_and_artifact_id();

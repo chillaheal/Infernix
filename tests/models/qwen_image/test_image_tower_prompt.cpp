@@ -1,6 +1,6 @@
 // Step 8 (8C): the PRODUCTION prompt renderer gate.
 //
-// serve/image_text_tower.h's renderer is what POST /v1/images/generations runs for a raw prompt
+// infernix/image/text_tower.h's renderer is what POST /v1/images/generations runs for a raw prompt
 // string: it renders the processor's chat_template.jinja through the engine's compiled Jinja (with
 // add_generation_prompt, unlike the tokenize test's manual "{}" substitution) and encodes with the
 // genuine VL tokenizer. This gate proves that production path reproduces the Qwen3-VL processor's
@@ -9,7 +9,7 @@
 // with the runtime slice at embed_len. Host-only, no GPU. Skips (77) without
 // INFERNIX_QWENVL_PROCESSOR / INFERNIX_IMAGE_ORACLE.
 
-#include "serve/image_text_tower.h"
+#include "infernix/image/text_tower.h"
 
 #include <nlohmann/json.hpp>
 
@@ -24,7 +24,7 @@
 namespace {
 
 using json = nlohmann::json;
-using infernix::serve::TowerPrompt;
+using infernix::image::RenderedPrompt;
 
 void die(const std::string& message) { std::printf("  ERROR %s\n", message.c_str()); std::exit(1); }
 
@@ -72,7 +72,7 @@ void check(const std::string& name, bool ok, const std::string& detail) {
     if (!ok) g_ok = false;
 }
 
-void gate_one(const std::function<TowerPrompt(const std::string&)>& render, const std::string& label,
+void gate_one(const std::function<RenderedPrompt(const std::string&)>& render, const std::string& label,
               const std::string& tower_dir) {
     const json manifest = json::parse(read_file(join(tower_dir, "manifest.json")));
     const std::string prompt     = manifest.at("prompt").get<std::string>();
@@ -86,7 +86,7 @@ void gate_one(const std::function<TowerPrompt(const std::string&)>& render, cons
     if (slot == std::string::npos) die("template has no {} placeholder in " + tower_dir);
     expected_text.replace(slot, 2, prompt);
 
-    TowerPrompt p;
+    RenderedPrompt p;
     try {
         p = render(prompt);
     } catch (const std::exception& e) {
@@ -134,7 +134,7 @@ int main() {
         return 77;
     }
 
-    const auto render = infernix::serve::make_tower_prompt_renderer(proc_env);
+    const auto render = infernix::image::make_tower_prompt_renderer(proc_env);
     gate_one(render, "ascii", join(oracle_env, "tensors_text_tower"));
     gate_one(render, "marks", join(oracle_env, "tensors_text_tower_marks"));
 

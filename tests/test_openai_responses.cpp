@@ -1642,10 +1642,13 @@ int test_streamed_function_calls() {
                           parse_event(cut_finish.events_before_terminal.back()).at("item").at("status") == "incomplete",
                       "a cut streamed call was dropped, completed or stored");
 
+#ifdef INFERNIX_IMAGE
     // The server's own picture call: the round's result counts it, so it belongs in this list of
     // calls -- but it earns no Item, and the Items beside it keep the numbering a client reads. It
     // is what used to bring the server down: the list and the result fell out of step, and the
-    // mismatch was thrown at a caller that had no handler for it.
+    // mismatch was thrown at a caller that had no handler for it. The hidden picture call is the
+    // image lane's generate_image tool; with the lane off (chat_image_tool_hidden false) nothing is
+    // hidden, so this block is the lane's contract alone.
     OpenAIResponsesEventStream mixed("resp_hidden_call", 1, request, {});
     std::vector<std::string> mixed_wire = mixed.start();
     const auto append_mixed = [&](const std::vector<std::string>& next) {
@@ -1682,6 +1685,7 @@ int test_streamed_function_calls() {
                       "be (a refusal is returned, never thrown)");
     failures += check(items == 1 && positions == std::vector<int>{0} && !named_picture,
                       "a hidden picture call changed the published Items");
+#endif // INFERNIX_IMAGE
     return failures;
 }
 

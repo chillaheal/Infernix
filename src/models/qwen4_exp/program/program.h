@@ -18,6 +18,7 @@
 #include "models/qwen4_exp/expert_offload.h"
 #include "models/qwen4_exp/execution/fast_path_flags.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the interlude API
 #include "runtime/contract/execution.h"
 #include "runtime/contract/request.h"
 #include "runtime/contract/resources.h"

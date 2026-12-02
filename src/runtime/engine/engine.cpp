@@ -391,6 +391,51 @@ public:
 
     [[nodiscard]] std::uint32_t capacity() const { return qwen4 != nullptr ? qwen4->capacity : active->capacity; }
 
+    // The image interlude dispatches over the std::variant of cores (not the raw qwen4 pointer), so the
+    // lease API reaches every core the same way: an EngineCore<CausalScoreCore> of any instance type whose
+    // Program carries the door/preempt/drain surface (its kProgramInterlude concept) answers, and the
+    // qwen3_5 cores and a moved-from Engine do not. A new core added to the variant (an Inkling2Loop) is
+    // dispatched by the same visit -- no per-model special case here.
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return std::visit(
+            [](auto& state) -> bool {
+                using CoreState = std::remove_cvref_t<decltype(state)>;
+                if constexpr (std::is_same_v<CoreState, std::monostate>) {
+                    return false;
+                } else {
+                    return state->supports_image_interlude();
+                }
+            },
+            core);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms) {
+        return std::visit(
+            [&](auto& state) -> std::uint64_t {
+                using CoreState = std::remove_cvref_t<decltype(state)>;
+                if constexpr (std::is_same_v<CoreState, std::monostate>) {
+                    throw std::logic_error("Engine is moved from");
+                } else {
+                    return state->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+                }
+            },
+            core);
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        return std::visit(
+            [&](auto& state) -> ImageYieldProbe {
+                using CoreState = std::remove_cvref_t<decltype(state)>;
+                if constexpr (std::is_same_v<CoreState, std::monostate>) {
+                    throw std::logic_error("Engine is moved from");
+                } else {
+                    return state->probe_image_yield(target_bytes, margin_bytes);
+                }
+            },
+            core);
+    }
+
     models::Architecture architecture = models::Architecture::Qwen3_5; // set by normalize
     EngineOptions options;
     DeviceContext device;
@@ -417,25 +462,19 @@ Engine::Engine(Engine&&) noexcept            = default;
 Engine& Engine::operator=(Engine&&) noexcept = default;
 
 bool Engine::supports_image_interlude() const noexcept {
-    return impl_ != nullptr && impl_->qwen4 != nullptr;
+    return impl_ != nullptr && impl_->supports_image_interlude();
 }
 
 std::uint64_t Engine::run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
                                           const std::function<bool(const ImageInterludeContext&)>& job,
                                           std::uint64_t drain_deadline_ms) {
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
-    if (impl_->qwen4 == nullptr || impl_->qwen4->program == nullptr) {
-        throw std::logic_error("Engine: this model's Program supports no image interlude");
-    }
-    return impl_->qwen4->program->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+    return impl_->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
 }
 
 ImageYieldProbe Engine::probe_image_yield(std::uint64_t target_bytes, std::uint64_t margin_bytes) const {
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
-    if (impl_->qwen4 == nullptr || impl_->qwen4->program == nullptr) {
-        throw std::logic_error("Engine: this model's Program supports no image interlude");
-    }
-    return impl_->qwen4->program->probe_image_yield(target_bytes, margin_bytes);
+    return impl_->probe_image_yield(target_bytes, margin_bytes);
 }
 
 PreparedPrompt Engine::prepare(PromptInput input, const PreparationControl& control) const {

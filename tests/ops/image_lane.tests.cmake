@@ -12,25 +12,29 @@
 # real positional cis table. Skips (77) with no CUDA device.
 infernix_add_op_test(infernix_rope_c64_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_rope_c64.cu"
-  LIBRARIES infernix_ops)
+  LIBRARIES infernix_ops infernix_image_ops)
 
 # DiT joint block-causal attention against a FP64 masked-softmax oracle over random BF16 q/k/v.
 # Skips (77) with no CUDA device.
 infernix_add_op_test(infernix_attn_dit_joint_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_attn_dit_joint.cu"
-  LIBRARIES infernix_ops)
+  LIBRARIES infernix_ops infernix_image_ops)
 set_tests_properties(infernix_attn_dit_joint_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # DiT AdaLN-Zero modulation (adaln_scale, adaln_gate_add) against a FP64 oracle over random BF16
 # activations and a [M,2] modulation table. Skips (77) with no CUDA device.
 infernix_add_op_test(infernix_dit_adaln_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_dit_adaln.cu"
-  LIBRARIES infernix_ops)
+  LIBRARIES infernix_ops infernix_image_ops)
 set_tests_properties(infernix_dit_adaln_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # One joint-sequence ceiling, shared by the image ops, /v1/capabilities and the chat tool
 # schema. Host-only: the ops' token check runs before any device work is enqueued, so the
 # refusals need no CUDA device and the suite must never skip.
+# The two serving places now quote the shipped family's FamilyConstants, so the suite names the family
+# target too, whose header returns std::expected and is compiled per target at C++23 (the CUDA lane
+# stays at C++20).
 infernix_add_test(infernix_image_joint_limits_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_joint_limits.cpp"
-  LIBRARIES infernix_ops infernix_serve)
+  LIBRARIES infernix_ops infernix_serve infernix_image_plugin)
+target_compile_features(infernix_image_joint_limits_test PRIVATE cxx_std_23)

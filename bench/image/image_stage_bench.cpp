@@ -1,17 +1,20 @@
 // Bundle B fas 0: the production image route's stage baseline.
 //
-// One process, one Engine, one image artifact, the real ImageGenerationService route (the same
-// seams serve wires in apps/serve/main.cpp: the Engine interlude runner, the tower prompt renderer
-// and embeds provider, the artifact DiT dims provider and the artifact job executor). Two numbers are
-// printed per row, always together, because bundle B is judged on both:
+// One process, one Engine, one image artifact, the real ImageGenerationService route, built the way the
+// lane builds it: the Engine interlude runner and ONE family from infernix::image::init_family, over the
+// same two paths serve passes it (the image artifact and the text-processor directory). The bench owns no
+// renderer, no embeds provider, no dims provider, no topology, no ledger and no executor -- those are the
+// family's, and a bench that wired them by hand would measure a route serve no longer runs. Two numbers
+// are printed per row, always together, because bundle B is judged on both:
 //
 //   total_ms  the whole service call: probe, prompt render, tower embeds, the interlude with the job,
 //             PNG/base64 and the stored record.
 //   pause_ms  the interlude itself (the runner's run() wall): the window the LLM is paused and the
 //             submit door closed.
-//   device_ms the job executor's wall inside that window. Since fas 1 the executor stops at the
-//             finished pixels, so this is DiT loop + VAE only; the PNG/base64/disk work is counted in
-//             total_ms and no longer in pause_ms.
+//   device_ms the family's execute step's wall inside that window -- the timed family below is the built
+//             family with that ONE step wrapped, so this is DiT loop + VAE (the device work) only; the
+//             PNG/base64/disk work is the service's, after the yield, and counts in total_ms and no longer
+//             in pause_ms.
 //
 // Inside the job the pipeline reports its own stage lines (ledger, driver free, pool reserved, and the
 // block-upload share of the loop wall) through the logger handed to the executor; they land on stderr
@@ -34,10 +37,12 @@
 
 #include "serve/image_generation_service.h"
 #include "serve/image_job_progress.h"
-#include "serve/image_text_tower.h"
 #include "serve/openai_images.h"
 #include "product/logging/logging.h"
 #include "serve/reference_image.h"
+
+// The family the bench serves, and the value types its three steps speak.
+#include "infernix/image/family.h"
 
 #include <infernix/engine.h>
 
@@ -48,6 +53,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -98,34 +104,38 @@ private:
 };
 
 // The device job alone, measured inside the interlude: the encode, the base64 and the file are the
-// service's work after it, so they land in total_ms and not in pause_ms.
+// service's work after it, so they land in total_ms and not in pause_ms. The work timed here is the
+// FAMILY's execute step -- the bench builds no executor and owns no artifact work; it holds the number.
 class TimingExecutor {
 public:
-    TimingExecutor(infernix::serve::ImageJobExecutor inner, TimingRunner* runner)
-        : inner_(std::move(inner)), runner_(runner) {}
-
-    infernix::serve::FinishedPicture operator()(const infernix::serve::OpenAIImagesRequest& request,
-                                               std::uint64_t seed,
-                                               std::span<const std::uint16_t> prompt_embeds,
-                                               std::span<const std::uint16_t> negative_embeds,
-                                               std::span<const infernix::serve::ReferencePlanes> references,
-                                               void* image_stream,
-                                               const std::shared_ptr<infernix::serve::ImageJobProgress>& progress,
-                                               const infernix::serve::EditConditioning* edit,
-                                               std::uint64_t predicted_peak_bytes) {
-        const auto t0 = std::chrono::steady_clock::now();
-        auto picture  = inner_(request, seed, prompt_embeds, negative_embeds, references, image_stream,
-                               progress, edit, predicted_peak_bytes);
-        last_device_ms = ms_since(t0);
-        return picture;
-    }
-
     double last_device_ms = 0.0;
-
-private:
-    infernix::serve::ImageJobExecutor inner_;
-    TimingRunner* runner_;
 };
+
+TimingExecutor* g_timing = nullptr;   // the row's measurement handle, set once in main
+
+// The family's own device step, kept un-wrapped: the wrapper below calls THIS, so device_ms is the real
+// device work and not a measurement of the measurement. It is the execute pointer init_family handed out,
+// recorded once in main and never changed after that.
+std::expected<infernix::image::FinishedPicture, infernix::image::FinishedJobFailure> (*g_real_execute)(
+    const infernix::image::PreparedJob&, void*,
+    const std::shared_ptr<infernix::image::ImageJobProgress>&) noexcept =
+    [](const infernix::image::PreparedJob&, void*,
+       const std::shared_ptr<infernix::image::ImageJobProgress>&) noexcept
+        -> std::expected<infernix::image::FinishedPicture, infernix::image::FinishedJobFailure> {
+        return std::unexpected(infernix::image::FinishedJobFailure{
+            infernix::image::ExecuteFailure::Draw, "image stage bench: no family was built"});
+    };
+
+// The ONE step this tool measures, wrapped. The service is served a family that is the built family with
+// this in its execute slot; the family it hands over is the local in main(), which outlives the service.
+[[nodiscard]] std::expected<infernix::image::FinishedPicture, infernix::image::FinishedJobFailure>
+timed_execute(const infernix::image::PreparedJob& job, void* image_stream,
+              const std::shared_ptr<infernix::image::ImageJobProgress>& progress) noexcept {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto picture  = g_real_execute(job, image_stream, progress);
+    if (g_timing != nullptr) { g_timing->last_device_ms = ms_since(t0); }
+    return picture;
+}
 
 std::string base64_encode(const std::vector<std::uint8_t>& bytes) {
     static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -234,6 +244,10 @@ int main() {
 
     const std::string image_artifact  = image;
     const std::string image_model     = env_or("INFERNIX_BENCH_IMAGE_MODEL", "qwen-image-2-1");
+    // The family this bench serves, named by the bench's OWN option -- the same name --image-family takes,
+    // resolved by the same one switch and built by the same init_family the lane calls. The request's
+    // `model` field above is a separate string (what a client sends) and is not what chooses a pipeline.
+    const std::string bench_family    = env_or("INFERNIX_BENCH_IMAGE_FAMILY", "qwen-image-2-1");
     const std::uint32_t max_context   = static_cast<std::uint32_t>(std::atoi(env_or("INFERNIX_BENCH_MAX_CONTEXT", "65536")));
     const std::uint64_t expert_ram    = static_cast<std::uint64_t>(
                                             std::atoi(env_or("INFERNIX_BENCH_EXPERT_RAM_GIB", "8"))) * 1024ULL * 1024ULL * 1024ULL;
@@ -257,44 +271,46 @@ int main() {
 
     infernix::Engine engine(options);
 
+    // The family, built the way the lane builds it (src/serve/image_startup.cpp): the one switch resolves
+    // the name the bench's own option gave, and init_family reads the artifact's declarations and the
+    // processor's files NOW, over the same two paths serve passes it. An artifact this family cannot bind
+    // is the bench's SKIP, not a row of zeros -- the same fail-closed shape the serve gives it, where it is
+    // a startup error. The ref row needs the processor: the admission sizes the ti2i prompt with the
+    // family's own render of it, and a request that carries a reference the family cannot render is
+    // refused as unconfigured.
+    const auto family_kind = infernix::image::parse_image_family(bench_family);
+    if (!family_kind.has_value()) {
+        std::printf("SKIP: INFERNIX_BENCH_IMAGE_FAMILY=%s names no family (allowed: %s)\n",
+                    bench_family.c_str(),
+                    std::string(infernix::image::image_family_names_for_help()).c_str());
+        return 77;
+    }
+    auto built = infernix::image::init_family(
+        *family_kind, infernix::image::FamilyInitOptions{image_artifact, tower, logger});
+    if (!built.has_value()) {
+        std::printf("SKIP: family %s cannot serve %s: %s\n", bench_family.c_str(),
+                    image_artifact.c_str(), built.error().c_str());
+        return 77;
+    }
+    g_real_execute = built->execute;
+    // The family the service is served: the built one, with this tool's measurement in the execute slot.
+    // Declared before the service, so it outlives it -- the service holds a reference to it.
+    infernix::image::ImageFamily family = std::move(*built);
+    family.execute = &timed_execute;
+
     infernix::serve::ImageJobStore jobs(64, 256ULL << 20);
     auto runner = std::make_unique<TimingRunner>(
         infernix::serve::make_engine_interlude_runner(engine));
     TimingRunner* runner_ptr = runner.get();
-    TimingExecutor executor(infernix::serve::make_artifact_image_job_executor(image_artifact, logger),
-                            runner_ptr);
+    TimingExecutor executor;
+    g_timing = &executor;
+    // Every row goes through the same admission a served request does -- the family's price, the yield
+    // probe, the walk -- and the same three steps. No prompt enhancer for this tool: that is the
+    // documented absent sidecar, and the rows never ask for one.
     infernix::serve::ImageGenerationService images(
-        std::move(runner), jobs,
-        infernix::serve::make_tower_prompt_renderer(tower),
-        infernix::serve::make_tower_prompt_embeds_provider(image_artifact),
-        infernix::serve::make_artifact_dit_dims_provider(image_artifact),
-        infernix::serve::ImageJobExecutor(
-            [executor_ptr = &executor](const infernix::serve::OpenAIImagesRequest& request, std::uint64_t seed,
-                                        std::span<const std::uint16_t> prompt_embeds,
-                                        std::span<const std::uint16_t> negative_embeds,
-                                        std::span<const infernix::serve::ReferencePlanes> references,
-                                        void* image_stream,
-                                        const std::shared_ptr<infernix::serve::ImageJobProgress>& progress,
-                                        const infernix::serve::EditConditioning* edit,
-                                        std::uint64_t predicted_peak_bytes) {
-                return (*executor_ptr)(request, seed, prompt_embeds, negative_embeds, references, image_stream,
-                                       progress, edit, predicted_peak_bytes);
-            }),
-        // The ref row needs both of these: the admission sizes the ti2i prompt with the reference
-        // renderer and reserves the vision lane from the artifact's own ViT dims, and a request that
-        // carries a reference with either one missing is refused as unconfigured. `tower` is the same
-        // processor directory the t2i renderer above reads.
-        infernix::serve::make_artifact_vision_dims_provider(image_artifact),
-        infernix::serve::make_tower_reference_prompt_renderer(tower),
-        // No prompt enhancer for this tool (the documented absent sidecar), and then the artifact's own VAE
-        // decoder geometry: every row here goes through the same admission a served request does, which
-        // prices each job's decode from the topology the binding verified -- and refuses a job that has
-        // none rather than reserving for a decode nobody read. Last the same artifact's resident inventory:
-        // the admission prices the job's weights from what the binding reports binding and leaving on the
-        // device, so a row with no inventory is refused as unconfigured like any other missing answer.
-        std::shared_ptr<infernix::serve::PromptEnhancer>{},
-        infernix::serve::make_artifact_vae_topology_provider(image_artifact),
-        infernix::serve::make_artifact_resident_ledger_provider(image_artifact));
+        infernix::serve::ImageGenerationService::Dependencies{
+            std::move(runner), jobs, family, std::shared_ptr<infernix::serve::PromptEnhancer>{},
+            logger});
 
     std::printf("BENCH engine max_context=%u expert_ram_gib=%llu image_artifact=%s\n", max_context,
                 static_cast<unsigned long long>(expert_ram / (1024ULL * 1024ULL * 1024ULL)),

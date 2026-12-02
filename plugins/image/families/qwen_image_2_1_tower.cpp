@@ -1,7 +1,10 @@
-#include "serve/image_text_tower.h"
+#include "infernix/image/text_tower.h"
 
 #include "artifact/reader.h"
 #include "models/qwen3_5/frontend/chat_template.h"
+// The compiled chat template the renderer holds owns a grammar session (its dtor deletes one), so this
+// translation unit needs the type, not just its forward declaration in output_session.h.
+#include "text/grammar.h"
 #include "models/qwen_image/image_weights.h"
 #include "models/qwen_image/text_tower.h"
 #include "models/qwen_image/vision_tower.h"
@@ -21,7 +24,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace infernix::serve {
+namespace infernix::image {
 namespace {
 
 namespace qi = models::qwen_image;
@@ -50,7 +53,7 @@ class PromptRenderer {
 public:
     explicit PromptRenderer(std::string processor_dir) : processor_(std::move(processor_dir)) {}
 
-    TowerPrompt operator()(const std::string& prompt) {
+    RenderedPrompt operator()(const std::string& prompt) {
         std::lock_guard lock(mutex_);
         ensure_locked();
         std::vector<fi::ChatMessage> messages(2);
@@ -58,7 +61,7 @@ public:
         messages[0].parts.push_back(fi::ChatPart::text_part(kImageSysPrompt));
         messages[1].role       = ChatRole::User;
         messages[1].parts.push_back(fi::ChatPart::text_part(prompt));
-        TowerPrompt out;
+        RenderedPrompt out;
         out.rendered = template_->render(messages).text;
         out.ids      = tokenizer_->encode(out.rendered);
         if (drop_rows_ == 0) {
@@ -76,10 +79,10 @@ public:
     // tokenize differently, which is exactly what the M1 gate measures) encoded with the genuine
     // tokenizer, with every <|image_pad|> expanded to its own reference's vision-token count. The
     // expansion is the processor's own: it replaces the single placeholder per image in place.
-    TowerPrompt reference(const std::string& prompt, const std::vector<std::uint64_t>& tokens_per_image) {
+    RenderedPrompt reference(const std::string& prompt, const std::vector<std::uint64_t>& tokens_per_image) {
         std::lock_guard lock(mutex_);
         ensure_locked();
-        TowerPrompt out;
+        RenderedPrompt out;
         out.rendered  = render_ti2i_template(prompt, tokens_per_image.size());
         out.ids       = expand_image_pads(tokenizer_->encode(out.rendered), tokens_per_image);
         out.drop_rows = drop_rows_locked();
@@ -146,7 +149,7 @@ class TowerProvider {
 public:
     explicit TowerProvider(std::string artifact_path) : path_(std::move(artifact_path)) {}
 
-    std::vector<std::uint16_t> operator()(const TowerPrompt& rendered) {
+    std::vector<std::uint16_t> operator()(const RenderedPrompt& rendered) {
         std::lock_guard lock(mutex_);
         ensure_locked();
         return qi::run_text_tower(*reader_, tower_, embed_table_, rendered.ids, rendered.drop_rows);
@@ -183,7 +186,7 @@ public:
 
     // The rendered prompt + the merger rows -> the DiT conditioning and the mask of the kept rows
     // that carry the picture. The tower entry is the same one the device-qualified M4 gate runs.
-    ConditionedPromptEmbeds run_conditioned(const TowerPrompt& rendered, const qi::ConditionedVision& vision) {
+    ConditionedPromptEmbeds run_conditioned(const RenderedPrompt& rendered, const qi::ConditionedVision& vision) {
         std::lock_guard lock(mutex_);
         ensure_locked();
         const qi::ConditionedTextTowerOutput out = qi::run_conditioned_text_tower(
@@ -398,33 +401,63 @@ std::shared_ptr<TowerProvider> shared_tower(const std::string& path) {
     return state;
 }
 
-PromptRendererProvider make_tower_prompt_renderer(const std::string& processor_dir) {
-    auto renderer = std::make_shared<PromptRenderer>(processor_dir);
+// One tokenizer and one compiled chat template per processor directory, shared by every renderer of
+// that directory: the template's compiled form and the tokenizer's merge tables are the whole cost of
+// a renderer, and the family asks for one on every prepare (the canvas walk prepares per canvas). Weak
+// entries so a directory nobody draws with does not pin the mapping.
+std::shared_ptr<PromptRenderer> shared_renderer(const std::string& processor_dir) {
+    static std::mutex registry_mutex;
+    static std::unordered_map<std::string, std::weak_ptr<PromptRenderer>> registry;
+    const std::lock_guard lock(registry_mutex);
+    for (auto it = registry.begin(); it != registry.end();) {
+        if (it->second.expired()) {
+            it = registry.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (auto found = registry.find(processor_dir); found != registry.end()) {
+        if (auto state = found->second.lock()) { return state; }
+    }
+    auto state = std::make_shared<PromptRenderer>(processor_dir);
+    registry.emplace(processor_dir, state);
+    return state;
+}
+
+std::function<RenderedPrompt(const std::string& prompt)>
+make_tower_prompt_renderer(const std::string& processor_dir) {
+    auto renderer = shared_renderer(processor_dir);
     return [renderer](const std::string& prompt) { return (*renderer)(prompt); };
 }
 
-ReferencePromptRendererProvider make_tower_reference_prompt_renderer(const std::string& processor_dir) {
-    auto renderer = std::make_shared<PromptRenderer>(processor_dir);
+std::function<RenderedPrompt(const std::string& prompt,
+                             const std::vector<std::uint64_t>& tokens_per_image)>
+make_tower_reference_prompt_renderer(const std::string& processor_dir) {
+    auto renderer = shared_renderer(processor_dir);
     return [renderer](const std::string& prompt, const std::vector<std::uint64_t>& tokens_per_image) {
         return renderer->reference(prompt, tokens_per_image);
     };
 }
 
-PromptEmbedsProvider make_tower_prompt_embeds_provider(const std::string& image_artifact_path) {
+std::function<std::vector<std::uint16_t>(const RenderedPrompt& rendered)>
+make_tower_prompt_embeds_provider(const std::string& image_artifact_path) {
     auto state = shared_tower(image_artifact_path);
-    return [state](const TowerPrompt& rendered) { return (*state)(rendered); };
+    return [state](const RenderedPrompt& rendered) { return (*state)(rendered); };
 }
 
-VisionRowsProvider make_tower_vision_rows_provider(const std::string& image_artifact_path) {
+std::function<models::qwen_image::ConditionedVision(const ReferenceVisionPlane& plane)>
+make_tower_vision_rows_provider(const std::string& image_artifact_path) {
     auto state = shared_tower(image_artifact_path);
     return [state](const ReferenceVisionPlane& plane) { return state->run_vision(plane); };
 }
 
-ConditionedEmbedsProvider make_tower_conditioned_embeds_provider(const std::string& image_artifact_path) {
+std::function<ConditionedPromptEmbeds(const RenderedPrompt& rendered,
+                                      const models::qwen_image::ConditionedVision& vision)>
+make_tower_conditioned_embeds_provider(const std::string& image_artifact_path) {
     auto state = shared_tower(image_artifact_path);
-    return [state](const TowerPrompt& rendered, const models::qwen_image::ConditionedVision& vision) {
+    return [state](const RenderedPrompt& rendered, const models::qwen_image::ConditionedVision& vision) {
         return state->run_conditioned(rendered, vision);
     };
 }
 
-} // namespace infernix::serve
+} // namespace infernix::image

@@ -4,8 +4,7 @@
 #include "product/speculative_options.h"
 #include "serve/anthropic_messages.h"
 #include "serve/http_transport.h"
-#include "serve/image_capabilities.h"
-#include "serve/image_generation_service.h"
+#include "serve/image_chat_hook.h"
 #include "serve/openai_common.h"
 #include "serve/request_log.h"
 
@@ -526,19 +525,12 @@ void HttpServer::register_routes() {
         // The busy signal. A keepalive that only asks "does the chat model answer" cannot tell a
         // drawing engine from a dead one: a chat request queued behind a two-minute picture waits
         // through the whole interlude and times out, and killing the serve at that moment destroys a
-        // job that was succeeding -- measured on 2026-11-01 22:30. Only this server knows whether a
-        // picture is in flight, so it says so here, where a supervisor looks first. Omitted entirely
-        // when no image pipeline was configured, rather than promising a zero nobody can distinguish
+        // job that was succeeding -- measured on 2026-11-01 22:30. Only the lane knows whether a
+        // picture is in flight, so it says so here, where a supervisor looks first
+        // (ImageModule::append_health_fields). The fields are omitted entirely when this server has no
+        // lane, and when its lane has no pipeline, rather than promising a zero nobody can distinguish
         // from an answer.
-        if (images_ != nullptr) {
-            const auto now = std::chrono::duration_cast<std::chrono::seconds>(
-                                 std::chrono::system_clock::now().time_since_epoch())
-                                 .count();
-            body["image_jobs"] = {{"in_flight", images_->in_flight_jobs()},
-                                  {"oldest_age_seconds",
-                                   images_->oldest_in_flight_age_seconds(
-                                       static_cast<std::int64_t>(now))}};
-        }
+        append_image_health_fields(*this, body);
         res.set_content(body.dump(), "application/json");
     });
     server_.Get(api_route_pattern("/models"),
@@ -571,23 +563,11 @@ void HttpServer::register_routes() {
                  [this](const httplib::Request& req, httplib::Response& res) {
                      handle_chat_completions(req, res);
                  });
-    server_.Post(api_route_pattern("/images/generations"),
-                 [this](const httplib::Request& req, httplib::Response& res) {
-                     handle_images_generations(req, res);
-                 });
-    // The OpenAI images/edits name, honored: same fields, and a reference that must be there. It
-    // is a route of its own rather than a flag on generations because that is what makes forgetting
-    // the picture a refusal instead of a text-to-image surprise.
-    server_.Post(api_route_pattern("/images/edits"),
-                 [this](const httplib::Request& req, httplib::Response& res) {
-                     handle_images_edits(req, res);
-                 });
-    // The finished picture, addressed by the artifact id the generation returned. The id is validated
-    // against its stored shape before any path is built, so a request cannot name a file.
-    server_.Get(api_route_pattern(R"(/images/([^/]+))"),
-                [this](const httplib::Request& req, httplib::Response& res) {
-                    handle_image_artifact(req, res);
-                });
+    // No /v1/images route is registered here. The lane registers its own three -- generations, edits and
+    // the finished picture -- when it attaches, through add_post_route/add_get_route below, in
+    // ImageModule::register_routes. A server that never attached a lane has no picture route at all, which
+    // on an INFERNIX_IMAGE=OFF build is the router's own 404 (there is no lane to answer a 503), and on an
+    // ON build with no --image-artifact is the lane's documented 503.
     server_.Get(api_route_pattern("/capabilities"),
                 [this](const httplib::Request& req, httplib::Response& res) {
                     handle_capabilities(req, res);
@@ -638,8 +618,9 @@ void HttpServer::register_routes() {
 }
 
 std::string HttpServer::image_model_id() const {
-    if (images_ == nullptr || !images_->is_configured()) { return {}; }
-    return image_model_id_from_artifact(options_.image_artifact_path);
+    // The lane's answer, through the lane's door: the artifact's stem is the image model's name, and a
+    // server with no lane -- and a lane with no pipeline -- advertises no image model at all.
+    return image_model_id_of(*this);
 }
 
 void HttpServer::handle_models(const httplib::Request&, httplib::Response& res) const {
@@ -649,12 +630,16 @@ void HttpServer::handle_models(const httplib::Request&, httplib::Response& res) 
 }
 
 void HttpServer::handle_capabilities(const httplib::Request&, httplib::Response& res) const {
-    res.set_content(make_capabilities_json(options_, public_model_id_, image_model_id()),
+    // The image half is the lane's answer (ImageModule::capabilities_block), published as it wrote it:
+    // every limit in it is a field of the contract the attached family draws by, so a client reading this
+    // document is reading the limits the image parsers enforce. With no lane attached the answer is the
+    // empty one and the document carries no image key at all.
+    res.set_content(make_capabilities_json(options_, public_model_id_, image_capabilities_of(*this)),
                     "application/json");
 }
 
 std::string make_capabilities_json(const ServeOptions& options, std::string_view chat_model_id,
-                                   std::string_view image_model_id) {
+                                   const ImageCapabilities& image) {
     using Json = nlohmann::json;
     Json payload = {
         {"object", "infernix.capabilities"},
@@ -788,37 +773,18 @@ std::string make_capabilities_json(const ServeOptions& options, std::string_view
         {"endpoints", Json{{"chat_completions", "/v1/chat/completions"},
                            {"responses", "/v1/responses"},
                            {"messages", "/v1/messages"}}}};
-    add_image_capabilities(payload, options, image_model_id); // the image lane's own blocks: serve/image_capabilities.cpp
+    // The image half, authored by the lane (plugins/image/serve/image_module.cpp) and poured in as it was
+    // written: the two blocks, always both, and the two endpoint names. A null block is the lane's own way
+    // of reporting a process with no image model, so a client that reads only this document still learns
+    // which routes exist and which answers 503. With no lane in this build -- INFERNIX_IMAGE=OFF -- nothing
+    // is added: no image key, no images endpoint, and no family's limits read into a chat-only document.
+    if (image.lane_present) {
+        payload["image_generation"]        = image.image_generation;
+        payload["image_edit"]              = image.image_edit;
+        payload["endpoints"]["images_generations"] = "/v1/images/generations";
+        payload["endpoints"]["images_edits"]       = "/v1/images/edits";
+    }
     return payload.dump();
-}
-
-void HttpServer::handle_image_artifact(const httplib::Request& req, httplib::Response& res) const {
-    const std::string id             = req.matches.size() > 1 ? req.matches[1].str() : std::string();
-    const std::filesystem::path path = generated_image_path(id);
-    std::ifstream input(path, std::ios::binary);
-    if (!path.empty() && input) {
-        std::string body{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-        if (input.bad()) { body.clear(); }
-        if (!body.empty()) {
-            res.set_header("Cache-Control", "no-store");
-            res.set_content(std::move(body), "image/png");
-            return;
-        }
-    }
-    // No picture file yet (or never): a stored job still answers with its status object, so a
-    // client polling an id can watch an in-flight generation instead of seeing 404.
-    if (images_ != nullptr) {
-        if (const auto status = images_->job_status_json(id); !status.is_null()) {
-            res.set_header("Cache-Control", "no-store");
-            res.set_content(status.dump(), "application/json");
-            return;
-        }
-    }
-    write_openai_error(res, ApiError{.status  = 404,
-                                     .type    = "invalid_request_error",
-                                     .message = "image '" + id + "' not found",
-                                     .param   = "id",
-                                     .code    = "image_not_found"});
 }
 
 void HttpServer::handle_model(const httplib::Request& req, httplib::Response& res) const {
@@ -866,11 +832,24 @@ void HttpServer::attach(GenerationService& service) {
                                       service.sampling_defaults(), public_model_id_, load, memory);
 }
 
-void HttpServer::attach_images(ImageGenerationService& images) {
-    if (images_ != nullptr) {
-        throw std::logic_error("HTTP image generation service is already attached");
+void HttpServer::attach_image_module(ImageModule& module) {
+    if (image_ != nullptr) {
+        throw std::logic_error("HTTP image module is already attached");
     }
-    images_ = &images;
+    // One field, set once. Everything this server says about pictures -- its two routes, the picture
+    // queue on /health, the image model in /v1/models, the blocks on /v1/capabilities, the tool a chat
+    // request is offered -- is that lane's answer, read through serve/image_chat_hook.h, and the
+    // contract they all quote is the one the family it was built over declares. The server keeps no
+    // copy of any of it, so nothing here can drift from what the lane enforces.
+    image_ = &module;
+}
+
+void HttpServer::add_post_route(const std::string& pattern, RouteHandler handler) {
+    server_.Post(pattern, std::move(handler));
+}
+
+void HttpServer::add_get_route(const std::string& pattern, RouteHandler handler) {
+    server_.Get(pattern, std::move(handler));
 }
 
 bool HttpServer::listen() {

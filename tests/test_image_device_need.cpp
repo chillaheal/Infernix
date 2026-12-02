@@ -18,11 +18,12 @@
 // a reimplementation would have kept the 4096 alive.
 #include "media/encode/png_encode.h"
 #include "serve/image_generation_service.h" // srv::base64_encode_bytes
-#include "serve/openai_images.h"            // srv::snap_to_32
+#include "serve/openai_images.h"            // srv::snap_to_latent, srv::image_latent_grid_px
 #include "serve/reference_image.h"          // srv::prepare_reference_planes
 // The rope inverse the prompt tower uploads is this type's member, and its size is the figure the ledger
 // bills at 1024 -- taken from the ops contract that allocates it (text_tower.cu:214), not from a number
 // this file adopts.
+#include "infernix/image/family.h"          // image::qwen_image_2_1_family().constants
 #include "infernix/ops/rope.h"              // ops::PreparedRope::inverse
 
 #include <algorithm>
@@ -63,6 +64,15 @@ void check(bool ok, const char* what, const std::string& detail) {
         ++failures;
         std::printf("FAIL: %s\n  %s\n", what, detail.c_str());
     }
+}
+
+// The family the serve boots with. The route's geometry is this contract's, not the protocol's: the
+// snap grid, the dimension range and the reference cap are read from the selected family's
+// FamilyConstants (src/serve/openai_images.h states what it owns and what it does not), so the route
+// this suite bills against is enumerated over the family's own numbers. A second family would move
+// them, and the ledger would be repriced here rather than quietly matched to a stale 16 and 32.
+const infernix::image::FamilyConstants& family_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
 }
 
 // The bound DiT's shape: the shipped artifact's own, as the loader gate pins it
@@ -2918,9 +2928,10 @@ int main() {
     // kept out of host tests (src/models/qwen_image/sources.cmake).
     //
     // WHAT the number has to be is a question about the ROUTE, not about this header, so it is asked of
-    // the route: the real serve::snap_to_32 (src/serve/openai_images.cpp:75-89) and the real
-    // prepare_reference_planes (src/serve/reference_image.cpp) on encoded PNGs. The snap is the EXPORTED
-    // function rather than a copy on purpose -- a change to the route's rounding then moves this
+    // the route: the real serve::snap_to_latent (src/serve/openai_images.cpp, over the grid
+    // serve::image_latent_grid_px derives from the family's advertised 16 and the DiT's 2x2 packing) and
+    // the real prepare_reference_planes (src/serve/reference_image.cpp) on encoded PNGs. The snap is the
+    // EXPORTED function rather than a copy on purpose -- a change to the route's rounding then moves this
     // enumeration with it instead of agreeing with the mistake, which is exactly how the 4096 that used
     // to live beside the charge survived: the constant and the test were both told the same wrong story
     // (the 32-grid rounds each side independently and can round BOTH up, so a 4:3 reference is 1184x896 =
@@ -2941,15 +2952,23 @@ int main() {
         };
         constexpr std::uint64_t kCap   = qi::kVisionWorstReferencePatches;
         constexpr double        kArea  = 1024.0 * 1024.0; // reference_image.cpp:21 (file-static there)
-        constexpr int           kGrid  = 32;              // serve::snap_to_32's grid
+        // The grid is the FAMILY's: the advertised downscale times the DiT's 2x2 latent packing, which is
+        // the product src/serve computes (openai_images.h image_latent_grid_px) and the figure
+        // qi::kReferenceSnapGridPx is static_asserted against. Nothing here is a second copy of it.
+        const int kGrid = static_cast<int>(srv::image_latent_grid_px(
+            family_constants().spatial_downscale));
+        check(kGrid == static_cast<int>(qi::kReferenceSnapGridPx),
+              "the grid the route snaps the reference on is the grid the ledger bills on");
         const auto patches_of = [](std::uint32_t w, std::uint32_t h) {
             return (std::uint64_t(w) / 16ULL) * (std::uint64_t(h) / 16ULL);
         };
         // The route as src/serve writes it: each side snapped on its own, and the pair refused when
         // either snapped side fell below the grid (reference_image.cpp:346-352).
-        const auto route_plane = [](double ratio) -> std::pair<int, int> {
-            const int w = srv::snap_to_32(std::sqrt(kArea * ratio));
-            const int h = srv::snap_to_32(std::sqrt(kArea / ratio));
+        const auto route_plane = [kGrid](double ratio) -> std::pair<int, int> {
+            const int w = srv::snap_to_latent(std::sqrt(kArea * ratio),
+                                              family_constants().spatial_downscale);
+            const int h = srv::snap_to_latent(std::sqrt(kArea / ratio),
+                                              family_constants().spatial_downscale);
             if (w < kGrid || h < kGrid) { return {0, 0}; }
             return {w, h};
         };
@@ -3115,7 +3134,8 @@ int main() {
         const auto prepared_pane = [&](std::uint32_t w, std::uint32_t h, const char* what) {
             std::pair<std::uint32_t, std::uint32_t> plane{0, 0};
             try {
-                const srv::ReferencePlanes planes = srv::prepare_reference_planes(reference(w, h));
+                const srv::ReferencePlanes planes =
+                    srv::prepare_reference_planes(reference(w, h), family_constants());
                 plane = {planes.vae.width_px, planes.vae.height_px};
             } catch (const std::exception& error) {
                 ++failures;
@@ -3148,7 +3168,7 @@ int main() {
             // arm has no reachable input: the only legal way to meet it is the equality above.
             bool refused_by_the_route = false;
             try {
-                (void)srv::prepare_reference_planes(reference(4096, 1));
+                (void)srv::prepare_reference_planes(reference(4096, 1), family_constants());
             } catch (const std::invalid_argument& error) {
                 refused_by_the_route = std::string(error.what()).find("aspect ratio is too extreme") !=
                                        std::string::npos;
@@ -3156,6 +3176,47 @@ int main() {
             }
             check(refused_by_the_route,
                   "a reference past the route's aspect gate is refused as a client error, not a 500");
+        }
+        {
+            // The ceiling arm of the SAME gate. The shipped family's aspect gate keeps every admitted
+            // reference inside the plane the ledger bills, so the over-the-ceiling arm has no reachable
+            // input under the shipped constants -- the equality case above is its boundary. The arm is
+            // still the code that answers a snap and a ledger that disagree, and a 400 is the answer it
+            // owes: the family's own encoder refuses that plane with a runtime_error that is not an
+            // ApiException, so the client would get a 500 for a picture it was allowed to name. Feed the
+            // route a family whose ceiling sits one patch below the plane it snaps (which is exactly what
+            // a family whose constants lag its encoder's charge is), and the certified square must come
+            // back refused by the route's own gate, by name and by number, as a client error. Removing
+            // the gate here makes this case paint, and the check fails.
+            infernix::image::FamilyConstants tight = family_constants();
+            tight.maximum_reference_patches = 4096U - 1U; // the square's plane is 64 x 64 patches
+            std::string ceiling_error;
+            bool served = true;
+            try {
+                (void)srv::prepare_reference_planes(reference(64, 64), tight);
+            } catch (const std::invalid_argument& error) {
+                served = false;
+                ceiling_error = error.what();
+            } catch (const std::exception&) {
+                ceiling_error = "not a client error";
+            }
+            check(!served,
+                  "a plane above the family's priced ceiling is refused by the route, not painted");
+            check(ceiling_error.find("1024x1024") != std::string::npos &&
+                      ceiling_error.find("4096 vision patches") != std::string::npos &&
+                      ceiling_error.find("more than the 4095") != std::string::npos,
+                  "the refusal names the plane, the charge and the ceiling it is priced up to");
+            // And the arm is a strict ceiling: the same square against the family that prices exactly
+            // that many patches paints, which is the boundary the shipped equality case rides.
+            tight.maximum_reference_patches = 4096U;
+            bool boundary_served = true;
+            try {
+                (void)srv::prepare_reference_planes(reference(64, 64), tight);
+            } catch (const std::exception& error) {
+                boundary_served = false;
+                std::printf("FAIL: the priced-ceiling equality reference refused: %s\n", error.what());
+            }
+            check(boundary_served, "a reference landing exactly on the priced ceiling is served");
         }
     }
 

@@ -11,6 +11,14 @@ included. A target whose sources are all ours-only is entirely lane and is taken
 upstream also builds is filtered to the files a lane cmake file actually names, so the port carries
 the lane and not the fork's unrelated work.
 
+Two ownership rules keep the set the lane's and nothing else. Generated build trees are never seeds: the
+walk skips what .gitignore ignores (build/, build-*/, cmake-build-*/), because a CMake-generated
+CTestTestfile.cmake names every test target in the tree, lane and non-lane alike, and reading it as a
+seed copies a parallel session's brand-new test as lane content. And a _test target counts only when one
+of the lane's OWN test manifests (image_lane_tests.cmake, image_lane.tests.cmake, the ours-only
+qwen_image tests.cmake) registers it: upstream owns its tests.cmake files, the fork edits them, and a
+target registered only there is upstream's suite, not the image lane.
+
 Usage:
   py -3.13 -I tools/image_lane_copy_set.py --upstream <sha> --build-dir build-windows \
       [--write-json docs/maintainer/image-lane.copy-set.json] [--check]
@@ -47,9 +55,53 @@ EXPLICIT = ("tools/prompt_enhancer/pe_worker.py", "tools/convert/qwen_image.py",
             # The port carries its own contract across, so the ported tree can re-verify itself at the
             # next upstream sync instead of trusting a person to remember the manifest.
             "tools/check_image_seams.py", "tools/image_lane_copy_set.py", "tools/port_lane.ps1",
+            "tools/measure_lane_hunks.py",
             "docs/maintainer/image-integration-points.md", "docs/maintainer/image-lane.copy-set.json")
 SKIP_DIRS = {".git", "build-windows", "build", "third_party", "node_modules", ".superpowers",
              ".agent", "out", "profiles", "__pycache__"}
+# Every generated build tree, by the name .gitignore ignores (build/, build-*/, cmake-build-*/), not by
+# one hard-coded directory name: the --build-dir is a knob, and a second configure tree (build-off) that
+# the walk misses enters "present", is absent upstream, ends in .cmake, so it becomes a SEED -- and a
+# generated CTestTestfile.cmake names every test target in the tree, lane and non-lane alike. Its targets
+# then carry their files into the copy set as if the lane owned them.
+BUILD_DIR_RE = re.compile(r"^(?:build|cmake-build)(?:-.*)?$")
+TEST_TARGET_RE = re.compile(r"_test(?:s)?$")
+# The residue vocabulary docs/maintainer/image-integration-points.md documents for its standard rows. It
+# is the manifest's own definition of what makes a line the lane's, so it is what decides a test file that
+# registration cannot decide.
+LANE_TOKENS = ("image", "Image", "prompt_enhance", "run_image_job", "generate_image",
+               "kChatImageToolName", "chat_tool", "ChatImage")
+# Test targets the lane owns that the fork registered in UPSTREAM test manifests (the fork edits those
+# files, so registration there proves nothing) and that carry none of the residue tokens. Each entry is
+# checked by hand against the tree, with the measurement that decides it written in the entry. A host-only
+# contract test over the lane's ops names no kernel, so it cannot carry a token, and what puts it in the
+# lane is the commit that added it. The tool PRINTS every target it drops: a drop is a decision to make
+# here or in a lane test manifest, never a silent omission, and --check does not gate a wrong one (the
+# manifest's copy-set paragraph says the same, so a porter meets it there first).
+LANE_TEST_ADDITIONS = {
+    "infernix_linear_noalias_test":
+        "tests the host-side no-alias contract of the lane's linear ops: an aliasing x/out is refused with "
+        "std::invalid_argument by validate_linear_semantics before dispatch_linear, the cross-threadblock "
+        "write-after-read hazard observed at M=K=4096, N=11. Its own header says 'Host-only -- it never runs "
+        "a kernel', and the file has 0 hits for nvfp4|mxfp8|dit|awq|gptq|fp8, so it names no kernel and "
+        "carries no token. Added by the lane's own commit e2ef1e9d 'feat(image): serve Qwen-Image-2.1 "
+        "generation on all routes with chat auto-image and reference images' "
+        "(git log --diff-filter=A -- tests/ops/linear/test_linear_noalias.cpp). Registered in "
+        "tests/ops/linear/tests.cmake:137, which is upstream's file the fork edits.",
+    "infernix_machine_calibration_test":
+        "tests src/core/machine_calibration.{h,cpp}, both ours-only (0 files at the upstream ref, 1 each at "
+        "HEAD), and included by two lane files: src/models/qwen4_exp/program/program_impl.h:15 and "
+        "src/runtime/expert_offload/expert_offload.cpp:6, which read MachineCalibration::from_switch() at "
+        "program_impl.h:5764, expert_offload.cpp:359 and :524; "
+        "src/models/qwen4_exp/program/cpu_rates.cpp:156 reads from_switch() too, header included "
+        "transitively. Registered in tests/cmake/CoreTests.cmake:105, which is upstream's file the fork "
+        "edits.",
+}
+# A test manifest is a cmake file that REGISTERS test targets. The lane owns its own (image_lane_tests.cmake,
+# image_lane.tests.cmake, and the ours-only tests/models/qwen_image/tests.cmake); upstream owns its
+# tests.cmake files, which the fork edits. A _test target registered only in an upstream manifest is
+# upstream's suite, or a parallel session's work in a lane-touched file, and is not lane content.
+TEST_MANIFEST_RE = re.compile(r"^.*test.*\.cmake$", re.I)
 
 TARGET_RE = re.compile(r"\badd_(?:executable|library)\s*\(\s*([A-Za-z0-9_][A-Za-z0-9_\-.]*)")
 LIB_RE = re.compile(r"\binfernix_[a-z0-9_]+")
@@ -97,7 +149,7 @@ def main():
 
     present = set(ours_head)
     for dirpath, dirnames, filenames in os.walk(repo):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not BUILD_DIR_RE.match(d)]
         for name in filenames:
             if not name.endswith(".pyc"):
                 present.add(os.path.relpath(os.path.join(dirpath, name), repo).replace("\\", "/"))
@@ -127,6 +179,28 @@ def main():
     targets = {t for t in targets
                if "/" not in t and not t.endswith((".cpp", ".cu", ".h", ".cmake", ".py"))
                and not HELPER_NAME_RE.match(t) and t != "infernix_internal_includes"}
+
+    # Upstream's own test manifests, read as the fork edits them. The fork registers tests in those files,
+    # the lane's and other sessions' alike, so a target registered there is only a CANDIDATE: the rules
+    # below decide it, and registration there never decides it alone. Without this pass a lane test that
+    # the fork registered upstream-side is invisible to the derivation and silently lost from the port.
+    for rel in sorted(ours_head):
+        if (rel.startswith("tests/") and rel.endswith(".cmake") and rel not in seeds and rel in upstream
+                and TEST_MANIFEST_RE.match(posixpath.basename(rel))):
+            text = read(rel)
+            targets.update(t for t in TARGET_RE.findall(text) + HELPER_RE.findall(text)
+                           if "/" not in t and TEST_TARGET_RE.search(t))
+
+    # The test targets the lane itself registers, taken from OUR test manifests only. A _test target that
+    # reaches the derivation by any other route (a generated CTestTestfile, a bare mention of a target
+    # upstream defines) is not lane work, and the test sources it builds are not copied.
+    lane_test_targets = set()
+    for s in seeds:
+        if TEST_MANIFEST_RE.match(posixpath.basename(s)):
+            text = read(s)
+            lane_test_targets.update(TARGET_RE.findall(text))
+            lane_test_targets.update(HELPER_RE.findall(text))
+    lane_test_targets = {t for t in lane_test_targets if TEST_TARGET_RE.search(t)}
 
     vindex = {}
     for dirpath, _dn, filenames in os.walk(build):
@@ -169,8 +243,15 @@ def main():
 
     seed_text = "\n".join(read(s) for s in seeds)
     seed_names = {posixpath.basename(m) for m in FILE_TOKEN_RE.findall(seed_text)}
-    files, lane_only, shared = set(), [], []
+    files, lane_only, shared, dropped = set(), [], [], []
     for name, fs in sorted(per_target.items()):
+        if TEST_TARGET_RE.search(name) and name not in lane_test_targets and name not in LANE_TEST_ADDITIONS:
+            # Registered in an upstream test manifest only: the fork edits those files, so registration
+            # there is not lane ownership (a parallel session's new test lands the same way). The manifest's
+            # residue vocabulary decides, and the tool prints the call it makes.
+            if not any(any(tok in read(f) for tok in LANE_TOKENS) for f in fs if f in missing):
+                dropped.append(name)
+                continue
         compiles = [f for f in fs if f.endswith(COMPILE_EXT)]
         if compiles and all(f in missing for f in compiles):
             lane_only.append(name)
@@ -236,6 +317,13 @@ def main():
             print("  no project: %s" % ", ".join(sorted(unknown)[:12]))
         print("copy set   : %d file(s) to carry across" % len(copy_set))
         print("excluded   : %d (each justified in the JSON)" % len(EXCLUSIONS))
+        if dropped:
+            print("test targets not registered by a lane test manifest (upstream's suite, not copied): %d"
+                  % len(dropped))
+            for t in dropped:
+                print("  not lane  : %s" % t)
+            print("  (lane work? register the target in a lane test manifest, or name it in "
+                  "LANE_TEST_ADDITIONS with the evidence -- never by omission)")
 
     if args.check:
         json_path = args.write_json or "docs/maintainer/image-lane.copy-set.json"

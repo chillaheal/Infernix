@@ -4,18 +4,22 @@
 #include "serve/image_generation_service.h"
 
 #include "artifact/schema.h"
+#include "image/fake_family.h"
+#include "infernix/image/family.h"
 #include "media/encode/png_encode.h"
 #include "models/qwen_image/vae_topology_fixture.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +33,15 @@ int failures = 0;
 void check(bool ok, const std::string& what) {
     std::cout << (ok ? "ok: " : "FAIL: ") << what << '\n' << std::flush;
     if (!ok) { ++failures; }
+}
+
+// The family the service is built with. The service admits a job on this contract's joint ceiling, prices
+// a canvas step off its grid, snaps a reference on its downscale and refuses guidance above its CFG floor
+// (src/serve/openai_images.h owns no request limits), so every service in this file is constructed over
+// the shipped family and every boundary in it is computed from these numbers -- a limit the service read
+// from a literal of its own would no longer meet the case that probes it.
+const infernix::image::FamilyConstants& qwen_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
 }
 
 class FakeRunner final : public ImageInterludeRunner {
@@ -117,7 +130,11 @@ private:
 // the claim under test is usually that it was asked for nothing.
 class FakeEnhancer final : public PromptEnhancer {
 public:
-    FakeEnhancer() : PromptEnhancer("http://127.0.0.1:9", std::chrono::milliseconds{50}) {}
+    // The handle the service hands the enhancer is the family's: the model the 503 names when no sidecar
+    // is running is the one this family's contract declares, not a protocol string.
+    FakeEnhancer()
+        : PromptEnhancer("http://127.0.0.1:9", std::chrono::milliseconds{50},
+                         qwen_constants().prompt_enhancer_model) {}
 
     [[nodiscard]] bool healthy() const override { return healthy_result; }
     void load() const override {
@@ -147,9 +164,36 @@ public:
     mutable int rewrites = 0;
 };
 
-PromptRendererProvider fixed_renderer() {
+// The seams of the family this suite drives, in the shapes the helpers below fill. They are the
+// fake_family::Seams fields' own types, spelled once here so a case writes its own answer as a lambda and
+// assigns it, exactly as it assigned a provider before.
+using infernix::image::PreparedJob;
+using infernix::image::PreparedJobRequest;
+using infernix::image::PreparedReference;
+using infernix::image::RenderedPrompt;
+
+using RendererSeam          = std::function<RenderedPrompt(const std::string&)>;
+using ReferenceRendererSeam = std::function<RenderedPrompt(const std::string&,
+                                                           const std::vector<std::uint64_t>&)>;
+using EmbedsSeam            = std::function<std::vector<std::uint16_t>(const RenderedPrompt&)>;
+using DimsSeam              = std::function<infernix::models::qwen_image::DiTDims()>;
+using VisionSeam            = std::function<infernix::models::qwen_image::VisionLaneDims()>;
+using TopologySeam          = std::function<infernix::models::qwen_image::VaeTopology()>;
+using LedgerSeam            = std::function<infernix::models::qwen_image::ResidentLedger()>;
+using ExecutorSeam          = std::function<FinishedPicture(const PreparedJob&)>;
+
+// The whole of the family's device step, for the few cases that are about the PROGRESS HANDLE the service
+// hands it: the yield's stream and the job's progress are the execute step's own arguments, so a case that
+// reads or drives them replaces this seam and not the executor above.
+using infernix::image::ExecuteFailure;
+using infernix::image::FinishedJobFailure;
+using infernix::image::PrepareRefusal;
+using ExecuteSeam           = std::function<std::expected<FinishedPicture, FinishedJobFailure>(
+    const PreparedJob&, void*, const std::shared_ptr<ImageJobProgress>&)>;
+
+RendererSeam fixed_renderer() {
     return [](const std::string& prompt) {
-        TowerPrompt rendered;
+        RenderedPrompt rendered;
         rendered.rendered   = prompt;
         rendered.ids        = std::vector<int>(8, 1);
         rendered.drop_rows  = 4;
@@ -157,12 +201,12 @@ PromptRendererProvider fixed_renderer() {
     };
 }
 
-PromptEmbedsProvider fixed_provider() {
-    return [](const TowerPrompt&) { return std::vector<std::uint16_t>(4U, 0U); };
+EmbedsSeam fixed_provider() {
+    return [](const RenderedPrompt&) { return std::vector<std::uint16_t>(4U, 0U); };
 }
 
 // The dimensions the need is built from: the shipped Qwen-Image recipe's numbers, without an artifact.
-DiTDimsProvider fixed_dims() {
+DimsSeam fixed_dims() {
     return [] {
         infernix::models::qwen_image::DiTDims dims;
         dims.layers       = 32;
@@ -177,7 +221,7 @@ DiTDimsProvider fixed_dims() {
 }
 
 // The ViT lane's shape for the ledger's vision term -- the shipped vision_config, without an artifact.
-VisionLaneDimsProvider fixed_vision() {
+VisionSeam fixed_vision() {
     return [] {
         infernix::models::qwen_image::VisionLaneDims v;
         v.hidden       = 1152;
@@ -196,8 +240,8 @@ VisionLaneDimsProvider fixed_vision() {
 // decode's channels are the artifact's declaration and nothing else, so they are not written a second time
 // here: they come from the committed copy of the checkpoint's own vae/config.json through the PRODUCTION
 // reader, with the resident calibration stamped the way bind_image_vae stamps it
-// (tests/models/qwen_image/vae_topology_fixture.h), which is the same object serve hands its jobs through
-// make_artifact_vae_topology_provider. The VRAM-threshold cases below read the computed need directly, so
+// (tests/models/qwen_image/vae_topology_fixture.h), which is the same object the family hands the ledger
+// after reading the artifact's declaration. The VRAM-threshold cases below read the computed need directly, so
 // a fake with its own channel numbers would quietly certify a route that is not the shipped one. Where the
 // artifact's declaration is gated against the topology at all: tests/models/qwen_image/
 // test_image_vae_topology.cpp.
@@ -205,7 +249,7 @@ VisionLaneDimsProvider fixed_vision() {
 // Every construction in this file passes it: the request's topology member is a reference with no default
 // (the ledger cannot be asked to price a decode nobody read), and a service left without a provider refuses
 // a job as unconfigured -- which is itself a case below, the one at the unconfigured service.
-VaeTopologyProvider fixed_vae_topology() {
+TopologySeam fixed_vae_topology() {
     return [] {
         static const infernix::models::qwen_image::VaeTopology topology =
             infernix::tests::qwen_image::qwen_image_2_1_topology();
@@ -218,15 +262,15 @@ VaeTopologyProvider fixed_vae_topology() {
 // it is read through the PRODUCTION derivations and not written a second time here: the block slot from
 // qi::image_block_bytes(dims), the decoder from the committed topology's stamped calibration, the encoder
 // operand table the binder binds from, the tower figure the artifact-backed suite makes the container
-// answer for -- all of them through tests/models/qwen_image/vae_topology_fixture.h, which is what
-// make_artifact_resident_ledger_provider answers with in production, from the same geometry.
+// answer for -- all of them through tests/models/qwen_image/vae_topology_fixture.h, which is what the
+// family answers its ledger's resident half with, from the same geometry.
 //
 // Every construction in this file passes it, for the same reason the topology above is universal: the
 // ledger prices a job from it and nothing compiled stands in for it. The two ways it can be missing are
 // both pinned at the top of main() below -- no provider refuses the job as unconfigured (503), an answer
 // with every field zero refuses it AT the admission with 500 image_need_unpriceable -- and the throwing
 // shape, which is what production builds, is one of the seams of the case after those.
-ResidentLedgerProvider fixed_resident_ledger() {
+LedgerSeam fixed_resident_ledger() {
     return [] {
         static const infernix::models::qwen_image::ResidentLedger ledger = [] {
             const infernix::models::qwen_image::DiTDims dims = fixed_dims()();
@@ -241,9 +285,9 @@ ResidentLedgerProvider fixed_resident_ledger() {
 // text rows plus one run of tokens_per_image[0] <|image_pad|> rows. The admission sizes the joint
 // sequence on THESE ids (the ledger subtracts the pad rows itself, image_device_need.h:231-246), so a
 // fake that ignored the pads would hide a route that under-reserves the yield.
-ReferencePromptRendererProvider fixed_reference_renderer() {
+ReferenceRendererSeam fixed_reference_renderer() {
     return [](const std::string& prompt, const std::vector<std::uint64_t>& tokens_per_image) {
-        TowerPrompt rendered;
+        RenderedPrompt rendered;
         rendered.rendered      = prompt;
         const std::size_t pads = tokens_per_image.empty() ? 0ULL : tokens_per_image[0];
         rendered.ids.assign(8ULL + pads, 7);
@@ -268,18 +312,17 @@ ReferencePromptRendererProvider fixed_reference_renderer() {
     return infernix::media::encode::encode_png_rgba8(picture.width, picture.height, picture.rgba);
 }
 
-ImageJobExecutor fixed_executor() {
-    return [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-              std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-              const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
-        return fake_picture(0x01U);
-    };
+// The device half, as the family's execute step speaks it: the job it was prepared for in, a finished
+// picture out. The stream and the progress handle are the EXECUTE step's arguments, and the trampoline in
+// fake_family records those two per call, so a case that wants them sets seams.execute, not seams.executor.
+ExecutorSeam fixed_executor() {
+    return [](const PreparedJob&) { return fake_picture(0x01U); };
 }
 
-ImageJobExecutor throwing_executor() {
-    return [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-              std::span<const std::uint16_t>, std::span<const ReferencePlanes>,
-              void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
+// A draw that dies: the ordinary device failure, which the trampoline reports as ExecuteFailure::Draw and
+// the service answers 500 image_generation_failed.
+ExecutorSeam throwing_executor() {
+    return [](const PreparedJob&) -> FinishedPicture {
         throw std::runtime_error("image job exploded");
     };
 }
@@ -324,6 +367,19 @@ std::shared_ptr<const StoredImageJob> only_record(ImageJobStore& store) {
     return nullptr;
 }
 
+// The one pairing this suite was written to avoid: the Dependencies of a service over the fake family, with
+// the case's own runner, store and enhancer handle. Every construction in this file is this call -- the
+// twelve providers the service used to take were spelled out one at a time in each case, and the family they
+// added up to is the single object the service now receives. The service itself is neither copyable nor
+// movable (a mutex, and the store it reads through a reference), so the pairing is built in the case's own
+// declaration and the Dependencies reach the constructor as prvalues.
+[[nodiscard]] ImageGenerationService::Dependencies
+make_deps(std::unique_ptr<ImageInterludeRunner>&& runner, ImageJobStore& store,
+          std::shared_ptr<PromptEnhancer> enhancer) {
+    return ImageGenerationService::Dependencies{std::move(runner), store, fake_family::family(),
+                                               std::move(enhancer), nullptr};
+}
+
 void expect_precheck(const char* label, int status, const std::string& code,
                      ImageGenerationService& service) {
     const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
@@ -332,6 +388,29 @@ void expect_precheck(const char* label, int status, const std::string& code,
 }
 
 } // namespace
+
+namespace fake_family {
+
+// The seams every case starts from: reset() installs these, and a case replaces the one its claim is about.
+// They are the hand-written shipped numbers the twelve providers used to carry (the DiT, the ViT lane, the
+// renders), the committed checkpoint's decoder geometry through the production reader, and the resident
+// inventory derived from both -- and a device step that answers with a picture.
+void set_defaults() {
+    Seams& seams = state().seams;
+    seams.renderer           = fixed_renderer();
+    seams.reference_renderer = fixed_reference_renderer();
+    seams.embeds             = fixed_provider();
+    seams.dims               = fixed_dims();
+    seams.vision             = fixed_vision();
+    seams.vae_topology       = fixed_vae_topology();
+    seams.resident_ledger    = fixed_resident_ledger();
+    seams.executor           = fixed_executor();
+    seams.prepare            = &default_prepare;
+    seams.need               = &default_need;
+    seams.execute            = &default_execute;
+}
+
+} // namespace fake_family
 
 int main() {
     // base64 known vectors (RFC 4648 padding cases).
@@ -343,10 +422,17 @@ int main() {
     check(encode({'M', 'a'}) == "TWE=", "base64 Ma");
     check(encode({}) == "", "base64 empty");
 
-    // Not configured: no runner, no provider, no executor -> no stored job at all.
+    // Not configured: no runner, and a family that can do none of its three steps -> no stored job at all.
+    // The steps are what is_configured() reads: a lane whose family cannot prepare a job, price one or draw
+    // one can never complete a request, and /v1/models and /v1/capabilities gate on that answer, so a serve
+    // in this state must answer 503 and store nothing.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(nullptr, store, PromptRendererProvider{}, PromptEmbedsProvider{}, DiTDimsProvider{}, ImageJobExecutor{}, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::family().prepare = nullptr;
+        fake_family::family().need    = nullptr;
+        fake_family::family().execute = nullptr;
+        ImageGenerationService service(make_deps(nullptr, store, {}));
         check(!service.is_configured(), "empty service is not configured");
         expect_precheck("not configured", 503, "image_generation_not_configured", service);
         check(store.size() == 0U, "not-configured stores nothing");
@@ -361,8 +447,16 @@ int main() {
     // an image job must not advertise one.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService without_decoder(std::make_unique<FakeRunner>(), store, fixed_renderer(),
-                                     fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {});
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        fake_family::state().seams.vae_topology = nullptr;
+        // The decoder geometry is the term both of those steps read -- prepare sizes the decode from it and
+        // need reserves its bytes -- so a family that cannot read it does neither, which is exactly the
+        // state the two providers being null used to put the service in.
+        fake_family::family().prepare = nullptr;
+        fake_family::family().need    = nullptr;
+        ImageGenerationService without_decoder(make_deps(std::make_unique<FakeRunner>(), store, {}));
         check(!without_decoder.is_configured(),
               "a service with no decoder topology is not configured, so capabilities stay off");
         expect_precheck("no decoder topology", 503, "image_generation_not_configured", without_decoder);
@@ -378,9 +472,16 @@ int main() {
     // then fill the card, so it is refused AT the admission with the 500 named for the field.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
-                                       fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {},
-                                       fixed_vae_topology());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        fake_family::state().seams.resident_ledger = nullptr;
+        // The inventory is the term the price reads -- it reserves the bytes the binding leaves on the card
+        // -- and the prepare is what carries those facts to it, so with no answer from the binding the
+        // family can do neither step, which is the state the null provider used to put the service in.
+        fake_family::family().prepare = nullptr;
+        fake_family::family().need    = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         check(!service.is_configured(),
               "a service with no resident inventory is not configured, so capabilities stay off");
         expect_precheck("no resident inventory", 503, "image_generation_not_configured", service);
@@ -389,24 +490,25 @@ int main() {
 
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
-                                       fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {},
-                                       fixed_vae_topology(),
-                                       [] { return infernix::models::qwen_image::ResidentLedger{}; });
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        fake_family::state().seams.resident_ledger = [] { return infernix::models::qwen_image::ResidentLedger{}; };
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         check(service.is_configured(),
               "a service whose resident provider answers zero is configured: is_configured() is a query");
         expect_precheck("an all-zero resident inventory", 500, "image_need_unpriceable", service);
         check(store.size() == 0U, "a job refused for an empty resident inventory stores nothing");
     }
 
-    // The same refusal for a provider that is PRESENT AND THROWS, which is the shape production actually
-    // builds: each make_artifact_* provider re-opens the shipped .infernix container on first use and
-    // throws the artifact layer's own error when the component it reads is missing or unreadable
-    // (artifact::ArtifactError). A null provider is a shape apps/serve/main.cpp never constructs, so the
-    // case above alone left the real route untested -- and outside the guard the throw escaped generate()
-    // entirely, where handle_images catches ApiException only and httplib's exception handler answered
-    // 500 internal_error carrying the artifact's text. So all four artifact-delegating seams are pinned
-    // here: the refusal is the documented 503 image_generation_not_configured, the message is the
+    // The same refusal for a family answer that is PRESENT AND THROWS, which is the shape production
+    // actually builds: the family's own artifact readers re-open the shipped .infernix container on first
+    // use and throw the artifact layer's own error when the component they read is missing or unreadable.
+    // A seam that is merely empty is a shape init_family never leaves behind, so the case above alone left
+    // the real route untested -- and outside the guard the throw escaped generate() entirely, where
+    // handle_images catches ApiException only and httplib's exception handler answered 500 internal_error
+    // carrying the artifact's text. So all four artifact-delegating seams of the family's prepare step are
+    // pinned here: the refusal is the documented 503 image_generation_not_configured, the message is the
     // service's own, and nothing of what the artifact said reaches the client.
     {
         namespace qi = infernix::models::qwen_image;
@@ -429,10 +531,10 @@ int main() {
                 64, 48, std::vector<std::uint8_t>(64U * 48U * 4, 90U)));
         for (const auto& seam : seams) {
             ImageJobStore store(8, 1 << 20);
-            VaeTopologyProvider    topology = fixed_vae_topology();
-            DiTDimsProvider        dims     = fixed_dims();
-            VisionLaneDimsProvider vision  = fixed_vision();
-            ResidentLedgerProvider ledger   = fixed_resident_ledger();
+            TopologySeam topology = fixed_vae_topology();
+            DimsSeam     dims     = fixed_dims();
+            VisionSeam   vision   = fixed_vision();
+            LedgerSeam   ledger   = fixed_resident_ledger();
             switch (seam.which) {
                 case Seam::Decoder:
                     topology = [&artifact_prose] -> qi::VaeTopology {
@@ -455,10 +557,12 @@ int main() {
                     };
                     break;
             }
-            ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
-                                          fixed_provider(), std::move(dims), fixed_executor(),
-                                          std::move(vision), fixed_reference_renderer(), nullptr,
-                                          std::move(topology), std::move(ledger));
+            fake_family::reset();
+            fake_family::state().seams.dims = std::move(dims);
+            fake_family::state().seams.vision = std::move(vision);
+            fake_family::state().seams.vae_topology = std::move(topology);
+            fake_family::state().seams.resident_ledger = std::move(ledger);
+            ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, nullptr));
             // A provider that throws is still a provider: is_configured() is a QUERY, so it must not call
             // one -- and this line is the guard against that, since is_configured() is noexcept and a call
             // into these providers would take the whole suite down instead of failing a check.
@@ -482,8 +586,10 @@ int main() {
 
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-                                       fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         check(service.is_configured(), "full service is configured");
         const auto response = service.generate(sample_request(), 1000);
         check(response["created"] == 1000, "success stamps created");
@@ -506,8 +612,10 @@ int main() {
         // The seed is decided at submit time, so the record says which pixels this job drew: an
         // explicit seed verbatim, an omitted one the engine draw that nobody can recover after.
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-                                       fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         OpenAIImagesRequest pinned = sample_request();
         pinned.seed = 123456789ULL;
         check(!attempt([&] { return service.generate(pinned, 1000); }).threw,
@@ -522,7 +630,10 @@ int main() {
         auto runner = std::make_unique<FakeRunner>();
         runner->supports = false;
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         expect_precheck("interlude unsupported", 503, "image_interlude_unsupported", service);
         check(store.size() == 0U, "unsupported stores nothing");
     }
@@ -531,7 +642,10 @@ int main() {
         auto runner = std::make_unique<FakeRunner>();
         runner->available = false;
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         expect_precheck("engine unavailable", 503, "engine_unavailable", service);
         check(store.size() == 0U, "unavailable stores nothing");
     }
@@ -539,8 +653,11 @@ int main() {
     // The job itself fails while the interlude restores cleanly.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-                                       throwing_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = throwing_executor();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 500 && outcome.code == "image_generation_failed",
               "job failure -> 500 image_generation_failed");
@@ -557,22 +674,22 @@ int main() {
         {
         // Each family throws its own type, exactly as the device code does: an Op rejects a shape with
         // std::invalid_argument (image_device_util.h makes every CUDA failure a runtime_error).
-        const ImageJobExecutor rejected_by_an_op = [](
-            const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-            std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
+        ExecutorSeam rejected_by_an_op = [] (const PreparedJob& job) -> FinishedPicture {
+
             throw std::invalid_argument("attn_dit_joint: S must be 1..20480");
+        
         };
-        const ImageJobExecutor artifact_unbound = [](
-            const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-            std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) -> FinishedPicture {
+        ExecutorSeam artifact_unbound = [] (const PreparedJob& job) -> FinishedPicture {
+
             throw infernix::artifact::ArtifactError("text/embed_tokens is not bound");
+        
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService refused_by_an_op(std::make_unique<FakeRunner>(), store,
-                                                fixed_renderer(), fixed_provider(), fixed_dims(),
-                                                rejected_by_an_op, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = rejected_by_an_op;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService refused_by_an_op(make_deps(std::make_unique<FakeRunner>(), store, {}));
         const auto op_outcome =
             attempt([&] { return refused_by_an_op.generate(sample_request(), 1000); });
         check(op_outcome.threw && op_outcome.status == 500 &&
@@ -580,9 +697,11 @@ int main() {
               "an Op refusing the job geometry -> 500 image_request_unservable, not a draw failure");
 
         ImageJobStore artifact_store(8, 1 << 20);
-        ImageGenerationService artifact_failed(std::make_unique<FakeRunner>(), artifact_store,
-                                               fixed_renderer(), fixed_provider(), fixed_dims(),
-                                               artifact_unbound, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = artifact_unbound;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService artifact_failed(make_deps(std::make_unique<FakeRunner>(), artifact_store, {}));
         const auto artifact_outcome =
             attempt([&] { return artifact_failed.generate(sample_request(), 1000); });
         check(artifact_outcome.threw && artifact_outcome.status == 500 &&
@@ -593,8 +712,10 @@ int main() {
     // A second concurrent request is told the interlude is already in flight (429).
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::InFlight),
-                                       store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(FakeRunner::Mode::InFlight), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 429 && outcome.code == "image_interlude_in_flight",
               "in flight -> 429 image_interlude_in_flight");
@@ -613,8 +734,10 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1700); });
         check(refusal.threw && refusal.status == 503 &&
                   refusal.code == "image_vram_insufficient",
@@ -634,8 +757,10 @@ int main() {
         eyes->probe_answer   = FakeRunner::Fit{.fits = false,
                                                .expert_pool_frozen_by_lease = true,
                                                .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1750); });
         check(!outcome.threw, "a no from a frame pool the chat is holding admits the job");
         check(eyes->probes == 1 && eyes->runs == 1,
@@ -653,18 +778,24 @@ int main() {
                                                .freed_bytes_expected = 1ULL << 30};
         eyes->freed          = 1ULL << 20;
         bool executor_ran    = false;
-        ImageJobExecutor watch =
-            [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-                            std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
+        ExecutorSeam watch = [&executor_ran] (const PreparedJob& job) {
+
                 executor_ran = true;
                 return fake_picture(0x01U);
-            };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+            
+        };
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1760); });
-        check(refusal.threw && refusal.code == "image_vram_insufficient",
-              "a blind no whose yield cannot pay the floor is still refused");
+        // The keep-path denial the brief requires: a lease that kept the expert pool, admitted on the blind
+        // no, is refused on the bytes its own yield DELIVERED (the fake hands 1 MiB, the never-overfree
+        // yield of a frozen pool) with the documented 503 image_vram_insufficient -- on the request
+        // path, in the service, never by the facade's probe_fit / yield_for_image themselves.
+        check(refusal.threw && refusal.status == 503 && refusal.code == "image_vram_insufficient",
+              "a blind no whose yield cannot pay the floor is refused with a documented 503");
         check(eyes->runs == 1 && !executor_ran, "on the delivered bytes, before the first allocation");
         check(refusal.message.find("1 MiB already free") != std::string::npos ||
                   refusal.message.find("MiB already free") != std::string::npos,
@@ -675,8 +806,10 @@ int main() {
     // the fix, and a 500 tells the model to change something that was never the problem.
     {
         ImageJobStore store(8, 8ULL << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::Busy), store,
-                                       fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(FakeRunner::Mode::Busy), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1770); });
         check(outcome.threw && outcome.status == 429 && outcome.code == "image_interlude_busy",
               "no yieldable frontier -> 429 image_interlude_busy, never 500");
@@ -690,8 +823,10 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         OpenAIImagesRequest big    = sample_request();
         big.width    = 1024;
         big.height   = 1024;
@@ -707,8 +842,10 @@ int main() {
         auto          runner = std::make_unique<FakeRunner>();
         FakeRunner*   eyes   = runner.get();
         eyes->probe_answer   = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         OpenAIImagesRequest tiny  = sample_request();
         tiny.width   = 256;
         tiny.height  = 256;
@@ -730,15 +867,17 @@ int main() {
         eyes->probe_answer   = FakeRunner::Fit{.fits = true, .freed_bytes_expected = 24ULL << 30,
                                                .device_free_bytes = 0};
         bool executor_ran    = false;
-        ImageJobExecutor watch =
-            [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-                            std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                            const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
+        ExecutorSeam watch = [&executor_ran] (const PreparedJob& job) {
+
                 executor_ran = true;
                 return fake_picture(0x01U);
-            };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+            
+        };
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1800); });
         check(refusal.threw && refusal.code == "image_vram_insufficient",
               "a short grant is reported as the same refusal, not as a failed draw");
@@ -746,8 +885,10 @@ int main() {
         check(eyes->run_margin == 512ULL * 1024ULL * 1024ULL, "the yield is asked for a real margin");
     }
 
-        ImageGenerationService service(std::make_unique<FakeRunner>(FakeRunner::Mode::DrainFail),
-                                       store, fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(FakeRunner::Mode::DrainFail), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 503 && outcome.code == "image_interlude_failed",
               "drain miss -> 503 image_interlude_failed");
@@ -759,9 +900,10 @@ int main() {
     // Restoration not confirmed: the engine is Degraded and both failures are kept.
     {
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(
-            std::make_unique<FakeRunner>(FakeRunner::Mode::RestorationFault), store,
-            fixed_renderer(), fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(FakeRunner::Mode::RestorationFault), store, {}));
         const auto outcome = attempt([&] { return service.generate(sample_request(), 1000); });
         check(outcome.threw && outcome.status == 503 && outcome.code == "image_engine_degraded",
               "restoration fault -> 503 image_engine_degraded");
@@ -782,19 +924,21 @@ int main() {
         std::size_t             during  = 0;
         std::int64_t            age_now = -1;
         std::int64_t            age_ahead = -1;
-        ImageJobExecutor watch  =
-            [&](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-                std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
+        ExecutorSeam watch = [&] (const PreparedJob& job) {
+
                 const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
                 during    = self->in_flight_jobs();
                 age_now   = self->oldest_in_flight_age_seconds(static_cast<std::int64_t>(now));
                 age_ahead = self->oldest_in_flight_age_seconds(static_cast<std::int64_t>(now) + 3600);
                 return fake_picture(0x01U);
-            };
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(),
-                                       fixed_provider(), fixed_dims(), watch, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+            
+        };
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         self = &service;
         check(service.in_flight_jobs() == 0, "no job means nothing is in flight");
         (void)attempt([&] { return service.generate(sample_request(), 1000); });
@@ -807,8 +951,11 @@ int main() {
         // The path that makes RAII the point: generate() leaves through a throw on almost every
         // failure, and a count surviving one of those would tell a supervisor the card is busy forever.
         ImageJobStore failing_store(8, 1ULL << 20);
-        ImageGenerationService failing(std::make_unique<FakeRunner>(), failing_store, fixed_renderer(),
-                                       fixed_provider(), fixed_dims(), throwing_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = throwing_executor();
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService failing(make_deps(std::make_unique<FakeRunner>(), failing_store, {}));
         const auto failed = attempt([&] { return failing.generate(sample_request(), 1000); });
         check(failed.threw, "the throwing executor really threw");
         check(failing.in_flight_jobs() == 0, "a job that threw leaves no count behind either");
@@ -836,22 +983,23 @@ int main() {
         bool        saw_edit_planes = false, saw_edit_prompt = false;
         std::size_t edit_rows = 0, vision_rgb_bytes = 0;
         std::uint32_t vision_w = 0, vision_h = 0;
-        ImageJobExecutor capture = [&](const OpenAIImagesRequest&, std::uint64_t,
-                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                       std::span<const ReferencePlanes> ref, void*,
-                                       const std::shared_ptr<ImageJobProgress>&,
-                                       const EditConditioning* edit, std::uint64_t)
-            -> FinishedPicture {
+        // The edit route's handoff, as the family's device step receives it: the prepared job carries BOTH
+        // planes of the one snapped picture in its request, and the ti2i render whose pad rows ARE the
+        // reference in its own record. The conditioning the old executor took as a separate argument is now
+        // the family's, so the claim is read off the job: a reference request is a job whose prompt render
+        // exists and whose negative render does not (true_cfg_scale is 1 here).
+        ExecutorSeam capture = [&](const PreparedJob& job) -> FinishedPicture {
+            const std::span<const PreparedReference> ref = job.request.referenced_planes();
             saw_reference = !ref.empty();
-            if (edit != nullptr) {
-                saw_edit_planes = !ref.empty() && edit->prompt != nullptr &&
-                                  edit->negative_prompt == nullptr; // true_cfg_scale is 1 here
+            if (!job.request.referenced_planes().empty()) {
+                saw_edit_planes = !ref.empty() && !job.prompt.ids.empty() &&
+                                  job.negative_prompt.ids.empty();
                 if (!ref.empty()) {
                     vision_rgb_bytes = ref[0].vision.rgb.size();
                     vision_w         = ref[0].vision.width_px;
                     vision_h         = ref[0].vision.height_px;
                 }
-                if (edit->prompt != nullptr) { edit_rows = edit->prompt->tokens(); }
+                if (!job.prompt.ids.empty()) { edit_rows = job.prompt.tokens(); }
             }
             if (!ref.empty()) {
                 plane_floats = ref[0].vae.pixels.size();
@@ -867,8 +1015,9 @@ int main() {
         };
 
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-                                       capture, fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = capture;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         OpenAIImagesRequest request = sample_request();
         request.images              = {payload};
         service.generate(request, 1000);
@@ -888,8 +1037,11 @@ int main() {
               "a reference renders the ti2i prompt: 1036 vision pad rows on top of the text rows");
 
         ImageJobStore bad_store(8, 1 << 20);
-        ImageGenerationService bad_service(std::make_unique<FakeRunner>(), bad_store,
-                                           fixed_renderer(), fixed_provider(), fixed_dims(), capture, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = capture;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService bad_service(make_deps(std::make_unique<FakeRunner>(), bad_store, {}));
         OpenAIImagesRequest bad = sample_request();
         bad.images              = {"not base64 at all!!"};
         const auto outcome      = attempt([&] { return bad_service.generate(bad, 1000); });
@@ -911,12 +1063,11 @@ int main() {
         ImageJobStore store(8, 1 << 20);
         auto runner = std::make_unique<FakeRunner>();
         FakeRunner* eyes = runner.get();
-        ImageGenerationService service(
-            std::move(runner), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-            [](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-               std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-               const std::shared_ptr<ImageJobProgress>&,
-               const EditConditioning*, std::uint64_t) { return fake_picture(0x01U); }, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = [](const PreparedJob&) { return fake_picture(0x01U); };
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         OpenAIImagesRequest request = sample_request();
         request.prompt_enhance = PromptEnhanceMode::On;
         const auto outcome = attempt([&] { return service.generate(request, 1000); });
@@ -979,7 +1130,7 @@ int main() {
             // this split keeps the OTHER half honest -- the picture, which runs in-process and can be
             // handed the engine's own pools, must still be given its 24 GiB or it would be the request
             // that fails rather than the rewrite. The picture's own need is far smaller than the
-            // rewriter's whole reserve (12800 MiB, image_generation_service.cpp:67, and its measured
+            // rewriter's whole reserve (12800 MiB, kEnhancerReserveBytes in image_generation_service.cpp, and its measured
             // ledger peak was 10351 MiB on a 2048x2048 draw), so the bound between the two is what
             // separates the asks. It sat at 16 GiB while the reserve was 19042 MiB; the bound follows
             // the reserve, and it has to stay above the picture's need and below the rewriter's.
@@ -996,18 +1147,16 @@ int main() {
         eyes->freed_for     = short_for_rewriter;
         auto          enhancer = std::make_shared<FakeEnhancer>();
         std::string   drawn_prompt;
-        ImageJobExecutor watch = [&drawn_prompt](const OpenAIImagesRequest& req, std::uint64_t,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const ReferencePlanes>, void*,
-                                                 const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*, std::uint64_t) {
+        ExecutorSeam watch = [&drawn_prompt] (const PreparedJob& job) {
+            const PreparedJobRequest& req = job.request;
+
             drawn_prompt = req.prompt;
             return fake_picture(0x02U);
+        
         };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), watch, fixed_vision(),
-                                       fixed_reference_renderer(), enhancer, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        ImageGenerationService service(make_deps(std::move(runner), store, enhancer));
         OpenAIImagesRequest request        = sample_request();
         request.images                     = {reference};
         request.prompt_enhance             = PromptEnhanceMode::Auto;
@@ -1040,9 +1189,9 @@ int main() {
         auto refusing_runner         = std::make_unique<FakeRunner>();
         refusing_runner->freed_for   = short_for_rewriter;
         auto refusing_enhancer       = std::make_shared<FakeEnhancer>();
-        ImageGenerationService refusing(std::move(refusing_runner), store, fixed_renderer(),
-                                        fixed_provider(), fixed_dims(), watch, fixed_vision(),
-                                        fixed_reference_renderer(), refusing_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        ImageGenerationService refusing(make_deps(std::move(refusing_runner), store, refusing_enhancer));
         OpenAIImagesRequest asked      = request;
         asked.prompt_enhance           = PromptEnhanceMode::On;
         const auto asked_outcome = attempt([&] { return refusing.generate(asked, 1101); });
@@ -1065,18 +1214,16 @@ int main() {
         generous_runner->device_free   = 24ULL * FakeRunner::kGiB;
         auto generous_enhancer = std::make_shared<FakeEnhancer>();
         std::string rewritten_seen;
-        ImageJobExecutor note  = [&rewritten_seen](const OpenAIImagesRequest& req, std::uint64_t,
-                                                   std::span<const std::uint16_t>,
-                                                   std::span<const std::uint16_t>,
-                                                   std::span<const ReferencePlanes>, void*,
-                                                   const std::shared_ptr<ImageJobProgress>&,
-                                                   const EditConditioning*, std::uint64_t) {
+        ExecutorSeam note = [&rewritten_seen] (const PreparedJob& job) {
+            const PreparedJobRequest& req = job.request;
+
             rewritten_seen = req.prompt;
             return fake_picture(0x03U);
+        
         };
-        ImageGenerationService generous(std::move(generous_runner), store, fixed_renderer(),
-                                        fixed_provider(), fixed_dims(), note, fixed_vision(),
-                                        fixed_reference_renderer(), generous_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = note;
+        ImageGenerationService generous(make_deps(std::move(generous_runner), store, generous_enhancer));
         const auto paid_outcome = attempt([&] { return generous.generate(asked, 1102); });
         check(!paid_outcome.threw && generous_enhancer->rewrites == 1 &&
                   generous_enhancer->loads == 1 && generous_enhancer->unloads == 1 &&
@@ -1105,9 +1252,9 @@ int main() {
             auto card_runner   = std::make_unique<FakeRunner>();
             card_runner->device_free = kYieldedDeviceFree;
             auto card_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService card(std::move(card_runner), store, fixed_renderer(),
-                                        fixed_provider(), fixed_dims(), note, fixed_vision(),
-                                        fixed_reference_renderer(), card_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = note;
+            ImageGenerationService card(make_deps(std::move(card_runner), store, card_enhancer));
             OpenAIImagesRequest on_card = asked;
             on_card.prompt_enhance      = PromptEnhanceMode::On;
             const auto card_outcome = attempt([&] { return card.generate(on_card, 1106); });
@@ -1135,10 +1282,9 @@ int main() {
                 return 24ULL * FakeRunner::kGiB;
             };
             auto tight_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService tight(std::move(tight_runner), store, fixed_renderer(),
-                                         fixed_provider(), fixed_dims(), note, fixed_vision(),
-                                         fixed_reference_renderer(), tight_enhancer,
-                                         fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = note;
+            ImageGenerationService tight(make_deps(std::move(tight_runner), store, tight_enhancer));
             OpenAIImagesRequest tight_ask = asked;
             tight_ask.prompt_enhance      = PromptEnhanceMode::On;
             const auto tight_outcome = attempt([&] { return tight.generate(tight_ask, 1107); });
@@ -1161,18 +1307,16 @@ int main() {
         auto dead_enhancer   = std::make_shared<FakeEnhancer>();
         dead_enhancer->load_throws = true;
         std::string own_words;
-        ImageJobExecutor remember  = [&own_words](const OpenAIImagesRequest& req, std::uint64_t,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const ReferencePlanes>, void*,
-                                                 const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*, std::uint64_t) {
+        ExecutorSeam remember = [&own_words] (const PreparedJob& job) {
+            const PreparedJobRequest& req = job.request;
+
             own_words = req.prompt;
             return fake_picture(0x05U);
+        
         };
-        ImageGenerationService dead(std::move(dead_runner), store, fixed_renderer(), fixed_provider(),
-                                    fixed_dims(), remember, fixed_vision(),
-                                    fixed_reference_renderer(), dead_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = remember;
+        ImageGenerationService dead(make_deps(std::move(dead_runner), store, dead_enhancer));
         const auto dead_outcome = attempt([&] { return dead.generate(request, 1104); });
         check(!dead_outcome.threw, "a sidecar that dies on the load is served, not refused, for auto");
         check(own_words == request.prompt,
@@ -1193,9 +1337,9 @@ int main() {
         dead_asked_runner->device_free = 24ULL * FakeRunner::kGiB;
         auto dead_asked         = std::make_shared<FakeEnhancer>();
         dead_asked->load_throws = true;
-        ImageGenerationService dead_true(std::move(dead_asked_runner), store, fixed_renderer(),
-                                         fixed_provider(), fixed_dims(), remember, fixed_vision(),
-                                         fixed_reference_renderer(), dead_asked, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = remember;
+        ImageGenerationService dead_true(make_deps(std::move(dead_asked_runner), store, dead_asked));
         OpenAIImagesRequest asked_dead = request;
         asked_dead.prompt_enhance      = PromptEnhanceMode::On;
         const auto dead_asked_outcome  = attempt([&] { return dead_true.generate(asked_dead, 1105); });
@@ -1211,7 +1355,7 @@ int main() {
         // so the answer told the client "no rewrite was asked for" when the truth was "the card cannot
         // hold one" -- the reader cannot tell a rewriter worth waiting for from one that never comes.
         {
-            // The rewriter asks for its whole 12800 MiB reserve (image_generation_service.cpp:67) and
+            // The rewriter asks for its whole 12800 MiB reserve (kEnhancerReserveBytes in image_generation_service.cpp) and
             // the picture for its own, far smaller need (a 2048x2048 draw's ledger peak was
             // 10351 MiB): refuse only the first, so the request that survives is the picture and
             // nothing else can be the reason for a refusal. The bound sits between the two.
@@ -1226,18 +1370,16 @@ int main() {
             nofit->probe_for               = nofit_for_rewriter;
             auto            nofit_enhancer = std::make_shared<FakeEnhancer>();
             std::string     kept_prompt;
-            ImageJobExecutor keep          = [&kept_prompt](const OpenAIImagesRequest& req, std::uint64_t,
-                                                            std::span<const std::uint16_t>,
-                                                            std::span<const std::uint16_t>,
-                                                            std::span<const ReferencePlanes>, void*,
-                                                            const std::shared_ptr<ImageJobProgress>&,
-                                                            const EditConditioning*, std::uint64_t) {
+            ExecutorSeam keep = [&kept_prompt] (const PreparedJob& job) {
+                const PreparedJobRequest& req = job.request;
+
                 kept_prompt = req.prompt;
                 return fake_picture(0x04U);
+            
             };
-            ImageGenerationService noservice(std::move(nofit_runner), store, fixed_renderer(),
-                                             fixed_provider(), fixed_dims(), keep, fixed_vision(),
-                                             fixed_reference_renderer(), nofit_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = keep;
+            ImageGenerationService noservice(make_deps(std::move(nofit_runner), store, nofit_enhancer));
             OpenAIImagesRequest ask          = request;
             ask.images                       = {reference};
             ask.prompt_enhance               = PromptEnhanceMode::Auto;
@@ -1258,9 +1400,9 @@ int main() {
             auto            nofit_refusing   = std::make_unique<FakeRunner>();
             nofit_refusing->probe_for         = nofit_for_rewriter;
             auto            nofit_refuse_enhancer = std::make_shared<FakeEnhancer>();
-            ImageGenerationService nofit_refusal(std::move(nofit_refusing), store, fixed_renderer(),
-                                                 fixed_provider(), fixed_dims(), keep, fixed_vision(),
-                                                 fixed_reference_renderer(), nofit_refuse_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = keep;
+            ImageGenerationService nofit_refusal(make_deps(std::move(nofit_refusing), store, nofit_refuse_enhancer));
             OpenAIImagesRequest believed = ask;
             believed.prompt_enhance      = PromptEnhanceMode::On;
             const auto refused           = attempt([&] { return nofit_refusal.generate(believed, 1104); });
@@ -1315,18 +1457,16 @@ int main() {
                 lie_runner->device_free  = lie.device_free;
                 auto          lied       = std::make_shared<FakeEnhancer>();
                 std::string   drawn;
-                ImageJobExecutor note = [&drawn](const OpenAIImagesRequest& req, std::uint64_t,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const std::uint16_t>,
-                                                 std::span<const ReferencePlanes>, void*,
-                                                 const std::shared_ptr<ImageJobProgress>&,
-                                                 const EditConditioning*, std::uint64_t) {
+                ExecutorSeam note = [&drawn] (const PreparedJob& job) {
+                    const PreparedJobRequest& req = job.request;
+
                     drawn = req.prompt;
                     return fake_picture(0x06U);
+                
                 };
-                ImageGenerationService service(std::move(lie_runner), lie_store, fixed_renderer(),
-                                              fixed_provider(), fixed_dims(), note, fixed_vision(),
-                                              fixed_reference_renderer(), lied, fixed_vae_topology(), fixed_resident_ledger());
+                fake_family::reset();
+                fake_family::state().seams.executor = note;
+                ImageGenerationService service(make_deps(std::move(lie_runner), lie_store, lied));
                 OpenAIImagesRequest asked  = sample_request();
                 asked.prompt_enhance       = PromptEnhanceMode::On; // an explicit ask may be refused
                 const auto refusal = attempt([&] { return service.generate(asked, 1106); });
@@ -1418,18 +1558,16 @@ int main() {
             auto             skip_enhancer = std::make_shared<FakeEnhancer>();
             skip_enhancer->healthy_result  = c.rewriter_up;
             std::string      seen;
-            ImageJobExecutor note2         = [&seen](const OpenAIImagesRequest& req, std::uint64_t,
-                                                    std::span<const std::uint16_t>,
-                                                    std::span<const std::uint16_t>,
-                                                    std::span<const ReferencePlanes>, void*,
-                                                    const std::shared_ptr<ImageJobProgress>&,
-                                                    const EditConditioning*, std::uint64_t) {
+            ExecutorSeam note2 = [&seen] (const PreparedJob& job) {
+                const PreparedJobRequest& req = job.request;
+
                 seen = req.prompt;
                 return fake_picture(0x04U);
+            
             };
-            ImageGenerationService skip(std::move(skip_runner), skip_store, fixed_renderer(),
-                                        fixed_provider(), fixed_dims(), note2, fixed_vision(),
-                                        fixed_reference_renderer(), skip_enhancer, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = note2;
+            ImageGenerationService skip(make_deps(std::move(skip_runner), skip_store, skip_enhancer));
             OpenAIImagesRequest r = sample_request();
             if (c.reference) { r.images = {reference}; }
             if (c.marked) { r.prompt = "On <image1>, make the ground green."; }
@@ -1463,10 +1601,10 @@ int main() {
                 48, 64, std::vector<std::uint8_t>(48U * 64U * 4, 200U)));  // -> 896x1184
 
         std::vector<std::uint64_t> rendered_pads;
-        ReferencePromptRendererProvider recorder = [&](const std::string& prompt,
-                                                     const std::vector<std::uint64_t>& pads) {
+        ReferenceRendererSeam recorder = [&](const std::string& prompt,
+                                              const std::vector<std::uint64_t>& pads) {
             rendered_pads = pads;
-            TowerPrompt rendered;
+            RenderedPrompt rendered;
             rendered.rendered = prompt;
             std::size_t rows = 8ULL;
             for (const std::uint64_t pad : pads) { rows += pad; }
@@ -1479,11 +1617,10 @@ int main() {
         std::uint32_t first_w = 0, first_h = 0, last_w = 0, last_h = 0;
         std::uint32_t canvas_w = 0, canvas_h = 0;
         std::uint64_t probed_with_two = 0, probed_with_one = 0;
-        ImageJobExecutor capture = [&](const OpenAIImagesRequest& effective, std::uint64_t,
-                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                       std::span<const ReferencePlanes> refs, void*,
-                                       const std::shared_ptr<ImageJobProgress>&,
-                                       const EditConditioning*, std::uint64_t) -> FinishedPicture {
+        ExecutorSeam capture = [&] (const PreparedJob& job) -> FinishedPicture {
+            const PreparedJobRequest& effective = job.request;
+            const std::span<const PreparedReference> refs = job.request.referenced_planes();
+
             planes_at_executor = refs.size();
             if (!refs.empty()) {
                 first_w = refs.front().vae.width_px;
@@ -1494,13 +1631,16 @@ int main() {
             canvas_w = effective.width;
             canvas_h = effective.height;
             return fake_picture(0x02U);
+        
         };
 
         ImageJobStore store(8, 1 << 20);
         auto runner = std::make_unique<FakeRunner>();
         FakeRunner* eyes = runner.get();
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), capture, fixed_vision(), recorder, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = capture;
+        fake_family::state().seams.reference_renderer = recorder;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
 
         OpenAIImagesRequest request = sample_request();
         request.size_requested = false;  // an edit that named no size: the reference decides the canvas
@@ -1550,8 +1690,10 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.vision = nullptr;
+            fake_family::state().seams.reference_renderer = nullptr;
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.images = {payload};
             const auto outcome = attempt([&] { return service.generate(request, 1900); });
@@ -1570,9 +1712,8 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), fixed_executor(), fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             (void)attempt([&] { return service.generate(sample_request(), 1910); });
             asked_without = eyes->probed_target;
             OpenAIImagesRequest request = sample_request();
@@ -1589,16 +1730,15 @@ int main() {
             FakeRunner* eyes = runner.get();
             eyes->probe_answer = FakeRunner::Fit{.fits = false, .freed_bytes_expected = 1ULL << 30};
             bool executor_ran = false;
-            ImageJobExecutor watch =
-                [&executor_ran](const OpenAIImagesRequest&, std::uint64_t, std::span<const std::uint16_t>,
-                                std::span<const std::uint16_t>, std::span<const ReferencePlanes>, void*,
-                                const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t) {
+            ExecutorSeam watch = [&executor_ran] (const PreparedJob& job) {
+
                     executor_ran = true;
                     return fake_picture(0x01U);
-                };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), watch, fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+                
+            };
+            fake_family::reset();
+            fake_family::state().seams.executor = watch;
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.images = {payload};
             const auto outcome = attempt([&] { return service.generate(request, 1930); });
@@ -1630,9 +1770,8 @@ int main() {
                 ImageJobStore measure_store(8, 8ULL << 20);
                 auto measure_runner = std::make_unique<FakeRunner>(); // generous: every ask fits
                 FakeRunner* measure_eyes = measure_runner.get();
-                ImageGenerationService measure(std::move(measure_runner), measure_store, fixed_renderer(),
-                                               fixed_provider(), fixed_dims(), fixed_executor(),
-                                               fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+                fake_family::reset();
+                ImageGenerationService measure(make_deps(std::move(measure_runner), measure_store, {}));
                 OpenAIImagesRequest r = sample_request();
                 r.images         = {payload};
                 r.size_requested = true;
@@ -1656,11 +1795,9 @@ int main() {
             };
             std::uint32_t drew_w = 0;
             std::uint32_t drew_h = 0;
-            ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                         std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                         std::span<const ReferencePlanes>, void*,
-                                         const std::shared_ptr<ImageJobProgress>&,
-                                         const EditConditioning*, std::uint64_t) {
+            ExecutorSeam watch = [&] (const PreparedJob& job) {
+                const PreparedJobRequest& request = job.request;
+
                 drew_w = request.width;
                 drew_h = request.height;
                 FinishedPicture picture; // the size the job was SUBMITTED at, as the real executor returns
@@ -1669,10 +1806,11 @@ int main() {
                 picture.rgba.assign(4ULL * request.width * request.height, 0x02U);
                 for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                 return picture;
+            
             };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), watch, fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = watch;
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.images         = {payload};
             request.size_requested = true; // the ask is 768x768, and nothing else decides it
@@ -1718,11 +1856,9 @@ int main() {
                 FakeRunner* eyes2 = r.get();
                 eyes2->probe_for  = std::move(answer);
                 Seen seen;
-                ImageJobExecutor note = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                            std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                            std::span<const ReferencePlanes>, void*,
-                                            const std::shared_ptr<ImageJobProgress>&,
-                                            const EditConditioning*, std::uint64_t) {
+                ExecutorSeam note = [&] (const PreparedJob& job) {
+                    const PreparedJobRequest& request = job.request;
+
                     seen.w = request.width;
                     seen.h = request.height;
                     FinishedPicture picture;
@@ -1731,10 +1867,11 @@ int main() {
                     picture.rgba.assign(4ULL * request.width * request.height, 0x02U);
                     for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                     return picture;
+                
                 };
-                ImageGenerationService service(std::move(r), s, fixed_renderer(), fixed_provider(),
-                                               fixed_dims(), note, fixed_vision(),
-                                               fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+                fake_family::reset();
+                fake_family::state().seams.executor = note;
+                ImageGenerationService service(make_deps(std::move(r), s, {}));
                 OpenAIImagesRequest request = sample_request();
                 request.images              = {payload};
                 request.size_requested      = true;
@@ -1787,12 +1924,9 @@ int main() {
                 gave->freed_for  = [delivered](std::uint64_t) { return delivered; };
                 gave->device_free = 0ULL; // the other draw restored its pools; the card is not free at all
                 std::uint32_t gave_w = 0, gave_h = 0;
-                ImageJobExecutor gave_watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                                  std::span<const std::uint16_t>,
-                                                  std::span<const std::uint16_t>,
-                                                  std::span<const ReferencePlanes>, void*,
-                                                  const std::shared_ptr<ImageJobProgress>&,
-                                                  const EditConditioning*, std::uint64_t) {
+                ExecutorSeam gave_watch = [&] (const PreparedJob& job) {
+                    const PreparedJobRequest& request = job.request;
+
                     gave_w = request.width;
                     gave_h = request.height;
                     FinishedPicture picture;
@@ -1801,10 +1935,11 @@ int main() {
                     picture.rgba.assign(4ULL * request.width * request.height, 0x02U);
                     for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                     return picture;
+                
                 };
-                ImageGenerationService gave_service(std::move(gave_runner), gave_store, fixed_renderer(),
-                                                    fixed_provider(), fixed_dims(), gave_watch,
-                                                    fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+                fake_family::reset();
+                fake_family::state().seams.executor = gave_watch;
+                ImageGenerationService gave_service(make_deps(std::move(gave_runner), gave_store, {}));
                 OpenAIImagesRequest gave_request = sample_request();
                 gave_request.images         = {payload};
                 gave_request.size_requested = true;
@@ -1838,10 +1973,8 @@ int main() {
                 tight->probe_for  = lier;
                 tight->freed_for  = [](std::uint64_t) { return 1ULL << 30; }; // 1 GiB: nothing is drawable
                 const auto tight_out = attempt([&] {
-                    ImageGenerationService tight_service(std::move(tight_runner), tight_store,
-                                                         fixed_renderer(), fixed_provider(), fixed_dims(),
-                                                         fixed_executor(), fixed_vision(),
-                                                         fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+                    fake_family::reset();
+                    ImageGenerationService tight_service(make_deps(std::move(tight_runner), tight_store, {}));
                     OpenAIImagesRequest tight_request = sample_request();
                     tight_request.images         = {payload};
                     tight_request.size_requested = true;
@@ -1876,9 +2009,8 @@ int main() {
             ImageJobStore measure_store(8, 8ULL << 20);
             auto          measure_runner = std::make_unique<FakeRunner>(); // generous: every ask fits
             FakeRunner*   measure_eyes   = measure_runner.get();
-            ImageGenerationService measure(std::move(measure_runner), measure_store, fixed_renderer(),
-                                           fixed_provider(), fixed_dims(), fixed_executor(),
-                                           fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+            fake_family::reset();
+            ImageGenerationService measure(make_deps(std::move(measure_runner), measure_store, {}));
             OpenAIImagesRequest r = sample_request();
             r.images         = {payload};
             r.size_requested = true;
@@ -1904,11 +2036,9 @@ int main() {
         eyes->freed_for   = [delivered](std::uint64_t) { return delivered; };
         eyes->device_free = 0ULL;
         std::uint32_t drew_w = 0, drew_h = 0;
-        ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                     std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                     std::span<const ReferencePlanes>, void*,
-                                     const std::shared_ptr<ImageJobProgress>&,
-                                     const EditConditioning*, std::uint64_t) {
+        ExecutorSeam watch = [&] (const PreparedJob& job) {
+            const PreparedJobRequest& request = job.request;
+
             drew_w = request.width;
             drew_h = request.height;
             FinishedPicture picture; // the size the job was SUBMITTED at, as the real executor returns
@@ -1917,9 +2047,11 @@ int main() {
             picture.rgba.assign(4ULL * request.width * request.height, 0x02U);
             for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
             return picture;
+        
         };
-        ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                       fixed_dims(), watch, fixed_vision(), fixed_reference_renderer(), {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = watch;
+        ImageGenerationService service(make_deps(std::move(runner), store, {}));
         OpenAIImagesRequest request = sample_request();
         request.images         = {payload};
         request.size_requested = true;
@@ -2049,10 +2181,8 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>();
             FakeRunner* eyes = runner.get();
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), fixed_executor(), fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
-                                           fixed_resident_ledger());
+            fake_family::reset();
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.size_requested = true;
             request.width          = side;
@@ -2091,11 +2221,10 @@ int main() {
             };
             eyes->device_free = 0ULL;
             Lane lane;
-            ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                         std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                         std::span<const ReferencePlanes>, void*,
-                                         const std::shared_ptr<ImageJobProgress>&,
-                                         const EditConditioning*, std::uint64_t predicted_peak_bytes) {
+            ExecutorSeam watch = [&] (const PreparedJob& job) {
+                const PreparedJobRequest& request = job.request;
+                const std::uint64_t predicted_peak_bytes = job.predicted_peak_bytes;
+
                 lane.peak_committed = predicted_peak_bytes;
                 if (lane.peak_committed == 0ULL) {
                     for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
@@ -2110,14 +2239,14 @@ int main() {
                 lane.steps_before_peak = 0; // the peak was taken before the loop opened
                 for (int i = 0; i < static_cast<int>(request.steps); ++i) { ++lane.steps; }
                 return fake_picture(0x03U);
+            
             };
             // lane.peak_committed is written by the executor's peak argument below: the lane reads the
             // reservation the serve handed it, and today the serve hands none, so the lane asks for its
             // largest buffer last -- after every step -- and dies there, as the deployed job did.
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), watch, fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
-                                           fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = watch;
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.size_requested = true;
             request.width          = side;
@@ -2149,11 +2278,10 @@ int main() {
             ImageJobStore store(8, 8ULL << 20);
             auto runner = std::make_unique<FakeRunner>(); // generous: probe 24 GiB, yield 24 GiB
             Lane lane;
-            ImageJobExecutor watch = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                         std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                         std::span<const ReferencePlanes>, void*,
-                                         const std::shared_ptr<ImageJobProgress>&,
-                                         const EditConditioning*, std::uint64_t predicted_peak_bytes) {
+            ExecutorSeam watch = [&] (const PreparedJob& job) {
+                const PreparedJobRequest& request = job.request;
+                const std::uint64_t predicted_peak_bytes = job.predicted_peak_bytes;
+
                 lane.peak_committed = predicted_peak_bytes;
                 // Measured, not asserted by fiat (fix round 2, Open 3): the executor IS the lane, and the
                 // reservation arrives as a parameter of THIS call, so the step counter read on entry is the
@@ -2181,11 +2309,11 @@ int main() {
                 picture.rgba.assign(4ULL * request.width * request.height, 0x03U);
                 for (std::size_t i = 0; i < picture.rgba.size(); i += 4U) { picture.rgba[i + 3] = 255U; }
                 return picture;
+            
             };
-            ImageGenerationService service(std::move(runner), store, fixed_renderer(), fixed_provider(),
-                                           fixed_dims(), watch, fixed_vision(),
-                                           fixed_reference_renderer(), {}, fixed_vae_topology(),
-                                           fixed_resident_ledger());
+            fake_family::reset();
+            fake_family::state().seams.executor = watch;
+            ImageGenerationService service(make_deps(std::move(runner), store, {}));
             OpenAIImagesRequest request = sample_request();
             request.size_requested = true;
             request.width          = side;
@@ -2217,24 +2345,29 @@ int main() {
     // negative prompt never reaches the text tower.
     {
         std::vector<std::string> asked;
-        PromptEmbedsProvider recording = [&](const TowerPrompt& rendered) {
+        EmbedsSeam recording = [&](const RenderedPrompt& rendered) {
             asked.push_back(rendered.rendered);
             return std::vector<std::uint16_t>(8U, 7U);
         };
         std::size_t neg_size = 0;
         double      seen_scale = 0.0;
-        ImageJobExecutor capture = [&](const OpenAIImagesRequest& request, std::uint64_t,
-                                       std::span<const std::uint16_t>,
-                                       std::span<const std::uint16_t> negative,
-                                       std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
-            -> FinishedPicture {
-            neg_size   = negative.size();
-            seen_scale = request.true_cfg_scale;
+        // The rows the family's forward answered with travel on the job it prepared: the negative lane is
+        // empty exactly when the request asked for no guidance, because the family never renders (and so
+        // never forwards) a negative prompt at true_cfg_scale 1.
+        ExecutorSeam capture = [&](const PreparedJob& job) -> FinishedPicture {
+            const PreparedJobRequest& request = job.request;
+            neg_size   = request.negative_prompt_embeds.size();
+            seen_scale = request.cfg_scale;
             return fake_picture(0x01U);
         };
 
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), recording, fixed_dims(), capture, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.embeds = recording;
+        fake_family::state().seams.executor = capture;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         OpenAIImagesRequest steered     = sample_request();
         steered.true_cfg_scale          = 3.5;
         steered.negative_prompt         = "blurry, low quality";
@@ -2258,16 +2391,20 @@ int main() {
     {
         // Every generated image is also collected in an `images` directory under the working directory,
         // named after the stored job id (img-<created>-<sequence>), which is the served picture itself.
-        PromptEmbedsProvider embeds = [](const TowerPrompt&) { return std::vector<std::uint16_t>(4U, 9U); };
+        EmbedsSeam embeds = [](const RenderedPrompt&) { return std::vector<std::uint16_t>(4U, 9U); };
         const FinishedPicture picture = fake_picture(0x89U);
-        ImageJobExecutor writer = [&](const OpenAIImagesRequest&, std::uint64_t,
-                                      std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
-            -> FinishedPicture {
+        ExecutorSeam writer = [&] (const PreparedJob& job) -> FinishedPicture {
+
             return picture;
+        
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), embeds, fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.embeds = embeds;
+        fake_family::state().seams.executor = writer;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
 
         const std::filesystem::path saved =
             std::filesystem::current_path() / "images" / "img-2000-1.png";
@@ -2288,14 +2425,17 @@ int main() {
     // collection file on disk, so the delivered link resolves without the response payload.
     {
         const FinishedPicture picture = fake_picture(0x0DU);
-        ImageJobExecutor writer = [&](const OpenAIImagesRequest&, std::uint64_t,
-                                      std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                      std::span<const ReferencePlanes>, void*, const std::shared_ptr<ImageJobProgress>&, const EditConditioning*, std::uint64_t)
-            -> FinishedPicture {
+        ExecutorSeam writer = [&] (const PreparedJob& job) -> FinishedPicture {
+
             return picture;
+        
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(), writer, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.executor = writer;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
 
         OpenAIImagesRequest request = sample_request();
         request.response_format     = ImageResponseFormat::Url;
@@ -2331,18 +2471,21 @@ int main() {
     // service names the newest job's state for the streaming handlers' ticker, and a watchdog-
     // flagged job fails terminally with the pipeline's stall message.
     {
-        ImageJobExecutor stepping = [](const OpenAIImagesRequest&, std::uint64_t,
-                                       std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                       std::span<const ReferencePlanes>, void*,
-                                       const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*, std::uint64_t)
-            -> FinishedPicture {
+        // The progress handle is an argument of the family's EXECUTE step, so the case that drives the
+        // job's progress replaces that step: same handle, same moment inside the yield.
+        ExecuteSeam stepping = [](const PreparedJob&, void*,
+                                  const std::shared_ptr<ImageJobProgress>& progress)
+            -> std::expected<FinishedPicture, FinishedJobFailure> {
             progress->advance(24);
             progress->advance(97);
             return fake_picture(0x01U);
         };
         ImageJobStore store(8, 1 << 20);
-        ImageGenerationService service(std::make_unique<FakeRunner>(), store, fixed_renderer(), fixed_provider(), fixed_dims(),
-                                       stepping, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.execute = stepping;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         (void)service.generate(sample_request(), 4000);
         const auto live = service.last_job_progress();
         check(live != nullptr && live->percent.load() == 100,
@@ -2351,11 +2494,10 @@ int main() {
         check(record != nullptr && record->progress == live && live->percent.load() == 100,
               "the stored record does not share the job's progress state");
 
-        ImageJobExecutor stalled = [](const OpenAIImagesRequest&, std::uint64_t,
-                                      std::span<const std::uint16_t>, std::span<const std::uint16_t>,
-                                      std::span<const ReferencePlanes>, void*,
-                                      const std::shared_ptr<ImageJobProgress>& progress, const EditConditioning*, std::uint64_t)
-            -> FinishedPicture {
+        // The stall flag and the refusal it produces, from inside the step that owns the progress handle.
+        ExecuteSeam stalled = [](const PreparedJob&, void*,
+                                 const std::shared_ptr<ImageJobProgress>& progress)
+            -> std::expected<FinishedPicture, FinishedJobFailure> {
             progress->stalled = true;
             if (!progress->advance(50)) {
                 throw std::runtime_error("image job: stalled, flagged by the serving watchdog");
@@ -2363,8 +2505,11 @@ int main() {
             return fake_picture(0x01U);
         };
         ImageJobStore stalled_store(8, 1 << 20);
-        ImageGenerationService stalled_service(std::make_unique<FakeRunner>(), stalled_store,
-                                               fixed_renderer(), fixed_provider(), fixed_dims(), stalled, {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.execute = stalled;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService stalled_service(make_deps(std::make_unique<FakeRunner>(), stalled_store, {}));
         bool threw = false;
         try {
             (void)stalled_service.generate(sample_request(), 5000);
@@ -2491,10 +2636,24 @@ int main() {
     // canvas cannot be assembled is a 400 that names its own numbers, not a job that yields the card and
     // then dies inside the attention Op with a 500. 2048x2048 is 16384 target tokens, so 4096 prompt
     // rows sit exactly on the 20480 ceiling (admitted) and 4097 is the first refusal.
+    //
+    // The service admits on the FAMILY's joint_max_tokens and counts a canvas on the family's downscale,
+    // so both boundary row counts are computed from that contract here rather than written down: the
+    // admitted prompt is the ceiling less exactly what the asked canvas costs, and the first refusal is
+    // one row more. For the shipped family that is the 4096/4097 the deployed engine produced.
     {
+        const std::size_t downscale = qwen_constants().spatial_downscale;
+        const std::size_t asked_canvas_tokens = (2048U / downscale) * (2048U / downscale);
+        const std::size_t ceiling_rows        = qwen_constants().joint_max_tokens - asked_canvas_tokens;
+        // The smallest canvas the snap can produce is one grid step on a side, and a prompt that leaves
+        // the target one token short of it cannot be carried by any canvas.
+        const std::size_t grid_step_tokens =
+            (image_latent_grid_px(qwen_constants().spatial_downscale) / downscale) *
+            (image_latent_grid_px(qwen_constants().spatial_downscale) / downscale);
+        const std::size_t hopeless_rows = qwen_constants().joint_max_tokens - grid_step_tokens + 1U;
         const auto rows_renderer = [](std::size_t rows) {
             return [rows](const std::string&) {
-                TowerPrompt rendered;
+                RenderedPrompt rendered;
                 rendered.ids       = std::vector<int>(rows, 1);
                 rendered.drop_rows = 0;
                 return rendered;
@@ -2509,8 +2668,11 @@ int main() {
         ImageJobStore store(8, 1 << 20);
         auto at_ceiling = std::make_unique<FakeRunner>();
         FakeRunner& ceiling_runner = *at_ceiling;
-        ImageGenerationService at_limit(std::move(at_ceiling), store, rows_renderer(4096),
-                                        fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.renderer = rows_renderer(ceiling_rows);
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService at_limit(make_deps(std::move(at_ceiling), store, {}));
         check(!attempt([&] { return at_limit.generate(big_canvas(), 1000); }).threw,
               "a joint sequence of exactly the ceiling is served");
         check(ceiling_runner.probes == 1, "the admitted request reached the probe");
@@ -2518,8 +2680,11 @@ int main() {
         ImageJobStore refused_store(8, 1 << 20);
         auto over = std::make_unique<FakeRunner>();
         FakeRunner& over_runner = *over;
-        ImageGenerationService past_limit(std::move(over), refused_store, rows_renderer(4097),
-                                          fixed_provider(), fixed_dims(), fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.renderer = rows_renderer(ceiling_rows + 1U);
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService past_limit(make_deps(std::move(over), refused_store, {}));
         const auto outcome = attempt([&] { return past_limit.generate(big_canvas(), 1000); });
         check(outcome.threw && outcome.status == 400 && outcome.code == "image_prompt_too_long",
               "one row past the ceiling is a 400 image_prompt_too_long");
@@ -2538,17 +2703,61 @@ int main() {
               "and never offers back the canvas it just refused");
 
         // When the rows alone overflow the ceiling, no canvas helps and "a smaller size" is a lie that
-        // costs the caller another round. 20477 rows leave 3 tokens for the target, and the smallest
-        // canvas there is -- 32x32 -- costs 4.
+        // costs the caller another round. hopeless_rows is that prompt: the family's ceiling less one
+        // token of what its smallest canvas costs, so the target is left with 3 of the 4 a 32x32 needs.
         ImageJobStore hopeless_store(8, 1 << 20);
-        ImageGenerationService hopeless(std::make_unique<FakeRunner>(), hopeless_store,
-                                        rows_renderer(20477), fixed_provider(), fixed_dims(),
-                                        fixed_executor(), {}, {}, {}, fixed_vae_topology(), fixed_resident_ledger());
+        fake_family::reset();
+        fake_family::state().seams.renderer = rows_renderer(hopeless_rows);
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService hopeless(make_deps(std::make_unique<FakeRunner>(), hopeless_store, {}));
         const auto hopeless_outcome = attempt([&] { return hopeless.generate(big_canvas(), 1000); });
         check(hopeless_outcome.threw && hopeless_outcome.code == "image_prompt_too_long" &&
                   hopeless_outcome.message.find("no canvas fits") != std::string::npos &&
                   hopeless_outcome.message.find("only a shorter prompt works") != std::string::npos,
               "a prompt no canvas can carry is refused as one only shortening fixes");
+    }
+
+    // The two arms a family's answer can hand the admission that are the lane's own 500s, one case each:
+    // a job need() refuses to price, and an arm the parser accepted that the family's prepare refuses.
+    // Both answer before the probe and before the store, because a job with no price is a job that
+    // reserves nothing and a job the family will not build is a job that never existed.
+    {
+        ImageJobStore store(8, 1 << 20);
+        auto runner = std::make_unique<FakeRunner>();
+        FakeRunner& unpriceable_runner = *runner;
+        fake_family::reset();
+        fake_family::state().seams.price_nothing = true;
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService unpriceable(make_deps(std::move(runner), store, {}));
+        const auto outcome = attempt([&] { return unpriceable.generate(sample_request(), 1000); });
+        check(outcome.threw && outcome.status == 500 &&
+                  outcome.code == "image_need_unpriceable" && outcome.param == "image",
+              "a family that prices the job at zero bytes -> 500 image_need_unpriceable on the image field");
+        check(outcome.message.find("zero bytes") != std::string::npos,
+              "the answer says the job could not be sized, which is what the caller can act on");
+        check(unpriceable_runner.probes == 0 && store.size() == 0U,
+              "an unpriceable job is refused at the admission: no probe, no stored job");
+    }
+    {
+        ImageJobStore store(8, 1 << 20);
+        auto runner = std::make_unique<FakeRunner>();
+        FakeRunner& unservable_runner = *runner;
+        fake_family::reset();
+        fake_family::state().seams.refuse_prepare = infernix::image::PreparedJobFailure{
+            PrepareRefusal::Request, "this family cannot build a 64x64 canvas"};
+        fake_family::state().seams.vision = nullptr;
+        fake_family::state().seams.reference_renderer = nullptr;
+        ImageGenerationService unservable(make_deps(std::move(runner), store, {}));
+        const auto outcome = attempt([&] { return unservable.generate(sample_request(), 1000); });
+        check(outcome.threw && outcome.status == 500 &&
+                  outcome.code == "image_request_unservable" && outcome.param == "image",
+              "a prepare refusal the parser let through -> 500 image_request_unservable, not a 400");
+        check(outcome.message.find("this family cannot build a 64x64 canvas") != std::string::npos,
+              "the family's words say WHICH arm the admission missed, and the code is not the words");
+        check(unservable_runner.probes == 0 && store.size() == 0U,
+              "a job the family will not build is refused at the admission: no probe, no stored job");
     }
 
     // The four-channel composition the reference does: alpha is the VAE's fourth decoded plane, not a

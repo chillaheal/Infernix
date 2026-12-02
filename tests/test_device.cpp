@@ -168,6 +168,63 @@ int check_pinned_gate(const infernix::DeviceContext& ctx) {
         CUDA_CHECK(cudaGraphExecDestroy(exec));
         CUDA_CHECK(cudaGraphDestroy(graph));
     }
+    // An exception in the launch window between the gated launch and its release keeps the
+    // publication: the RAII release (the decode/verify rounds' GateRelease, constructed before the
+    // launch) zeroes the rows and publishes the word, so the stream drains and the error keeps its
+    // class. An unpublished gate spins to kPinnedGateTimeoutNs and traps (--gate-trap below).
+    {
+        constexpr std::size_t bytes = 2560;
+        struct Release {
+            std::uint32_t* ready;
+            std::byte* rows;
+            std::size_t bytes;
+            std::uint32_t word;
+            ~Release() {
+                std::memset(rows, 0, bytes);
+                infernix::publish_pinned_word(ready, word);
+            }
+        };
+        const std::uint32_t w = ++word;
+        *expected_h = w;
+        CUDA_CHECK(cudaMemcpyAsync(expected, expected_h, sizeof(std::uint32_t), cudaMemcpyHostToDevice, ctx.stream));
+        bool kept_class = false;
+        {
+            Release release{ready, static_cast<std::byte*>(src), bytes, w};
+            try {
+                infernix::upload_pinned_when(dst, src, bytes, ready, expected, nullptr, nullptr, ctx.stream);
+                throw std::runtime_error("injected launch-window failure");
+            } catch (const std::runtime_error& error) {
+                kept_class = std::strcmp(error.what(), "injected launch-window failure") == 0;
+            }
+        } // the release publishes here, over the zeroed rows
+        if (!kept_class) {
+            ++failures;
+            std::cerr << "the injected launch-window failure did not keep its class\n";
+        }
+        if (const cudaError_t err = cudaStreamSynchronize(ctx.stream); err != cudaSuccess) {
+            ++failures;
+            std::cerr << "the round whose gate was released in the launch window did not drain: "
+                      << cudaGetErrorString(err) << '\n';
+        }
+        if (*ready != w) {
+            ++failures;
+            std::cerr << "an exception in the launch window left the gate word unpublished\n";
+        }
+        std::vector<std::byte> out(bytes);
+        CUDA_CHECK(cudaMemcpy(out.data(), dst, bytes, cudaMemcpyDeviceToHost));
+        const std::vector<std::byte> zeros(bytes, std::byte{0});
+        if (std::memcmp(out.data(), zeros.data(), bytes) != 0) {
+            ++failures;
+            std::cerr << "the released gate copied rows other than the zeros it was published over\n";
+        }
+        // The context survived: a gated round runs normally after the failed one.
+        if (!produce(bytes, ++round, [&] {
+                infernix::upload_pinned_when(dst, src, bytes, ready, expected, nullptr, nullptr, ctx.stream);
+            })) {
+            ++failures;
+            std::cerr << "the gated round after the released launch-window failure did not hold its data\n";
+        }
+    }
     try {
         infernix::upload_pinned_when(dst, src, 2561, ready, expected, nullptr, nullptr, ctx.stream);
         ++failures;
@@ -179,6 +236,56 @@ int check_pinned_gate(const infernix::DeviceContext& ctx) {
     CUDA_CHECK(cudaFreeHost(expected_h));
     CUDA_CHECK(cudaFreeHost(ready));
     CUDA_CHECK(cudaFreeHost(src));
+    return failures;
+}
+
+// The pre-fix placement of the rounds' GateRelease (constructed after the gated launch): an
+// exception in the launch window leaves the word unpublished, so the gate spins to
+// kPinnedGateTimeoutNs (120 s) and traps, which loses the CUDA context (the crash this guards
+// against). Its own process: the trap ends the context, so nothing runs after it.
+int check_gate_launch_window_trap() {
+    infernix::DeviceContext ctx(0);
+    constexpr std::size_t bytes = 2560;
+    std::byte* src              = nullptr;
+    std::uint32_t* ready        = nullptr;
+    std::uint32_t* expected_h   = nullptr;
+    void* dst                   = nullptr;
+    std::uint32_t* expected     = nullptr;
+    CUDA_CHECK(cudaMallocHost(&src, bytes));
+    CUDA_CHECK(cudaMallocHost(&ready, 64));
+    CUDA_CHECK(cudaMallocHost(&expected_h, 64));
+    CUDA_CHECK(cudaMalloc(&dst, bytes));
+    CUDA_CHECK(cudaMalloc(&expected, sizeof(std::uint32_t)));
+    infernix::publish_pinned_word(ready, 0);
+    const std::uint32_t word = 1;
+    *expected_h              = word;
+    CUDA_CHECK(cudaMemcpyAsync(expected, expected_h, sizeof(std::uint32_t), cudaMemcpyHostToDevice, ctx.stream));
+    bool kept_class = false;
+    try {
+        infernix::upload_pinned_when(dst, src, bytes, ready, expected, nullptr, nullptr, ctx.stream);
+        // Where the fixed placement constructs its release guard before the launch, the pre-fix
+        // placement constructs it after: this throw skips it, and the word stays unpublished.
+        throw std::runtime_error("injected launch-window failure");
+    } catch (const std::runtime_error& error) {
+        kept_class = std::strcmp(error.what(), "injected launch-window failure") == 0;
+    }
+    int failures = 0;
+    if (!kept_class) {
+        ++failures;
+        std::cerr << "the injected launch-window failure did not keep its class\n";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    // The gate never sees its word: the kernel spins to the timeout and traps.
+    const cudaError_t err = cudaStreamSynchronize(ctx.stream);
+    const auto seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count();
+    if (err != cudaErrorLaunchFailure) {
+        ++failures;
+        std::cerr << "an unpublished gate ended with " << cudaGetErrorString(err)
+                  << ", expected cudaErrorLaunchFailure\n";
+    } else {
+        std::cout << "an unpublished gate trapped with cudaErrorLaunchFailure after " << seconds << " s\n";
+    }
     return failures;
 }
 
@@ -194,6 +301,19 @@ int main(int argc, char** argv) {
                        : fail("invalid sync setting has no configuration diagnostic");
         }
         return fail("invalid sync setting did not fail before CUDA initialization");
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--gate-trap") {
+        int count                 = 0;
+        const cudaError_t count_err = cudaGetDeviceCount(&count);
+        if (cuda_unavailable(count_err) || (count_err == cudaSuccess && count == 0)) {
+            std::cout << "SKIP: no usable CUDA device\n";
+            return 77;
+        }
+        if (count_err != cudaSuccess) {
+            std::cerr << "cudaGetDeviceCount failed: " << cudaGetErrorString(count_err) << '\n';
+            return 1;
+        }
+        return check_gate_launch_window_trap();
     }
     const unsigned int expected_flags =
         argc == 2 ? static_cast<unsigned int>(std::stoul(argv[1])) : cudaDeviceScheduleSpin;

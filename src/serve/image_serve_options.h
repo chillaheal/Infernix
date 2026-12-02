@@ -32,4 +32,11 @@ bool parse_image_option(const std::string& arg,
                         const std::function<const char*(const char*)>& require_value,
                         const std::function<int(const char*, const char*)>& parse_nonnegative_int);
 
+// The lane's cross-option rule over the finished options, called by serve_options.cpp after its own
+// tail: an --image-artifact with no --image-family is a startup error, because the family is named and
+// never guessed. An empty artifact path is not the lane's business: with no artifact the route keeps
+// answering its documented 503, and no family is needed. Throws std::invalid_argument with the message
+// the operator sees.
+void validate_image_options(const ServeOptions& options);
+
 } // namespace infernix::serve

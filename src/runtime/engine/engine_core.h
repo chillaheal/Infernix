@@ -6,6 +6,7 @@
 #include "core/nvtx.h"
 #include "core/temporary_switches.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the lease API
 #include "runtime/contract/execution.h"
 #include "runtime/contract/resources.h"
 #include "runtime/engine/request_record.h"
@@ -166,14 +167,60 @@ public:
     // A Program with the image-interlude submit door (Qwen4Exp): while the door is closed the worker
     // starts NO execution work at all -- the interlude owns the device; queued, active and cancelled
     // work resumes at the door reopening.
-    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program) {
+    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program,
+                                                       std::uint64_t bytes,
+                                                       const std::function<bool(const ImageInterludeContext&)>& job) {
         program.submit_door_open();
         program.interlude_degraded();
         program.interlude_preempt_outstanding();
         program.interlude_preempt_epoch();
-        program.signal_interlude_quiesced(std::uint64_t{});
+        program.signal_interlude_quiesced(bytes);
         program.interlude_yieldable();
+        // The image-lease entry points. A chat Program that carries the door/preempt/drain surface for its
+        // own quiesce (qwen3_5) is NOT image-capable: only a Program that also exposes the interlude qualifies.
+        program.probe_image_yield(bytes, bytes);
+        program.run_image_interlude(bytes, bytes, job, bytes);
     };
+
+    // The Engine's public lease API reaches the chat Program through this core, dispatched over the
+    // std::variant of cores by engine.cpp. Each core method guards its Program call with
+    // `if constexpr (kProgramInterlude)`: for a qualifying Program (qwen4_exp, and a future Inkling2Loop that
+    // carries the same door/preempt/drain + interlude surface) the call is instantiated; for one that does not
+    // (qwen3_5, which quiesces for chat but has no image coexistence) the branch is discarded and the call
+    // throws -- so a std::visit over the variant never requires the interlude methods on a core that lacks
+    // them. This is the image-agnostic anchor: it keys off Program capabilities, not a model name.
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return kProgramInterlude && static_cast<bool>(instance_.program);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms) {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            (void)job;
+            (void)drain_deadline_ms;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->probe_image_yield(target_bytes, margin_bytes);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
 
     void request_maintenance() noexcept {
         {
@@ -1720,6 +1767,64 @@ private:
         return pause_resident(*victim);
     }
 
+    // The worker loop's three answers about the submit door, so the loop keeps ONE call site for a whole
+    // coexistence interlude: RunRound = the door is open, fall through to the round body; Held = the door
+    // is closed, the loop has waited and must continue; StopLoop = terminal Degraded, the loop returns
+    // without the shutdown saves.
+    enum class DoorService : std::uint8_t {
+        RunRound,
+        Held,
+        StopLoop,
+    };
+
+    // The worker's side of an interlude, as one named helper: the worker loop calls this and never names
+    // the lane itself. While the Program holds the submit door closed the loop starts NO execution work --
+    // the interlude owns the device; queued, active and cancelled requests wait. Preempt the in-flight
+    // prefill to a yieldable VRAM point and ack the epoch, date the hold so the queue deadlines learn that
+    // admission is impossible, then wait for the reopen. It keys off the kProgramInterlude trait and the
+    // Program's own door/preempt/ack surface and nothing else: for a Program without that surface the body
+    // is discarded and the door is always open.
+    [[nodiscard]] DoorService service_interlude_door() {
+        if constexpr (!kProgramInterlude) {
+            return DoorService::RunRound;
+        } else {
+            if (instance_.program->submit_door_open()) { return DoorService::RunRound; }
+            if (instance_.program->interlude_degraded()) {
+                // Terminal: an interlude restoration failed and the device state is unproven, so
+                // nothing may execute and the shutdown saves are skipped -- requests fail and
+                // the process becomes the recovery unit.
+                std::scoped_lock execution_lock(execution_mutex_);
+                fail_all_locked(
+                    std::make_exception_ptr(RequestError(RequestErrorKind::Unavailable,
+                    "inference engine is Degraded: an image interlude restoration failed; "
+                    "restart the process")),
+                    false);
+                return DoorService::StopLoop;
+            }
+            if (instance_.program->interlude_preempt_outstanding()) {
+                // The interlude needs a yieldable VRAM point: pause every Prefill lane so the
+                // walk's residency ring returns, commit the pauses, then ack the epoch. The door stays
+                // closed -- only the in-flight prefill is preempted; nothing new is admitted.
+                preempt_for_interlude();
+                if (instance_.program->interlude_yieldable()) {
+                    instance_.program->signal_interlude_quiesced(instance_.program->interlude_preempt_epoch());
+                }
+            }
+            std::unique_lock lock(queue_mutex_);
+            // This is the only code the loop reaches for the whole hold: the round body in its caller,
+            // and with it expire_pending_requests(), is skipped by the continue. The hold is therefore
+            // dated here, on the first pass through the door after the close, or no queue deadline would
+            // ever learn that admission was impossible.
+            if (interlude_door_held_since_ == Clock::time_point{}) {
+                interlude_door_held_since_ = Clock::now();
+            }
+            queue_cv_.wait_for(lock, std::chrono::milliseconds(2), [this] {
+                return stopping_ || instance_.program->submit_door_open();
+            });
+            return DoorService::Held;
+        }
+    }
+
     // The image interlude (submit door closed) asked the worker to reach a yieldable VRAM point. Pause every
     // Prefill-phase resident lane replay-safe and commit each pause: abandoning a prefill walk is what
     // returns the residency ring, and only the LAST prefill pause frees it (prefilling_besides), after which
@@ -2400,43 +2505,12 @@ private:
 
     void worker_loop() noexcept {
         for (;;) {
-            if constexpr (kProgramInterlude) {
-                if (!instance_.program->submit_door_open()) {
-                    if (instance_.program->interlude_degraded()) {
-                        // Terminal: an interlude restoration failed and the device state is unproven, so
-                        // nothing may execute and the shutdown saves are skipped -- requests fail and
-                        // the process becomes the recovery unit.
-                        std::scoped_lock execution_lock(execution_mutex_);
-                        fail_all_locked(
-                            std::make_exception_ptr(RequestError(RequestErrorKind::Unavailable,
-                            "inference engine is Degraded: an image interlude restoration failed; "
-                            "restart the process")),
-                            false);
-                        return;
-                    }
-                    if (instance_.program->interlude_preempt_outstanding()) {
-                        // The image interlude needs a yieldable VRAM point: pause every Prefill lane so the
-                        // walk's residency ring returns, commit the pauses, then ack the epoch. The door stays
-                        // closed -- only the in-flight prefill is preempted; nothing new is admitted.
-                        preempt_for_interlude();
-                        if (instance_.program->interlude_yieldable()) {
-                            instance_.program->signal_interlude_quiesced(instance_.program->interlude_preempt_epoch());
-                        }
-                    }
-                    std::unique_lock lock(queue_mutex_);
-                    // This branch is the only code the loop reaches for the whole hold: the round body
-                    // below it, and with it expire_pending_requests(), is skipped by the continue. The
-                    // hold is therefore dated here, on the first pass through the branch after the
-                    // close, or no queue deadline would ever learn that admission was impossible.
-                    if (interlude_door_held_since_ == Clock::time_point{}) {
-                        interlude_door_held_since_ = Clock::now();
-                    }
-                    queue_cv_.wait_for(lock, std::chrono::milliseconds(2), [this] {
-                        return stopping_ || instance_.program->submit_door_open();
-                    });
-                    continue;
-                }
-            }
+            // The interlude's entire worker side is this one named call (service_interlude_door, beside
+            // preempt_for_interlude): it preempts to a yieldable point, acks the epoch, dates the hold and
+            // waits for the reopen. The round body below runs only while the door is open.
+            const DoorService door = service_interlude_door();
+            if (door == DoorService::StopLoop) { return; }
+            if (door == DoorService::Held) { continue; }
             {
                 std::unique_lock lock(queue_mutex_);
                 if (!stopping_ && pending_.empty() && resident_empty() && paused_.empty() &&

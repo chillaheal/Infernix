@@ -34,7 +34,7 @@
 //                 question at all and is graded where the resize happens, in
 //                 tests/models/qwen_image/test_image_resize.cpp against a torch oracle.
 // The route is the production one end to end: the same host renderers, packer, vision tower,
-// conditioned text tower, VAE encoder and DiT loop the serving layer drives (serve/image_text_tower,
+// conditioned text tower, VAE encoder and DiT loop the serving layer drives (the family's tower module,
 // serve/reference_image, models/qwen_image run_image_job), with the seed, steps and guidance the plan
 // fixes. It runs the real pipeline on the real GPU, so it must not overlap a live serve.
 //
@@ -55,7 +55,7 @@
 #include "models/qwen_image/image_weights.h"
 #include "models/qwen_image/noise.h"
 #include "models/qwen_image/serve_probe.h"
-#include "serve/image_text_tower.h"
+#include "infernix/image/text_tower.h"
 #include "serve/reference_image.h"
 
 #include <cuda_runtime.h>
@@ -434,9 +434,9 @@ int main() {
         // The same host halves the serving layer uses, so the instruction reaches the DiT through the
         // route it will really travel: the raw ti2i template, the genuine tokenizer, the processor's
         // pad expansion, the vision tower, the conditioned 36-layer forward.
-        const auto render      = srv::make_tower_reference_prompt_renderer(processor_dir);
-        const auto vision_rows = srv::make_tower_vision_rows_provider(artifact_path);
-        const auto conditioned = srv::make_tower_conditioned_embeds_provider(artifact_path);
+        const auto render      = infernix::image::make_tower_reference_prompt_renderer(processor_dir);
+        const auto vision_rows = infernix::image::make_tower_vision_rows_provider(artifact_path);
+        const auto conditioned = infernix::image::make_tower_conditioned_embeds_provider(artifact_path);
 
         const srv::ReferencePlanes planes = fixture_planes();
         const std::uint64_t        vision_tokens = srv::vision_token_count(kRefSide, kRefSide);
@@ -467,7 +467,7 @@ int main() {
             const auto vision   = vision_rows(planes.vision);
             const auto embeds   = conditioned(rendered, vision);
             // image_pad_mask is one entry per KEPT ROW of the whole post-drop sequence, 1 on the rows
-            // that carry the picture (image_text_tower.h: "[S - drop_rows]"), so its length belongs
+            // that carry the picture (infernix/image/text_tower.h: "[S - drop_rows]"), so its length belongs
             // against the rendered token count. The picture gate is the pad count below. Comparing the
             // length with vision_tokens made every job die here before a single pixel was generated
             // (blackout 36: "kept 93 rows for 64 vision tokens" -- 93 = 29 text rows + 64 pads).
@@ -728,7 +728,12 @@ int main() {
                 b64.push_back(i + 2ULL < bytes.size() ? kB64[v & 63U] : '=');
             }
 
-            const srv::ReferencePlanes real = srv::prepare_reference_planes(b64);
+            // The snap's step is the artifact's own declared pixels per latent row -- the number the
+            // binding verified and the family's advertised contract names for the artifact it was chosen
+            // for. The CUDA lane cannot name a family (the family type is C++23, this target is C++20),
+            // and geometry that comes from an artifact stays the artifact's.
+            const srv::ReferencePlanes real = srv::prepare_reference_planes(
+                b64, vae.topology.spatial_downscale);
             const std::uint64_t ref_vision =
                 srv::vision_token_count(real.vision.height_px, real.vision.width_px);
             const std::string prompt = env_or("INFERNIX_EDIT_PROMPT",

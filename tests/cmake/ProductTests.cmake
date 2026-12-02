@@ -103,5 +103,15 @@ infernix_add_test(infernix_http_transport_test
 
 # The image lane's own suites (the two routes' schemas, the job store, the service, the enhancer's
 # contract, the device-need ledger, the chat tool, the PNG writer): tests/cmake/image_lane_tests.cmake.
-# One line, appended, so this file carries no lane target of its own.
-include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+# One line, appended, so this file carries no lane target of its own. Gated by INFERNIX_IMAGE.
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+
+  # The /v1/capabilities and injected-tool cases in the protocol suite (tests/test_http_routes.cpp) now
+  # quote the shipped family's FamilyConstants -- the document publishes the family's limits, so the suite
+  # reads the family. Both are the gated image block of that file, so the family target and the C++23 the
+  # header's std::expected needs are added here, inside the same gate: the OFF build compiles this suite
+  # at C++20 against no image target at all, exactly as before.
+  target_link_libraries(infernix_http_routes_test PRIVATE infernix_image_plugin)
+  target_compile_features(infernix_http_routes_test PRIVATE cxx_std_23)
+endif()

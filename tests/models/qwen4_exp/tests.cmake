@@ -79,10 +79,23 @@ infernix_add_test(infernix_qwen4_exp_vram_pressure_real_test
   LIBRARIES infernix_engine infernix_model_runtime)
 set_tests_properties(infernix_qwen4_exp_vram_pressure_real_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600)
 
+# The n-gram row gate's launch window (the decode/verify GateRelease placement): the injected fault
+# throws right after a gated round's kernel is enqueued; the round must fail as its own class,
+# publish the gate over zeroed rows (the stream drains) and leave the Engine serving (an
+# unpublished gate traps after 120 s and ends every later request). Skips without
+# INFERNIX_QWEN4_ARTIFACT.
+infernix_add_test(infernix_qwen4_exp_gate_launch_window_real_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_gate_launch_window_real.cpp"
+  LIBRARIES infernix_engine infernix_model_runtime infernix_model_loading infernix_core)
+set_tests_properties(infernix_qwen4_exp_gate_launch_window_real_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600)
+
 # The image lane's coexistence suites (the yield, the interlude forwards, the production route, the
 # failure machine and the queue budget): tests/models/qwen4_exp/image_lane_tests.cmake. One line, in
-# the place the suites themselves used to occupy.
-include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+# the place the suites themselves used to occupy. Gated by INFERNIX_IMAGE (they drive the image interlude
+# through the lane; the chat-internal device-lease facade contract has its own always-built host test).
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
+endif()
 
 # Engine-level recovery from a failed expert read: the round's requests fail, the Engine keeps
 # serving, and a later request equals the run before the fault.

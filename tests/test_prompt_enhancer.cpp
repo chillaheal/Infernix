@@ -5,6 +5,7 @@
 // refusal the route owes a client that asked for a rewriter this deployment does not have, and the
 // handover the next image job depends on (src/serve/prompt_enhancer.cpp, unload()).
 
+#include "infernix/image/family.h"
 #include "serve/openai_images.h"
 #include "serve/prompt_enhancer.h"
 #include "serve/request.h"
@@ -28,6 +29,14 @@ using Json = infernix::serve::RequestJson;
 using namespace infernix::serve;
 
 constexpr std::chrono::milliseconds kTinyTimeout{50};
+
+// The rewriter's name is the selected family's (FamilyConstants::prompt_enhancer_model): serve reads it
+// from the contract and hands it in at construction, and the 503 a client gets when no sidecar is
+// running quotes it, so the name in this suite is that field and not a string this file adopts. A family
+// that ships no rewriter is the second case, and the refusal for it says something different.
+const infernix::image::FamilyConstants& qwen_constants() {
+    return infernix::image::qwen_image_2_1_family().constants;
+}
 
 int check(bool condition, const std::string& label) {
     if (condition) { return 0; }
@@ -163,7 +172,7 @@ int test_the_canvas_answer_is_checked_against_what_the_request_carries() {
 
 int test_says_so_when_there_is_no_enhancer() {
     int failures = 0;
-    const PromptEnhancer none_of_it("", kTinyTimeout);
+    const PromptEnhancer none_of_it("", kTinyTimeout, qwen_constants().prompt_enhancer_model);
     failures += check(!none_of_it.configured(), "an empty URL is not a configuration");
     failures += check(!none_of_it.healthy(), "nothing answers an empty URL");
     const auto refused = api_error([&] {
@@ -174,10 +183,26 @@ int test_says_so_when_there_is_no_enhancer() {
     failures += check(refused.status == 503 && refused.code == "image_prompt_enhancer_unavailable" &&
                           refused.param == "prompt_enhance",
                       "an unconfigured enhancer is the documented 503, not a silent pass-through");
-    failures += check(refused.message.find("PE-I2I") != std::string::npos,
-                      "the refusal names the model the client asked for");
+    failures += check(refused.message.find(std::string(qwen_constants().prompt_enhancer_model)) !=
+                          std::string::npos,
+                      "the refusal names the model the client asked for, quoting the family's field");
     failures += check(refused.message.find("capabilities") != std::string::npos,
                       "and points at the document that tells it what to write instead");
+
+    // The other half of the field: a family that ships NO rewriter gets the same 503 with no model to go
+    // and fetch, because naming one would send the client looking for a checkpoint this family has none
+    // of. The empty contract string is what makes that sentence disappear.
+    const auto no_model = api_error([&] {
+        const PromptEnhancer nothing_to_start("", kTinyTimeout, "");
+        return nothing_to_start.rewrite("make it an owl", {}, 42ULL, 1).rewritten_prompt.size();
+    });
+    failures += check(no_model.status == 503 &&
+                          no_model.code == "image_prompt_enhancer_unavailable" &&
+                          no_model.message.find(
+                              std::string(qwen_constants().prompt_enhancer_model)) ==
+                              std::string::npos &&
+                          no_model.message.find("the family's is") == std::string::npos,
+                      "a family with no prompt enhancer is told it has none, naming no model");
     return failures;
 }
 
@@ -185,7 +210,7 @@ int test_a_configured_but_silent_sidecar_is_still_the_documented_503() {
     int failures = 0;
     // Port 1 answers nothing on this machine: the state is "configured, not running", which a client
     // must be able to tell from "not configured" only by the message, not by a different contract.
-    const PromptEnhancer silent("127.0.0.1:1", kTinyTimeout);
+    const PromptEnhancer silent("127.0.0.1:1", kTinyTimeout, qwen_constants().prompt_enhancer_model);
     failures += check(silent.configured(), "a URL is a configuration");
     failures += check(!silent.healthy(), "and silence is not health");
     const auto refused = api_error([&] { silent.load(); });
@@ -281,7 +306,7 @@ int test_the_release_that_landed_needs_no_waiting() {
                               /* /health says */ 12, /* respawn */ 0);
     failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
     if (!sidecar.up()) { return failures; }
-    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout, qwen_constants().prompt_enhancer_model);
     const auto started = std::chrono::steady_clock::now();
     enhancer.unload();
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -300,7 +325,7 @@ int test_serve_waits_for_the_respawn_that_actually_returns_the_card() {
     const FakeSidecar sidecar(kStuckReservedMiB, kLiveMiB, kStuckReservedMiB, /* gone after */ 5);
     failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
     if (!sidecar.up()) { return failures; }
-    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout, qwen_constants().prompt_enhancer_model);
     const auto started = std::chrono::steady_clock::now();
     enhancer.unload();
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -319,7 +344,7 @@ int test_a_sidecar_that_keeps_the_card_does_not_pin_serve() {
     const FakeSidecar sidecar(kStuckReservedMiB, kLiveMiB, kStuckReservedMiB, /* never */ 0);
     failures += check(sidecar.up(), "the fake sidecar could not bind a loopback port");
     if (!sidecar.up()) { return failures; }
-    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout);
+    const PromptEnhancer enhancer(sidecar.url(), kEnhancerTimeout, qwen_constants().prompt_enhancer_model);
     const auto started = std::chrono::steady_clock::now();
     enhancer.unload();                                        // must come back on its own
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -338,7 +363,7 @@ int test_a_malformed_enhancer_url_is_refused_not_guessed() {
     int failures = 0;
     for (const char* url : {"127.0.0.1", "127.0.0.1:8899/extra", "127.0.0.1:notaport",
                             "127.0.0.1:0"}) {
-        const PromptEnhancer misconfigured(url, kTinyTimeout);
+        const PromptEnhancer misconfigured(url, kTinyTimeout, qwen_constants().prompt_enhancer_model);
         const auto error = api_error([&] { misconfigured.load(); });
         failures += check(error.status == 503 &&
                               error.code == "image_prompt_enhancer_unavailable",

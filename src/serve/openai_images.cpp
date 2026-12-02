@@ -40,7 +40,8 @@ constexpr std::string_view kAllowedKeys[] = {"model", "prompt",   "n",
     return true;
 }
 
-void parse_size(std::string_view size, std::uint32_t& width, std::uint32_t& height) {
+void parse_size(std::string_view size, std::uint32_t& width, std::uint32_t& height,
+                const infernix::image::FamilyConstants& constants) {
     const std::size_t separator = size.find('x');
     if (separator == std::string_view::npos || size.find('x', separator + 1) != std::string_view::npos) {
         bad_request("size must be formatted as <width>x<height>", "size", "image_size_invalid");
@@ -51,16 +52,20 @@ void parse_size(std::string_view size, std::uint32_t& width, std::uint32_t& heig
         !parse_dimension(size.substr(separator + 1), h)) {
         bad_request("size dimensions must be positive integers", "size", "image_size_invalid");
     }
-    auto validate_dimension = [](std::uint32_t dimension, std::string_view side) {
-        if (dimension < kMinimumImageDimension || dimension > kMaximumImageDimension) {
+    // Both numbers are the contract's: the range it advertises and the lattice its latent geometry can
+    // tile. The refusal says which of the two it held the side to, in the contract's own figures, so a
+    // client reading /v1/capabilities and a client reading this message are told the same thing.
+    const std::uint32_t grid = image_latent_grid_px(constants.spatial_downscale);
+    auto validate_dimension = [&](std::uint32_t dimension, std::string_view side) {
+        if (dimension < constants.minimum_dimension || dimension > constants.maximum_dimension) {
             bad_request("size " + std::string(side) + " must be between " +
-                            std::to_string(kMinimumImageDimension) + " and " +
-                            std::to_string(kMaximumImageDimension) + " pixels",
+                            std::to_string(constants.minimum_dimension) + " and " +
+                            std::to_string(constants.maximum_dimension) + " pixels",
                         "size", "image_size_invalid");
         }
-        if (dimension % 32 != 0) {
-            bad_request("size " + std::string(side) +
-                            " must be a multiple of 32 for this model",
+        if (dimension % grid != 0) {
+            bad_request("size " + std::string(side) + " must be a multiple of " +
+                            std::to_string(grid) + " for this model",
                         "size", "image_size_invalid");
         }
     };
@@ -72,12 +77,16 @@ void parse_size(std::string_view size, std::uint32_t& width, std::uint32_t& heig
 
 } // namespace
 
-int snap_to_32(double pixels) {
-    // Python round(): banker's rounding of v/32, back up by 32. Exact .5 fractions are the only
+int snap_to_latent(double pixels, std::uint32_t spatial_downscale) {
+    // The grid is the contract's (see image_latent_grid_px), and it is a divisor here: for the shipped
+    // family it is 32, a power of two, so v/32 is exact and the banker's rounding below is the same
+    // arithmetic the oracle was graded with. A family whose VAE downscales by 8 snaps on 16.
+    const int grid = static_cast<int>(image_latent_grid_px(spatial_downscale));
+    // Python round(): banker's rounding of v/grid, back up by grid. Exact .5 fractions are the only
     // divergence from round-half-away; matching them keeps boundary geometries oracle-identical.
     // This is the rounding in the reference pipeline's calculate_dimensions, and the reference plane
     // and the canvas must agree on it -- see reference_image.h.
-    const double q = pixels / 32.0;
+    const double q      = pixels / static_cast<double>(grid);
     const double floor_q = std::floor(q);
     const double rest = q - floor_q;
     double snapped = 0.0;
@@ -85,7 +94,7 @@ int snap_to_32(double pixels) {
     else if (rest < 0.5) { snapped = floor_q; }
     else { snapped = (std::fmod(floor_q, 2.0) == 0.0) ? floor_q : floor_q + 1.0; }
     if (snapped < 1.0) { return 0; }
-    return static_cast<int>(snapped) * 32;
+    return static_cast<int>(snapped) * grid;
 }
 
 double parse_image_aspect_ratio(std::string_view wh_ratio) {
@@ -128,7 +137,8 @@ bool parse_image_reference_tag(std::string_view tag, std::size_t reference_count
 
 void resolve_canvas_geometry(const OpenAIImagesRequest& request, std::uint32_t reference_width,
                             std::uint32_t reference_height, std::uint32_t& width,
-                            std::uint32_t& height) {
+                            std::uint32_t& height,
+                            const infernix::image::FamilyConstants& constants) {
     if (request.size_requested) { return; }  // an explicit size is already the canvas, exactly
 
     double aspect = 0.0;
@@ -144,20 +154,25 @@ void resolve_canvas_geometry(const OpenAIImagesRequest& request, std::uint32_t r
     if (aspect < kMinimumImageAspectRatio) { aspect = kMinimumImageAspectRatio; }
     if (aspect > kMaximumImageAspectRatio) { aspect = kMaximumImageAspectRatio; }
 
-    // calculate_dimensions(kCanvasTargetArea, aspect): both sides from the area, then snapped. The
-    // area (not the long side) is what is held constant, which is what keeps the joint sequence the
-    // same cost in every direction.
-    int w = snap_to_32(std::sqrt(kCanvasTargetArea * aspect));
-    int h = snap_to_32(std::sqrt(kCanvasTargetArea / aspect));
-    if (w < static_cast<int>(kMinimumImageDimension)) { w = static_cast<int>(kMinimumImageDimension); }
-    if (h < static_cast<int>(kMinimumImageDimension)) { h = static_cast<int>(kMinimumImageDimension); }
-    if (w > static_cast<int>(kMaximumImageDimension)) { w = static_cast<int>(kMaximumImageDimension); }
-    if (h > static_cast<int>(kMaximumImageDimension)) { h = static_cast<int>(kMaximumImageDimension); }
+    // calculate_dimensions(contract.canvas_target_area, aspect): both sides from the area, then
+    // snapped to the contract's grid. The area (not the long side) is what is held constant, which is
+    // what keeps the joint sequence the same cost in every direction.
+    int w = snap_to_latent(std::sqrt(constants.canvas_target_area * aspect),
+                           constants.spatial_downscale);
+    int h = snap_to_latent(std::sqrt(constants.canvas_target_area / aspect),
+                           constants.spatial_downscale);
+    const int min_px = static_cast<int>(constants.minimum_dimension);
+    const int max_px = static_cast<int>(constants.maximum_dimension);
+    if (w < min_px) { w = min_px; }
+    if (h < min_px) { h = min_px; }
+    if (w > max_px) { w = max_px; }
+    if (h > max_px) { h = max_px; }
     width  = static_cast<std::uint32_t>(w);
     height = static_cast<std::uint32_t>(h);
 }
 
-OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
+OpenAIImagesRequest parse_openai_images_request(const RequestJson& body,
+                                                 const infernix::image::FamilyConstants& constants) {
     if (!body.is_object()) { bad_request("request body must be a JSON object"); }
 
     for (auto it = body.begin(); it != body.end(); ++it) {
@@ -209,7 +224,8 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
 
     if (body.contains("size") && !body.at("size").is_null()) {
         if (!body.at("size").is_string()) { bad_request("size must be a string", "size"); }
-        parse_size(body.at("size").get<std::string_view>(), output.width, output.height);
+        parse_size(body.at("size").get<std::string_view>(), output.width, output.height,
+                   constants);
         output.size_requested = true;
     }
 
@@ -283,10 +299,10 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
             bad_request("steps must be a non-negative integer", "steps");
         }
         const std::int64_t requested = steps.get<std::int64_t>();
-        if (requested < static_cast<std::int64_t>(kMinimumImageSteps) ||
-            requested > static_cast<std::int64_t>(kMaximumImageSteps)) {
-            bad_request("steps must be between " + std::to_string(kMinimumImageSteps) + " and " +
-                            std::to_string(kMaximumImageSteps) + " for this model",
+        if (requested < static_cast<std::int64_t>(constants.minimum_steps) ||
+            requested > static_cast<std::int64_t>(constants.maximum_steps)) {
+            bad_request("steps must be between " + std::to_string(constants.minimum_steps) + " and " +
+                            std::to_string(constants.maximum_steps) + " for this model",
                         "steps", "image_steps_invalid");
         }
         output.steps = static_cast<std::uint32_t>(requested);
@@ -297,9 +313,10 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
         if (!scale.is_number()) { bad_request("true_cfg_scale must be a number", "true_cfg_scale"); }
         const double value = scale.get<double>();
         // The negated comparison also rejects a NaN, which no guidance scale can use.
-        if (!(value >= kMinimumImageCFGScale && value <= kMaximumImageCFGScale)) {
-            bad_request("true_cfg_scale must be between " + std::to_string(kMinimumImageCFGScale) +
-                            " and " + std::to_string(kMaximumImageCFGScale) + " for this model",
+        if (!(value >= constants.minimum_cfg_scale && value <= constants.maximum_cfg_scale)) {
+            bad_request("true_cfg_scale must be between " +
+                            image_limit_text(constants.minimum_cfg_scale) + " and " +
+                            image_limit_text(constants.maximum_cfg_scale) + " for this model",
                         "true_cfg_scale", "image_cfg_scale_invalid");
         }
         output.true_cfg_scale = value;
@@ -317,24 +334,30 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
     }
 
     // Steering without a negative prompt would silently mean "no steering" while the client asked for
-    // it, so the pair is validated here rather than degraded in the engine.
-    if (output.true_cfg_scale > kMinimumImageCFGScale && output.negative_prompt.empty()) {
-        bad_request("negative_prompt is required when true_cfg_scale is above 1", "negative_prompt",
-                    "image_negative_prompt_required");
+    // it, so the pair is validated here rather than degraded in the engine. The line between a single
+    // forward and a steered one is the contract's own floor -- the same number the range above ends at
+    // and the same one the service measures a second forward against.
+    if (output.true_cfg_scale > constants.minimum_cfg_scale && output.negative_prompt.empty()) {
+        bad_request("negative_prompt is required when true_cfg_scale is above " +
+                        image_limit_text(constants.minimum_cfg_scale),
+                    "negative_prompt", "image_negative_prompt_required");
     }
 
     if (body.contains("image") && !body.at("image").is_null()) {
         // The family takes a LIST of references and every one of them conditions the forward; this
-        // route accepts up to kMaximumImageReferences (whose comment says what bounds the number and
-        // where). The single-string form stays legal, so neither a one-picture nor a many-picture
-        // client has to special-case us. Past the cap it is a COUNT error, not a type error: the
-        // payloads are pictures, the request just asks for more than the route can reserve.
+        // route accepts up to the contract's maximum_references (the family field, whose comment in the
+        // family's file says what bounds the number and where). The single-string form stays legal, so
+        // neither a one-picture nor a many-picture client has to special-case us. Past the cap it is a
+        // COUNT error, not a type error: the payloads are pictures, the request just asks for more than
+        // the route can reserve.
+        const std::size_t reference_cap = constants.maximum_references;
+        const std::string reference_cap_text = std::to_string(reference_cap);
         const RequestJson& field = body.at("image");
         std::vector<std::string> payloads;
-        const auto accept_one = [&payloads](const RequestJson& item) {
+        const auto accept_one = [&payloads, &reference_cap_text](const RequestJson& item) {
             if (!item.is_string()) {
                 bad_request("image must be a base64 string, or an array of up to " +
-                                std::to_string(kMaximumImageReferences) + " of them", "image",
+                                reference_cap_text + " of them", "image",
                             "image_count_invalid");
             }
             payloads.push_back(item.get<std::string>());
@@ -342,16 +365,16 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
         if (field.is_string()) {
             accept_one(field);
         } else if (field.is_array()) {
-            if (field.empty() || field.size() > kMaximumImageReferences) {
-                bad_request("image must carry between 1 and " +
-                                std::to_string(kMaximumImageReferences) + " reference images",
+            if (field.empty() || field.size() > reference_cap) {
+                bad_request("image must carry between 1 and " + reference_cap_text +
+                                " reference images",
                             "image", "image_count_invalid");
             }
             for (const RequestJson& item : field) { accept_one(item); }
         } else {
-            bad_request("image must be a base64 string, or an array of up to " +
-                            std::to_string(kMaximumImageReferences) + " of them", "image",
-                        "image_count_invalid");
+            bad_request("image must be a base64 string, or an array of up to " + reference_cap_text +
+                            " of them",
+                        "image", "image_count_invalid");
         }
         for (std::string value : payloads) {
             if (value.empty()) {
@@ -398,8 +421,9 @@ OpenAIImagesRequest parse_openai_images_request(const RequestJson& body) {
     return output;
 }
 
-OpenAIImagesRequest parse_openai_images_edit_request(const RequestJson& body) {
-    OpenAIImagesRequest request = parse_openai_images_request(body);
+OpenAIImagesRequest parse_openai_images_edit_request(
+    const RequestJson& body, const infernix::image::FamilyConstants& constants) {
+    OpenAIImagesRequest request = parse_openai_images_request(body, constants);
     // Empty is both halves of 'no reference': the field was absent, or it was there and blank.
     // Either way an edit has nothing to edit, and the generations default (draw from text alone)
     // is not what this route was asked for.

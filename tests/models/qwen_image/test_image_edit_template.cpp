@@ -21,7 +21,7 @@
 
 #include "models/qwen3_5/frontend/tokenizer.h"
 #include "ops/common/canonical_math.h"
-#include "serve/image_text_tower.h"
+#include "infernix/image/text_tower.h"
 #include "serve/reference_image.h"
 
 #include "qwen_image_oracle_ref.h"
@@ -121,7 +121,7 @@ int main() {
         const auto slot = expect_t2i.find("{}");
         if (slot == std::string::npos) { die("oracle t2i template has no {} slot"); }
         expect_t2i.replace(slot, 2, "X");
-        check("raw t2i template", infernix::serve::render_t2i_template("X") == expect_t2i,
+        check("raw t2i template", infernix::image::render_t2i_template("X") == expect_t2i,
               "engine render_t2i_template matches the oracle template string byte-for-byte");
         const std::string expect_ti2i = [&] {
             const std::string block = "<image1><|vision_start|><|image_pad|><|vision_end|>";
@@ -136,14 +136,14 @@ int main() {
         check("raw ti2i template constant", expect_ti2i == ti2i_text,
               "oracle template formats to oracle ti2i_text (sanity of the JSON itself)");
     }
-    const std::string ti2i_rendered = infernix::serve::render_ti2i_template(prompt, 1);
+    const std::string ti2i_rendered = infernix::image::render_ti2i_template(prompt, 1);
     check("raw ti2i render N=1", ti2i_rendered == ti2i_text,
           ti2i_rendered == ti2i_text ? "byte-identical to the processor input string"
                                      : "engine text differs from oracle ti2i_text");
 
     // 2) N=2 user turn: "<image1>...<|vision_end|> <image2>...<|vision_end|>" before the prompt.
     {
-        const std::string two = infernix::serve::render_ti2i_template(prompt, 2);
+        const std::string two = infernix::image::render_ti2i_template(prompt, 2);
         const std::string blocks =
             "<image1><|vision_start|><|image_pad|><|vision_end|>"
             " <image2><|vision_start|><|image_pad|><|vision_end|>";
@@ -230,9 +230,9 @@ int main() {
 
     // 7) The production jinja renderer still renders the raw t2i template byte-for-byte.
     {
-        auto renderer = infernix::serve::make_tower_prompt_renderer(proc_env);
+        auto renderer = infernix::image::make_tower_prompt_renderer(proc_env);
         const auto tp = renderer(prompt);
-        const std::string expect = infernix::serve::render_t2i_template(prompt);
+        const std::string expect = infernix::image::render_t2i_template(prompt);
         check("jinja t2i unchanged", tp.rendered == expect,
               tp.rendered == expect ? "certified t2i route untouched by the edit template work"
                                      : "production render != raw t2i template");
@@ -326,11 +326,11 @@ int main() {
             if (static_cast<std::size_t>(plane.height_px) * plane.width_px * 3ULL != plane.rgb.size()) {
                 die("the stored plane's byte count is not h*w*3");
             }
-            infernix::serve::VisionPatchGeometry geometry;
+            infernix::image::VisionPatchGeometry geometry;
             geometry.patch    = 16U; // preprocessor_config.json / vision_config.patch_size
             geometry.temporal = 2U;  // vision_config.temporal_patch_size
             geometry.merge    = 2U;  // vision_config.spatial_merge_size
-            const std::vector<std::uint16_t> got = infernix::serve::pack_vision_patches(plane, geometry);
+            const std::vector<std::uint16_t> got = infernix::image::pack_vision_patches(plane, geometry);
             std::string pack_bad;
             if (got.size() != want.size()) {
                 pack_bad = "length: got " + std::to_string(got.size()) + ", want " + std::to_string(want.size());
@@ -366,8 +366,8 @@ int main() {
             const std::vector<int> want_ids = ids_array.ints();
             std::string expand_bad;
             try {
-                const std::vector<int> got_ids = infernix::serve::expand_image_pads(
-                    tokz->encode(infernix::serve::render_ti2i_template(edit_prompt, 1)), {vision_tokens});
+                const std::vector<int> got_ids = infernix::image::expand_image_pads(
+                    tokz->encode(infernix::image::render_ti2i_template(edit_prompt, 1)), {vision_tokens});
                 if (got_ids.size() != want_ids.size()) {
                     expand_bad = "length: got " + std::to_string(got_ids.size()) + ", want " +
                                  std::to_string(want_ids.size());

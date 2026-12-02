@@ -1,6 +1,7 @@
 #pragma once
 
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext (moved out of types.h, WP-D)
 
 #include <chrono>
 #include <functional>
