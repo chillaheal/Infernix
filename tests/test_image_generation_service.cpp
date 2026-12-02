@@ -792,7 +792,7 @@ int main() {
         const auto refusal = attempt([&] { return service.generate(sample_request(), 1760); });
         // The keep-path denial the brief requires: a lease that kept the expert pool, admitted on the blind
         // no, is refused on the bytes its own yield DELIVERED (the fake hands 1 MiB, the never-overfree
-        // KeepPool yield of a frozen pool) with the documented 503 image_vram_insufficient -- on the request
+        // yield of a frozen pool) with the documented 503 image_vram_insufficient -- on the request
         // path, in the service, never by the facade's probe_fit / yield_for_image themselves.
         check(refusal.threw && refusal.status == 503 && refusal.code == "image_vram_insufficient",
               "a blind no whose yield cannot pay the floor is refused with a documented 503");

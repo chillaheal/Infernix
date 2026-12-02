@@ -1555,7 +1555,7 @@ fork's shape of everything else in those files is not the lane's business.
     our path: tests/test_http_routes.cpp
     upstream path: tests/test_http_routes.cpp
     category: must-port
-    hunks: 17
+    hunks: 19
     anchors: api_route_pattern
     does: The external-contract pins for the lane: the /v1/images/* routes registered through
       api_route_pattern including the /v1/v1/ double-prefix and bare-path 404 assertions, and the
@@ -1578,8 +1578,10 @@ fork's shape of everything else in those files is not the lane's business.
       Why the accept loop is the test's own router: `HttpServer::listen()` refuses to run without an
       attached `GenerationService`, which needs a loaded Engine (a card), and no host suite may take one -
       so the three registrations mirror `ImageModule::register_routes`
-      (`plugins/image/serve/image_module.cpp:70-91`) pattern for pattern and flag for flag, and
-      `register_routes`' own fidelity is pinned in `tests/image/test_image_module.cpp:270`/`:427`. The
+      (`plugins/image/serve/image_module.cpp:70-91`) pattern for pattern and flag for flag.
+      `tests/image/test_image_module.cpp:270`/`:427` pin only the advertised id that call returns, **not**
+      that it installs these three patterns with these flags: the production route table's fidelity is
+      exercised by the card smoke against the running server, not by a host suite. The
       regression the OFF block pins is the registration of a picture route in a file the OFF build compiles;
       the same mutation is also caught by the checker's lane gate on `src/serve/http_server.cpp` above
       (`residue:`, `lines: 37`), which is the guard that sees a registration added to upstream's own

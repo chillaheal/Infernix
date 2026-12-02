@@ -42,6 +42,11 @@ struct ImageYieldProbe {
     // layer must not refuse on that no: it must let the job in and let the post-yield net, which measures
     // the bytes the yield ACTUALLY delivered, decide. Set only when a lease is genuinely out AND the plan
     // freed no frames: a pool that is down to its never-lent quarter is an honest no, and stays one.
+    //
+    // Liveness (final review I1): no production caller can ask the lane to KEEP the expert pool - the lease
+    // facade's only eviction value is EvictPool (include/infernix/image/device_lease.h:58) - so this branch
+    // is driven today by the chat planner's own keep rule plus the service's fake, and the keep-path 503 is
+    // NOT a live guarantee. See src/runtime/expert_offload/device_lease.cpp:34-40.
     bool expert_pool_frozen_by_lease = false;
     std::uint64_t target_bytes         = 0;
     std::uint64_t margin_bytes         = 0;

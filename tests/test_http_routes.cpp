@@ -671,9 +671,10 @@ int main() {
     // attached GenerationService, and that needs a loaded Engine (a card), which no host suite may take. So
     // the three registrations below mirror, line for line, what ImageModule::register_routes installs
     // (plugins/image/serve/image_module.cpp:70-91): the same api_route_pattern patterns, the same
-    // require_reference flag per path, and the lane's real handlers. register_routes' own fidelity -- that
-    // one call installs the three routes and returns the advertised id -- is pinned in
-    // tests/image/test_image_module.cpp:270 and :427.
+    // require_reference flag per path, and the lane's real handlers. What tests/image/test_image_module.cpp:270
+    // and :427 pin is only the id register_routes returns (the advertised model id); no host test asserts that
+    // the call installs these three patterns with these flags, so a dropped registration there is caught by the
+    // card smoke (the production route table over :8888), not by this suite.
     {
         const std::filesystem::path log_path =
             std::filesystem::temp_directory_path() / "infernix_finalfix_wire_not_configured.jsonl";
