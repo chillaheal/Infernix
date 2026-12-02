@@ -70,6 +70,67 @@ checker enforces** and the one to trust for a port.
 
 Reproduce it with the vocabulary in the cheap-wins document (candidate C) before you trust any row.
 
+**The command that produces every `hunks:` and `lines:` number in this file** (Task 5; it is the same two
+conditions above, so a row is re-derivable and not a copy of a previous row):
+
+    py -3.13 -I .agent/_task5_measure_lane_hunks.py <upstream-ref> [<path> ...]
+
+For a `seam` row, `lines=` is what the checker counts, so the row's own `residue:` list must be passed
+with `tokens=<comma-list>`; for a `must-port` row the documented vocabulary is the one in the standard
+`residue:` rows (`image`, `Image`, `prompt_enhance`, `run_image_job`, `generate_image`,
+`kChatImageToolName`, `chat_tool`, `ChatImage` - `attach_images` dropped, Task 5, measured a no-op on every
+count), and `lane_lines=`/`hunks=` are the two-condition numbers. The tool prints every hit line, so a
+number can be inspected, not just trusted. It is a scratch tool under `.agent/`, not a shipped one; the
+shipped checker is `tools/check_image_seams.py`.
+
+---
+
+## The measured footprint of the image lane (Task 5, Step 3)
+
+The plan's claim is that every upstream file a picture-lane merge can hit has **one** insertion point, not
+a thousand lines. Measured, not asserted, at the two-dot form of the brief's own command.
+
+**Anchor used:** `origin/main` = `5307b84be347d508adc15b7c7cad8398ed5a6b04` (verified with
+`git rev-parse origin/main`; the fallback anchor `f9c2e42c`, the pin of
+`docs/maintainer/image-lane.copy-set.json`, also resolves). Both sides are the two-dot form against that
+ref, so the number is the lane's whole diff, not a three-dot merge-base diff:
+
+    git diff --stat origin/main -- include src/runtime src/models/qwen4_exp \
+        src/serve/http_server.h src/serve/openai_chat_http.cpp \
+        src/serve/openai_responses_http.cpp src/serve/anthropic_messages_http.cpp apps/serve/main.cpp
+
+| Tree | Files | Insertions | Deletions |
+|---|---|---|---|
+| BASE `4179e2d4` (Task 0-4 + the peer's gate fix) | 191 | 10135 | 30685 |
+| Task 5's tree (this commit) | 191 | 10162 | 30685 |
+
+Task 5's own delta on these paths is **+27 lines, in one file**:
+
+    git diff --stat 4179e2d4 -- src/runtime/engine/engine_core.h
+      src/runtime/engine/engine_core.h | 101 +++++++++++++++++++--------------
+      1 file changed, 64 insertions(+), 37 deletions(-)
+
+That is the whole of Step 1 and Step 2's code: the 36-line interlude block left `worker_loop()` and became
+the named `service_interlude_door()` + its three-state enum. No file count, no other file, and no line
+count moved on any serve, protocol, options, header or app path.
+
+**Attribution of the 10135 (read this before quoting the number):** `4179e2d4`
+("fix: publish the n-gram gate when a round fails inside its launch window", landed by a parallel session
+as Task 5's BASE) contributes 304 insertions of **n-gram gate work, not image-lane work**, inside these
+paths - `src/models/qwen4_exp/program/program_impl.h` (+29/-4), `tests/test_device.cpp` (+120),
+`tests/cmake/CoreTests.cmake` (+8), `tests/models/qwen4_exp/tests.cmake` (+10) and the new
+`tests/models/qwen4_exp/test_gate_launch_window_real.cpp` (141). None of it is the lane's; subtract it
+before comparing this table with an earlier measurement. The image lane is the rest.
+
+The four surfaces the brief names, and their insertion points today:
+
+| Surface | File | The insertion point |
+|---|---|---|
+| Engine lease API | `include/infernix/engine.h` | unchanged since Task 0 (the public names at `:141`-`:166` are the reason no server code changed) |
+| Core dispatch | `src/runtime/engine/engine.cpp` | three `std::visit`s over the `core` variant, gated on `kProgramInterlude`, no model name |
+| Worker ack | `src/runtime/engine/engine_core.h` | `worker_loop()` opens with the one `service_interlude_door()` call; the trait, `preempt_for_interlude()` and the helper carry the rest |
+| The lease | `src/models/qwen4_exp/program/program_impl.h` | one region, `:6013`-`:6443`: forwarders, the primitives, the `DeviceLease` adapter, the quiescence state; the algorithm is in `src/runtime/expert_offload/device_lease.cpp` (ours-only) |
+
 ## Category meanings
 
 - `must-port` - image semantics cannot work without this hunk. The checker fails (`exit 1`) if a
@@ -101,19 +162,24 @@ name-driven dispatch, no string switch, no configuration-driven hook table and n
 repository's own rules forbid those
 (`AGENTS.md`: "Do not introduce generic model graphs, family base classes, plugin discovery,
 string-driven execution..."), and a general dispatcher would be a worse port target than the five lines
-below because it would have to be re-derived, not re-added. The only preprocessor `#ifdef` Task 0 adds to
+below because it would have to be re-derived, not re-added. The only preprocessor `#ifdef` the lane adds to
 upstream-owned files is the `INFERNIX_IMAGE` build flag that gates where those calls are made and where
-the lane's test blocks run (so an `OFF` tree registers no image surface and asserts none). It appears at
-**14 sites in 8 upstream-owned files** - nine code gates in `http_server.cpp`, `serve_options.cpp`,
-`apps/serve/main.cpp`, and five test gates in the protocol/schema/serve-option test files - enumerated,
-with their anchors, in "The build-flag gates" below.
+the lane's test blocks run (so an `OFF` tree registers no image surface and asserts none). Measured on the
+committed tree (Task 5, `grep -rn 'ifdef INFERNIX_IMAGE' src apps tests`, which excludes the two unrelated
+macros `INFERNIX_IMAGE_READS_ARTIFACT_CONSTANTS` and `INFERNIX_IMAGE_FAMILY_STEPS`): **eleven sites in
+seven upstream-owned files** - five code gates (four in `src/serve/serve_options.cpp` at `:135`, `:580`,
+`:668`, `:1168`, one in `apps/serve/main.cpp` at `:325`) and six test gates (`tests/test_http_routes.cpp`
+`:133` and `:153`, `tests/test_serve_options.cpp` `:801`, `tests/test_openai_schema.cpp` `:1183`,
+`tests/test_openai_responses.cpp` `:1645`, `tests/test_anthropic_schema.cpp` `:1058`).
+`src/serve/http_server.cpp` carries **zero**: Task 4 moved its whole image surface behind the attached
+`ImageModule`. Enumerated, with their anchors, in "The build-flag gates" below.
 
 | seam | upstream file it touches | lane file it reaches | the call the upstream file keeps |
 |---|---|---|---|
 | OPTIONS | `src/serve/serve_options.cpp` | `src/serve/image_serve_options.{h,cpp}` | `image_option_arity(name)`, `image_help_text()`, `parse_image_option(arg, options, require_value, parse_nonnegative_int)` |
-| CAPABILITIES | `src/serve/http_server.cpp` | `src/serve/image_capabilities.{h,cpp}` | `add_image_capabilities(payload, options, image_model_id)` |
+| CAPABILITIES (and HEALTH, MODELS, ROUTES) | `src/serve/http_server.cpp`, `src/serve/http_server.h` | `plugins/image/serve/image_module.{h,cpp}`, reached through the doors in `src/serve/image_chat_hook.{h,cpp}` | `attach_image_module(module)` once at startup, then `append_image_health_fields(*this, body)`, `image_model_id_of(*this)`, `image_capabilities_of(*this)` - the `/health` fields, the advertised id and the two capability blocks are the lane's answer, read through one door each. `add_image_capabilities` and `src/serve/image_capabilities.{h,cpp}` are GONE (Task 4). |
 | MAIN_WIRING | `apps/serve/main.cpp` | `src/serve/image_startup.{h,cpp}` | `start_image_lane(server, service, options, logger)` |
-| TOOL_INJECTION | the three protocol handlers and the three response renderers | `src/serve/image_chat_hook.{h,cpp}`, a facade over `src/serve/chat_image_tool.{h,cpp}` | `make_chat_image_hook` once per request, then `inject_chat_image_tool`, `chat_image_round_needed`, `chat_image_replay_needed`, `run_chat_image_rounds`, `chat_image_missing_url_suffix`, `chat_image_progress_note`, `add_chat_image_attempts`, `chat_image_tool_hidden` |
+| TOOL_INJECTION | the three protocol handlers and the three response renderers | `src/serve/image_chat_hook.{h,cpp}`, a facade over `plugins/image/serve/chat_image_tool.{h,cpp}` and `plugins/image/serve/image_module.{h,cpp}` | each handler starts with its one read of its own private state, `ImageModule* const image = image_;`, and then makes only typed door calls: `inject_chat_image_tool`, `chat_image_round_needed`, `chat_image_replay_needed` (Responses only), `run_chat_image_rounds`, `chat_image_missing_url_suffix`, `chat_image_progress_note`, `chat_image_watch_progress`; the renderers add `add_chat_image_attempts` and `chat_image_tool_hidden`. There is no per-request hook object: `make_chat_image_hook` and the `ChatImageDoors` struct are GONE (Task 4), which is why the handler rows' `anchors:` name the door calls themselves |
 | BUILD | `src/serve/CMakeLists.txt`, `tests/cmake/ProductTests.cmake`, `tests/ops/tests.cmake`, `tests/models/qwen4_exp/tests.cmake` | `src/serve/image_lane.sources.cmake`, `tests/cmake/image_lane_tests.cmake`, `tests/ops/image_lane.tests.cmake`, `tests/models/qwen4_exp/image_lane_tests.cmake` | one `include(...)` per file, the same idiom upstream uses for its own `linear/tests.cmake` lists |
 
 Three rules hold at every one of them, and a reviewer should refuse anything that breaks one:
@@ -144,17 +210,41 @@ upstream file, give it a `category: seam` row whose `anchors:` name those calls 
 These are the lane's fingerprints left in upstream-owned files on purpose. They are enumerated so that
 nobody mistakes them for an unfinished seam and nobody removes one without a decision:
 
-- `src/serve/http_server.h` - `attach_images(ImageGenerationService&)`, `run_image_job`,
-  `image_model_id()`, the `handle_images*` / `handle_image_artifact` declarations, the
-  `ImageGenerationService* images_` member and the `serve/openai_images.h` include. Deliberately not
-  turned into a seam: adding a lane accessor or a `friend` to upstream's class would trade one upstream
-  diff for another, so the handlers hand their own private state over to the lane as the typed
-  `ChatImageDoors` instead. That struct carries `std::function<void*()> pipeline`, which is the whole
-  price of not touching the header; the round trip is exact because `images_` is a plain
-  `ImageGenerationService*` with no base class, and the handler fills it with `static_cast<void*>(images_)`.
-- `src/serve/http_server.cpp` - the three `/v1/images/*` route registrations, `handle_image_artifact`,
-  `image_model_id()`'s definition, the `/health` `image_jobs` figure, the image model object in
-  `/v1/models`, and the two lane includes. These are the route surface, not lane rules.
+- `src/serve/http_server.h` - **re-derived by Task 5 from the tree; the Task-2 list under this bullet was
+  stale and is deleted.** What the header carries now is `class ImageModule;` (the one forward declaration,
+  `:34`), the `ImageCapabilities` struct the lane authors (`:43`, with `image_generation`/`image_edit`),
+  the free-function declaration `make_capabilities_json(options, model_id, const ImageCapabilities&)`
+  (`:83`), `write_image_not_configured(...)` (`:100`) - the documented
+  `503 image_generation_not_configured` for `POST /v1/images/generations` and `/v1/images/edits` in a
+  process with no pipeline, which stayed here because the route handler is the plain server's own -
+  the public `attach_image_module(ImageModule&)` (`:128`), the accessor `image_module()` returning
+  `ImageModule*` (`:133`) and the single `ImageModule* image_` member. Deliberately not turned into a
+  seam: adding a lane registry to upstream's class would trade one upstream diff for another, so the
+  header names the lane's one class and holds its one pointer. **Deleted from this bullet as no longer
+  in the file** (verified 0 hits in `src/`): `attach_images(ImageGenerationService&)`,
+  `HttpServer::run_image_job`, `HttpServer::image_model_id()`, the `handle_images*` /
+  `handle_image_artifact` declarations, the `ImageGenerationService* images_` member, the
+  `serve/openai_images.h` include, `ChatImageDoors` and `std::function<void*()> pipeline`.
+  **Also corrected:** the Task-2 citation for an `HttpServer::family_constants()` accessor does **not**
+  exist in this header (0 hits in `src/serve/http_server.h` and `http_server.cpp`). The advertised
+  limits are the lane's answer inside `ImageModule::capabilities_block`
+  (`plugins/image/serve/image_module.{h,cpp}`) and the family's own constants, which live in
+  `src/serve/image_generation_service.{h,cpp}`, `src/serve/image_startup.cpp` and
+  `src/serve/openai_images_http.cpp`. A port must not go looking for it on `HttpServer`.
+- `src/serve/http_server.cpp` - **re-derived by Task 5.** Measured 37 lane-carrying lines (see the row's
+  `lines:`). What they are: the `serve/image_chat_hook.h` include, the `/health` lane fields through
+  `append_image_health_fields(*this, body)`, `HttpServer::image_model_id()` as a one-line reader of
+  `image_model_id_of(*this)`, the `image_model_id()` read inside the `/v1/models` builder, the
+  `image_capabilities_of(*this)` argument to `make_capabilities_json`, `make_capabilities_json`'s
+  `const ImageCapabilities&` parameter and the `if (image.lane_present)` block that pours in the two
+  blocks and the two `/v1/images/*` endpoint strings, the image model object in `/v1/models`, the
+  refusal-code text the plain server's document carries (`spatial_needs_one_image`,
+  `image_size_unknown`), and `HttpServer::attach_image_module` with its already-attached guard. These
+  are the route/document surface, not lane rules, and every one of them asks the attached module.
+  **Deleted from this bullet as no longer in the file:** the three `/v1/images/*` route registrations
+  (now `ImageModule::register_routes`), `handle_image_artifact` (now `ImageModule::handle_image_artifact`),
+  the `/health` `image_jobs` figure computed from a service the server no longer names,
+  `add_image_capabilities`, the `images_` dispatch and the two lane includes.
 - `src/serve/serve_options.h` - the four `--image-*` fields of `ServeOptions` and their comments.
 - `src/serve/generation_service.h:74` - `std::optional<std::string> image_tool_attempts_json;`. A
   payload field carried from the tool's own writing to the renderers, not text the lane wants back.
@@ -174,53 +264,53 @@ nobody mistakes them for an unfinished seam and nobody removes one without a dec
 ## The build-flag gates (Task 0: the `INFERNIX_IMAGE` flag)
 
 The five typed attach points above are `#ifdef`-free. The build flag that makes the chat tree portable
-(`option(INFERNIX_IMAGE "Build the image lane" ON)`, root `CMakeLists.txt`) adds **fourteen
-`#ifdef INFERNIX_IMAGE` gates across eight upstream-owned files**: nine in the three code files
-(`src/serve/http_server.cpp`, `src/serve/serve_options.cpp`, `apps/serve/main.cpp`) and five in the five
-upstream-owned test files (`tests/test_http_routes.cpp`, `tests/test_serve_options.cpp`,
+(`option(INFERNIX_IMAGE "Build the image lane" ON)`, root `CMakeLists.txt`) adds **eleven
+`#ifdef INFERNIX_IMAGE` gates across seven upstream-owned files**: five in the two code files
+(`src/serve/serve_options.cpp` - four - and `apps/serve/main.cpp` - one) and six in the five
+upstream-owned test files (`tests/test_http_routes.cpp` - two -, `tests/test_serve_options.cpp`,
 `tests/test_openai_schema.cpp`, `tests/test_openai_responses.cpp`, `tests/test_anthropic_schema.cpp`),
 each wrapping a lane call/route/test block so an `OFF` tree registers no image surface and asserts none.
 These are the code-level gates; the CMake `if(INFERNIX_IMAGE)` blocks live in the lane's own `.cmake`
-files (see the `src/serve/CMakeLists.txt` row). **Attribution: added by Task 0's flag/facade work. Task 5
-owns this document's final shape and should extend, not redo, these rows.**
+files (see the `src/serve/CMakeLists.txt` row). **Measured by Task 5 against the committed tree** with
+`grep -rn 'ifdef INFERNIX_IMAGE' src apps tests`; the two unrelated macros that share the prefix
+(`INFERNIX_IMAGE_READS_ARTIFACT_CONSTANTS` in `src/models/qwen_image/`, `INFERNIX_IMAGE_FAMILY_STEPS` in
+`include/infernix/image/family.h`) are not gates of this flag and are not counted. **Attribution: added by
+Task 0's flag/facade work; the five `src/serve/http_server.cpp` rows this table used to carry were deleted
+by Task 5 because Task 4 removed those gates (measured 0 `#ifdef INFERNIX_IMAGE` in that file).**
 
 | # | upstream file | enclosing site (current upstream anchor) | the gated lane surface | OFF behaviour |
 |---|---|---|---|---|
-| 1 | `src/serve/http_server.cpp` | `HttpServer::register_routes()` - the `/health` handler (upstream) | the `image_jobs` figure in the health payload | figure omitted |
-| 2 | `src/serve/http_server.cpp` | `HttpServer::register_routes()` - after the chat routes (upstream) | **all three** routes: `Post /images/generations`, `Post /images/edits`, `Get /images/([^/]+)` (the artifact fetch) | none of the three routes registered |
-| 3 | `src/serve/http_server.cpp` | *lane-side context:* body of `HttpServer::image_model_id()` (`image_model_id` = lane-side symbol, 0 hits at `f9c2e42c`) | `is_configured()` + `image_model_id_from_artifact(...)` | returns `{}` (no image model) |
-| 4 | `src/serve/http_server.cpp` | *lane-side context:* the `add_image_capabilities` call in `HttpServer::handle_capabilities()` (`handle_capabilities` = lane-side symbol, 0 hits at `f9c2e42c`) | `add_image_capabilities(payload, options, image_model_id)` | no image blocks in the document |
-| 5 | `src/serve/http_server.cpp` | *lane-side context:* the `HttpServer::handle_image_artifact(...)` definition (lane-side symbol, 0 hits at `f9c2e42c`) | the whole handler definition | handler compiled out |
-| 6 | `src/serve/serve_options.cpp` | the option-arity lookup (upstream) | `image_option_arity(name)` | returns `nullptr` (no `--image-*` arity) |
-| 7 | `src/serve/serve_options.cpp` | the `--help` text builder (upstream); the `image_help_text()` it appends is lane-side | `+ image_help_text() +` | help omits the image options |
-| 8 | `src/serve/serve_options.cpp` | the argument parse loop (upstream) | `parse_image_option(arg, options, require_value, parse_nonnegative_int)` | `--image-*` rejected as unknown |
-| 9 | `apps/serve/main.cpp` | after the service is built, before `listen()` (upstream) | `start_image_lane(server, service, options, logger)` | no lane started; `(void)logger` |
-| 10 | `tests/test_http_routes.cpp` | after the plain-capability checks (the block is the lane's alone) | image capability blocks, `/v1/images` parsers, chat image tool schema, image ops ceiling | whole image section compiled out |
-| 11 | `tests/test_serve_options.cpp` | after the Responses-store option checks | the `--image-*` parse asserts | whole `--image-*` block compiled out |
-| 12 | `tests/test_openai_schema.cpp` | in the streaming tool-call checks | the hidden server-executed `generate_image` chunk-numbering contract | block compiled out (no call hidden) |
-| 13 | `tests/test_openai_responses.cpp` | in the streaming item checks | the hidden picture call's Item/numbering contract | block compiled out (nothing hidden) |
-| 14 | `tests/test_anthropic_schema.cpp` | in the streaming content-block checks | the hidden picture call's content-block/numbering contract | block compiled out (nothing hidden) |
+| 1 | `src/serve/serve_options.cpp` | the option-arity lookup (upstream) | `image_option_arity(name)` | returns `nullptr` (no `--image-*` arity) |
+| 2 | `src/serve/serve_options.cpp` | the `--help` text builder (upstream); the `image_help_text()` it appends is lane-side | `+ image_help_text() +` | help omits the image options |
+| 3 | `src/serve/serve_options.cpp` | the argument parse loop (upstream) | `parse_image_option(arg, options, require_value, parse_nonnegative_int)` | `--image-*` rejected as unknown |
+| 4 | `src/serve/serve_options.cpp` | the post-parse validation site (upstream); `validate_image_options` is lane-side | `validate_image_options(options)` (the artifact/enhancer pairing rule) | the rule is not applied (no image option survives row 3, so there is nothing to pair) |
+| 5 | `apps/serve/main.cpp` | after the service is built, before `listen()` (upstream) | `start_image_lane(server, service, options, logger)` | no lane started; `(void)logger` |
+| 6 | `tests/test_http_routes.cpp` | in the plain-capability check, with an `#else` arm | the ON build's absent-lane answer: `ImageModule::capabilities_from(options, "", FamilyConstants{})` | the publisher is handed `{}` (`lane_present false`), so the document carries no image key |
+| 7 | `tests/test_http_routes.cpp` | the whole image section below it (the block is the lane's alone) | the configured/edit capability blocks, the `/v1/images` parsers, the chat image tool schema, the image ops joint-sequence ceiling | whole image section compiled out |
+| 8 | `tests/test_serve_options.cpp` | after the Responses-store option checks | the `--image-*` parse asserts | whole `--image-*` block compiled out |
+| 9 | `tests/test_openai_schema.cpp` | in the streaming tool-call checks | the hidden server-executed `generate_image` chunk-numbering contract | block compiled out (no call hidden) |
+| 10 | `tests/test_openai_responses.cpp` | in the streaming item checks | the hidden picture call's Item/numbering contract | block compiled out (nothing hidden) |
+| 11 | `tests/test_anthropic_schema.cpp` | in the streaming content-block checks | the hidden picture call's content-block/numbering contract | block compiled out (nothing hidden) |
 
-Rows 1, 2, 6, 8, 9 give a real upstream anchor that resolves at `f9c2e42c` (`register_routes`, the arity
-lookup, the parse loop, the serving main's lane-start spot). Rows 3, 4, 5, 7 anchor on a **lane-side**
-symbol that has 0 hits at `f9c2e42c` (`image_model_id`, `handle_capabilities`, `handle_image_artifact`,
-`image_help_text`): that text is lane-side context for locating the call, not an upstream anchor - the
-gate is the `#ifdef` wrapped around the lane call in the upstream file. Anchors are named by symbol or
-enclosing function, never by line number (the doc's own rule); re-anchor on upstream's current
-`register_routes`, the arity/help/parse sites, and the serving main's lane-start spot. Each code gate's
-`#else` arm is the OFF contract (the byte-identical plain server). The five test gates (rows 10-14) are
-the lane's contracts alone: with `INFERNIX_IMAGE=OFF` the plain server advertises/asserts none of them, so
-each block compiles out. The chat protocol handlers and renderers are NOT in this table: they reach the
-lane through the `image_chat_hook.h` typed facade and are made OFF-safe by `image_chat_hook_null.cpp`, not
-by an `#ifdef`.
+Rows 1, 2, 3, 5 give a real upstream anchor that resolves at `f9c2e42c` (the arity lookup, the help
+builder, the parse loop, the serving main's lane-start spot). Rows 4 and 6-11 anchor on a **lane-side**
+symbol that has 0 hits at `f9c2e42c` (`validate_image_options`, `ImageModule::capabilities_from`, and the
+image blocks themselves): that text is lane-side context for locating the gate, not an upstream anchor -
+the gate is the `#ifdef` wrapped around the lane call in the upstream file. Anchors are named by symbol or
+enclosing function, never by line number (the doc's own rule); the line numbers in the paragraph above are
+this revision's measurement, not anchors. Each code gate's `#else` arm is the OFF contract (the
+byte-identical plain server). The six test gates (rows 6-11) are the lane's contracts alone: with
+`INFERNIX_IMAGE=OFF` the plain server advertises/asserts none of them, so each block compiles out. The chat
+protocol handlers and renderers are NOT in this table: they reach the lane through the `image_chat_hook.h`
+typed facade and are made OFF-safe by `image_chat_hook_null.cpp`, not by an `#ifdef`.
 
-**After Task 4, rows 1-5 are no longer `#ifdef`s in `src/serve/http_server.cpp`: the whole image surface of
-that file - the `/health` fields, the three route registrations, the advertised id, the two capability
-blocks and the artifact handler - is answered by the attached `ImageModule`
+**`src/serve/http_server.cpp` carries no gate at all (Task 4, measured 0 `#ifdef INFERNIX_IMAGE`): the
+whole image surface of that file - the `/health` fields, the three route registrations, the advertised id,
+the two capability blocks and the artifact handler - is answered by the attached `ImageModule`
 (`plugins/image/serve/image_module.{h,cpp}`) through the same twin-file doors the handlers use, so the
-server carries no image `#ifdef` and no image text at all. One measured consequence of that, stated here
-because it is the only OFF answer that is not just an omission: an `OFF` build's `/v1/images/generations`,
-`/v1/images/edits` and `/v1/images/<id>` answers are the router's own **404**, not the lane's documented
+server carries no image `#ifdef`. One measured consequence of that, stated here because it is the only OFF
+answer that is not just an omission: an `OFF` build's `/v1/images/generations`, `/v1/images/edits` and
+`/v1/images/<id>` answers are the router's own **404**, not the lane's documented
 `503 image_generation_not_configured` - the route that gives the 503 is registered by the lane, and an `OFF`
 build has no lane. The `503` of an `INFERNIX_IMAGE=ON` serve started without `--image-artifact` is
 unchanged, and is measured in `infernix_image_module_test` and `infernix_http_routes_test`.
@@ -268,16 +358,21 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     does: The four --image-* options, their arity, value checks, help text and diagnostics - reached from
       src/serve/serve_options.cpp by the OPTIONS seam.
 
-### src/serve/image_capabilities.cpp
-    our path: src/serve/image_capabilities.cpp
-    upstream path: src/serve/image_capabilities.cpp
+### plugins/image/serve/image_module.cpp
+    our path: plugins/image/serve/image_module.cpp
+    upstream path: plugins/image/serve/image_module.cpp
     category: ours-only
-    companions: src/serve/image_capabilities.h
+    companions: plugins/image/serve/image_module.h
     hunks: 0
-    anchors: add_image_capabilities
-    does: Every image block of /v1/capabilities (model, endpoint, dimensions, steps, response formats,
-      the edit route's enhancer rules, canvas refusals and the whole refusal vocabulary), reached from
-      src/serve/http_server.cpp by the CAPABILITIES seam.
+    anchors: ImageModule, register_routes, capabilities_block, handle_images, handle_image_artifact
+    does: RE-PLACES the `src/serve/image_capabilities.cpp` row this file deleted (Task 4; the file and
+      `add_image_capabilities` are gone, verified 0 hits in `src/`). The one class the whole image surface
+      of the HTTP server is answered by: its `register_routes(HttpServer&)` registers the three
+      `/v1/images/*` routes, `capabilities_block` authors the two blocks and the advertised limits,
+      `handle_images` / `handle_image_artifact` are the route handlers, and the health fields, the
+      advertised id and the chat tool all come from here. `HttpServer` names it once (`attach_image_module`)
+      and holds one pointer; the doors in `src/serve/image_chat_hook.{h,cpp}` are its only readers, and
+      `image_chat_hook_null.cpp` is the OFF twin. Pure re-add: nothing here exists upstream.
 
 ### src/serve/image_startup.cpp
     our path: src/serve/image_startup.cpp
@@ -286,9 +381,15 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     companions: src/serve/image_startup.h
     hunks: 0
     anchors: start_image_lane
-    does: The lane's startup - the job store, the enhancer handle, the eight artifact-reading providers,
-      server.attach_images, the retention sweep - and ImageLane's declaration order, which IS the
-      shutdown contract. Reached from apps/serve/main.cpp by the MAIN_WIRING seam.
+    does: The lane's startup - the job store, the enhancer handle, the generation service with its
+      artifact-reading providers, `server.attach_image_module(*lane->module)` (Task 4 replaced
+      `server.attach_images`: the server now takes the one `ImageModule&`, twice, once for the no-pipeline
+      lane and once over the service), `infernix::image::init_family(...)` - the ONE family the service
+      runs on, whose failure is a STARTUP error, not a request-time fallback - the runner the service
+      yields the LLM's VRAM through (`make_engine_interlude_runner(service.engine())`), and the retention
+      sweep - and `ImageLane`'s declaration order, which IS the shutdown contract: declared
+      `module, family, jobs, service, retention`, destroyed in reverse, so the module goes last. Reached
+      from apps/serve/main.cpp by the MAIN_WIRING seam.
 
 ### apps/serve/main.cpp
     our path: apps/serve/main.cpp
@@ -296,15 +397,18 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     category: seam
     hunks: 2
     anchors: start_image_lane, serve/image_startup.h
-    residue: image, Image, start_image_lane, ImageLane, ImageGenerationService, attach_images,
+    residue: image, Image, start_image_lane, ImageLane, ImageGenerationService,
       ImageJobStore, image_artifact_path, image_text_processor_path, image_prompt_enhancer_url,
       image_retention_days, prompt_enhance, GeneratedImageRetention, make_engine_interlude_runner
-    lines: 4
+    lines: 5
     does: The MAIN_WIRING seam, and the whole of what the serving main knows about images: one include of
       the lane's own header and the one typed call `start_image_lane(server, service, options, logger)`,
       kept alive until after `listen()` returns. It has no branch, no option name and no lane type of its
       own - everything about whether an image pipeline exists, and how it starts, belongs to
-      `src/serve/image_startup.{h,cpp}`. Two hunks, and the 6a648048 port lost the second one: the hunk
+      `src/serve/image_startup.{h,cpp}`. The counted 5 (measured by Task 5; the row said 4 before the
+      flag) are the include, the two comment lines that name the lane, the call, and the `#else` arm's
+      `(void)logger; // INFERNIX_IMAGE=OFF: the plain server starts no image lane` - Task 0's gate added
+      that fifth line, and the vocabulary here drops `attach_images`, which no longer exists anywhere. Two hunks, and the 6a648048 port lost the second one: the hunk
       selector replayed the call and dropped `#include "serve/image_startup.h"`, which the build reported
       as `C3861: 'start_image_lane': identifier not found` - the same failure mode as
       `src/serve/http_transport.cpp`'s dropped include, and the reason both are recorded here.
@@ -315,11 +419,18 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     category: ours-only
     companions: src/serve/image_chat_hook.h
     hunks: 0
-    anchors: make_chat_image_hook
-    does: The typed facade the three handlers and three renderers call: the hook, the doors it is handed,
-      the rounds, the progress note, the attempts field and the hidden-call rule, and since Task 4 the
-      server's three doors to the attached lane (the `/health` fields, the advertised id, the capability
-      blocks). A thin layer over plugins/image/serve/chat_image_tool.{h,cpp} and
+    anchors: inject_chat_image_tool, chat_image_round_needed, chat_image_replay_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress, add_chat_image_attempts, chat_image_tool_hidden, append_image_health_fields, image_model_id_of, image_capabilities_of
+    does: The typed facade the three handlers and three renderers call. **Task 5 deleted
+      `make_chat_image_hook` from this row's anchors: the symbol is gone (verified 0 hits in `src/`), as is
+      the `ChatImageDoors` struct it was handed - the handlers keep only `ImageModule* const image = image_;`
+      and call the doors below directly, so there is no per-request hook object left to name.** The live
+      surface is `inject_chat_image_tool`, `chat_image_round_needed`, `chat_image_replay_needed`,
+      `run_chat_image_rounds`, `chat_image_missing_url_suffix`, `chat_image_progress_note`,
+      `chat_image_watch_progress` (handlers), `add_chat_image_attempts`, `chat_image_tool_hidden`
+      (renderers) and, since Task 4, the server's three doors to the attached lane:
+      `append_image_health_fields`, `image_model_id_of`, `image_capabilities_of`. Each takes the
+      `ImageModule*` the caller already holds and returns the lane's answer, so the null pointer is the
+      whole OFF contract. A thin layer over plugins/image/serve/chat_image_tool.{h,cpp} and
       plugins/image/serve/image_module.{h,cpp}, which stay the tool's and the surface's real owners; the
       OFF twin is image_chat_hook_null.cpp.
 
@@ -382,15 +493,22 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     does: The loopback sidecar handle (load/rewrite/unload), its health and the answer contract that
       keeps a bad rewrite from reaching the pipeline as the client's instruction.
 
-### src/serve/image_text_tower.cpp
-    our path: src/serve/image_text_tower.cpp
-    upstream path: src/serve/image_text_tower.cpp
+### plugins/image/families/qwen_image_2_1_tower.cpp
+    our path: plugins/image/families/qwen_image_2_1_tower.cpp
+    upstream path: plugins/image/families/qwen_image_2_1_tower.cpp
     category: ours-only
-    companions: src/serve/image_text_tower.h
+    companions: include/infernix/image/text_tower.h, plugins/image/families/qwen_image_2_1.h, plugins/image/families/qwen_image_2_1.cpp, plugins/image/CMakeLists.txt
     hunks: 0
     anchors: make_tower_prompt_renderer
-    does: The RAW-prompt text tower: the family's chat templates, the ti2i blocks with their
-      <imageN> tags, and the host halves of the prompt renderers.
+    does: **RE-PLACES the `src/serve/image_text_tower.{h,cpp}` row this file deleted (Task 5): neither path
+      exists in the tree (verified `ls`, and the regenerated
+      `docs/maintainer/image-lane.copy-set.json` dropped both), and the tool's own re-derivation says the
+      copy set is current with them gone.** The tower's home is this family file with
+      `make_tower_prompt_renderer` at `:428` and its declaration in
+      `include/infernix/image/text_tower.h:40`; the selected family owns it, which is the shape the plan
+      asked for (`init_family` in `src/serve/image_startup.cpp` builds the ONE family the service runs on,
+      and a bad artifact is a startup error). The RAW-prompt text tower: the family's chat templates, the
+      ti2i blocks with their <imageN> tags, and the host halves of the prompt renderers.
       Note for the next port: the lane reaches upstream for two things here, and upstream moves them.
       `CompiledChatTemplate::resolve` still lives in `models/qwen3_5/frontend/chat_template.h`, but the
       tokenizer this file encodes its rendered prompt with (and that the two host suites
@@ -409,8 +527,20 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     category: ours-only
     hunks: 0
     anchors: target_sources
-    does: The BUILD seam's own half: the twelve lane translation units and the three libraries only the
-      lane needs. Reached from src/serve/CMakeLists.txt by one include.
+    does: The BUILD seam's own half. **Re-counted by Task 5 against the file: ELEVEN lane translation units
+      (`image_job_store.cpp`, `openai_images.cpp`, `reference_image.cpp`, `openai_images_http.cpp`,
+      `../../plugins/image/serve/chat_image_tool.cpp`, `image_generation_service.cpp`,
+      `prompt_enhancer.cpp`, `image_serve_options.cpp`, `../../plugins/image/serve/image_module.cpp`,
+      `image_startup.cpp`, `image_chat_hook.cpp` at `:29`-`:39`) and TWO libraries only the lane needs -
+      `infernix_media_encode` and `infernix_image_plugin` (`:54`) - not "twelve and three
+      (`infernix_qwen_image`, `infernix_qwen_image_runtime`, `infernix_media_encode`)", which is what this
+      row said before the family seam landed. No model library is named: the serving layer binds no DiT,
+      no VAE, no vision tower and no artifact, and the forwards a job runs arrive through
+      `infernix_image_plugin`, which links them publicly. The two `../../plugins/...` entries are the
+      lane's serve-side files, compiled into `infernix_serve` and not into the plugin target, because
+      their handlers call the route parser, the base64 helper and the request log that live in
+      `infernix_serve`. The same list is what an OFF build compiles out. Reached from
+      src/serve/CMakeLists.txt by one include.
 
 ### tests/cmake/image_lane_tests.cmake
     our path: tests/cmake/image_lane_tests.cmake
@@ -418,9 +548,14 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     category: ours-only
     hunks: 0
     anchors: infernix_chat_image_tool_test
-    does: The seven lane suites (job store, the two route schemas, the service, the enhancer contract,
-      the device-need ledger, the chat tool, the PNG writer). Reached from
-      tests/cmake/ProductTests.cmake by one include.
+    does: **Re-counted by Task 5 from the file: NINE host suites, not seven** - `infernix_image_job_store_test`,
+      `infernix_openai_images_schema_test`, `infernix_image_generation_service_test`,
+      `infernix_prompt_enhancer_test`, `infernix_image_device_need_test`, `infernix_chat_image_tool_test`,
+      `infernix_media_encode_test`, plus `infernix_image_family_selection_test` (Task 1) and
+      `infernix_image_module_test` (Task 4), which this row predates. Reached from
+      tests/cmake/ProductTests.cmake by one include. Every one of them runs in the host gate; the
+      `--help`/health contract is `infernix_serve_options_test` and `infernix_http_routes_test`, which are
+      upstream-owned rows and reach the lane through the seams above.
       The file ends with a `foreach` over `infernix_chat_image_tool_test`, `infernix_http_routes_test`
       and `infernix_request_log_test` giving each `${CUDAToolkit_INCLUDE_DIRS}` (guarded by
       `if(TARGET ...)`). Those three host suites reach `src/core/device.h` - a lane header pulls
@@ -448,7 +583,13 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     category: ours-only
     hunks: 0
     anchors: infernix_qwen4_exp_image_interlude_prod_real_test
-    does: The seven LLM<->image coexistence suites on the qwen4_exp Program. Reached from
+    does: The seven LLM<->image coexistence suites on the qwen4_exp Program
+      (`infernix_qwen4_exp_image_interlude_{dit,failures,full,op,prod}_real_test`,
+      `infernix_qwen4_exp_image_queue_deadline_real_test`, `infernix_qwen4_exp_image_yield_real_test` -
+      counted from the file by Task 5). **These are the only runtime coverage of the worker-ack door this
+      manifest documents, and they are all GPU `_real`: Task 5's host gate cannot and does not run them
+      (ruling: every GPU/`_real` case belongs to Task 6). A port that lands the `engine_core.h` seam without
+      running this registry has not verified the door**, only compiled it. Reached from
       tests/models/qwen4_exp/tests.cmake by one include.
 
 ---
@@ -487,32 +628,52 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/serve/http_server.cpp
     upstream path: src/serve/http_server.cpp
     category: must-port
-    hunks: 19
+    hunks: 11
     anchors: register_routes, api_route_pattern, handle_unrendered_http_error
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 39
-    does: Registers the three /v1/images/* routes through api_route_pattern (the upstream
-      double-prefix rule), defines HttpServer::attach_images, carries the images_ dispatch and the
-      /health image_jobs figure, and owns the /v1/capabilities route and its document. The CAPABILITIES
-      seam has since moved every image block out of it: the whole `image_generation` / `image_edit` /
-      `canvas` / refusal vocabulary is written by `src/serve/image_capabilities.cpp` and reached by the
-      single typed call `add_image_capabilities(payload, options, image_model_id)` at the end of
-      `make_capabilities_json`. What remains here is the enumerated residue of the route surface, not a
-      lane rule: the route registrations, `handle_image_artifact`, `image_model_id()`, the `images_`
-      reads on /health, and the two lane includes. If the counted 39 lines move, re-derive them from
-      this row before trusting a build - the checker prints every one of them.
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    lines: 37
+    does: Owns the /v1/capabilities route and its document, and asks the attached lane. **Re-derived by
+      Task 5 from the committed tree (the row said 39; the checker measured 37, and the
+      `src/serve/http_server.cpp` row is now honest).** The lane's whole surface left this file in Task 4:
+      the three `/v1/images/*` route registrations are `ImageModule::register_routes`, the artifact handler
+      is `ImageModule::handle_image_artifact`, the refusal vocabulary is `ImageModule::capabilities_block`,
+      and `src/serve/image_capabilities.{h,cpp}` with `add_image_capabilities` and
+      `HttpServer::attach_images` are **deleted** (verified 0 hits in `src/`). What remains is the route
+      surface, and every lane answer in it is one door call: the `serve/image_chat_hook.h` include,
+      `append_image_health_fields(*this, body)` on /health, `HttpServer::image_model_id()` as
+      `return image_model_id_of(*this);`, that id read in the /v1/models builder,
+      `image_capabilities_of(*this)` handed to `make_capabilities_json`, `make_capabilities_json`'s
+      `const ImageCapabilities&` parameter and its `if (image.lane_present)` block that pours in the two
+      blocks and the two endpoint strings, the image model object in /v1/models, the plain server's own
+      refusal-code texts (`spatial_needs_one_image`, `image_size_unknown`), and
+      `HttpServer::attach_image_module(ImageModule&)` with its already-attached guard. The vocabulary drops
+      the dead `attach_images` (measured: the count is identical with and without it). If the counted 37
+      lines move, re-derive them from this row before trusting a build - the checker prints every one of
+      them, and the measurement command is in "How the hunk counts here were measured".
 
 ### src/serve/http_server.h
     our path: src/serve/http_server.h
     upstream path: src/serve/http_server.h
     category: must-port
-    hunks: 5
+    hunks: 7
     anchors: attach, register_routes, api_route_pattern
-    does: Lane header include, ImageGenerationService forward declaration, the public
-      attach_images(ImageGenerationService&) seam, the private /v1/images handler declarations,
-      and the images_ member. Upstream's only public seam is attach(GenerationBackend&) and
-      register_routes() is private, so there is no module list to join - these stay edits to
-      upstream's class.
+    does: **Re-derived by Task 5 from the committed tree (the row said 5 hunks and described a header that
+      no longer exists).** What `src/serve/http_server.h` carries for the lane today: the
+      `class ImageModule;` forward declaration (`:34`), the `ImageCapabilities` struct the lane authors
+      (`:43`, fields `lane_present`, `image_generation`, `image_edit`), the
+      `make_capabilities_json(options, model_id, const ImageCapabilities&)` declaration (`:83`), the
+      `write_image_not_configured(...)` declaration (`:100`) that answers the documented
+      `503 image_generation_not_configured` on the two picture routes in a process with no pipeline, the
+      public `attach_image_module(ImageModule&)` (`:128`), the `image_module()` accessor (`:133`) the
+      doors read, and the one `ImageModule* image_` member. **Deleted from this row:** the
+      `ImageGenerationService` forward declaration, the public `attach_images(ImageGenerationService&)`
+      seam, the private `handle_images*` / `handle_image_artifact` declarations, the
+      `ImageGenerationService* images_` member and the `serve/openai_images.h` include - all gone with
+      Task 4. There is **no** `HttpServer::family_constants()` accessor (0 hits in this header and in
+      `http_server.cpp`); the advertised limits are authored by `ImageModule::capabilities_block`.
+      Upstream's only public seam is attach(GenerationBackend&) and register_routes() is private, so there
+      is no module list to join - these stay edits to upstream's class, and they are one pointer plus the
+      doors that read it.
 
 ### src/serve/http_transport.cpp
     our path: src/serve/http_transport.cpp
@@ -579,13 +740,20 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/serve/openai_chat_http.cpp
     category: seam
     hunks: 1
-    anchors: make_chat_image_hook, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 18
-    does: The TOOL_INJECTION seam on the Chat Completions route. The file keeps only its own request,
-      its own `service_`, its own re-prepare/re-run callbacks and the two reads of its private state
-      that the lane cannot make (`images_`, `run_image_job`), handed over as the typed
-      `ChatImageDoors` inside the one `make_chat_image_hook` call. Everything the lane decides - that
+    hunks: 8
+    does: The TOOL_INJECTION seam on the Chat Completions route. **Re-derived by Task 5: `make_chat_image_hook`
+      is deleted from the anchors (0 hits in `src/`, gone with Task 4), as is the `ChatImageDoors` handover this
+      row described and the `images_` / `run_image_job` reads it said the file keeps - the handler now reads
+      `image_` once, as `ImageModule* const image = image_;` (`:61`), and every lane answer is a door call taking
+      that pointer (`:4` is the include).** The file keeps only its own request, its own `service_` and its own
+      re-prepare/re-run callbacks. The measured 8 clusters are the seam's call sites, all of them one line each:
+      the tool injection (`inject_chat_image_tool`, `:68`), the aggregate round (`chat_image_round_needed`
+      `:121`, `run_chat_image_rounds` `:122`, `chat_image_missing_url_suffix` `:136`) and the streaming round
+      (`:327`, `:335`, `:337`, `:339`, `:350`), where `chat_image_progress_note` and `chat_image_watch_progress`
+      are the two doors handed to the lane's `HeartbeatTicker`. Everything the lane decides - that
       the `generate_image` tool is offered, when a round is owed, what the drawn picture's URL suffix
       says, what the SSE silence carries while a draw runs, and what a chat draw is filed under in the
       request log - lives in `src/serve/image_chat_hook.cpp`. Re-anchor the single hook call inside
@@ -598,7 +766,7 @@ fork's shape of everything else in those files is not the lane's business.
       Inside each round block the handler also constructs the lane's `HeartbeatTicker` (declared in
       `src/serve/http_transport.{h,cpp}`, whose row says why it lives there) with TWO lane doors: the
       progress note and - added on the 6a648048 port, where upstream's `set_heartbeat` turned out to
-      cover only what `poll()` runs - `chat_image_watch_progress(*hook)` as the watchdog's `watch`. A
+      cover only what `poll()` runs - `chat_image_watch_progress(image)` as the watchdog's `watch`. A
       port that drops the second argument leaves the transport compiling, the stream beating and the
       fail-closed stall check permanently false: the job would hold the interlude's VRAM forever with
       nobody observing it. `serve/image_job_progress.h` and `src/models/qwen_image/image_pipeline.cu`
@@ -609,18 +777,21 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/serve/openai_responses_http.cpp
     category: seam
     hunks: 1
-    anchors: make_chat_image_hook, inject_chat_image_tool, chat_image_round_needed, chat_image_replay_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 28
+    anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, chat_image_replay_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    lines: 29
+    hunks: 10
     does: The same TOOL_INJECTION seam on the Responses route, with the handler's own word
-      "openai_responses" as `route_label`. This file additionally asks `chat_image_replay_needed(hook)`
+      "openai_responses" as `route_label`. **Re-derived by Task 5: `make_chat_image_hook` is deleted from the
+      anchors (0 hits, gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:388`)
+      after the include at `:4`, and the measured count is 29, not 28.** This file additionally asks `chat_image_replay_needed(image)`
       in the two places it decides whether the conversation has to stay whole for the rounds that would
       re-render it (the hosted-tool-search copy and the `messages.clear()`), which is the only reason the
       lane is named outside the round blocks. NOT the lane, and not to be touched: `redact_input_image_urls`,
       the `include=message.input_image.image_url` query and `PromptProgress` - upstream's chat-vision
       input handling, which is why this row counts more lines than its siblings.
       Like its siblings, each round block also constructs the lane's `HeartbeatTicker` with the progress
-      note AND `chat_image_watch_progress(*hook)` as the stall watchdog's `watch` - see the Chat
+      note AND `chat_image_watch_progress(image)` as the stall watchdog's `watch` - see the Chat
       Completions row for what dropping the second argument silently costs, and
       `src/serve/http_transport.{h,cpp}` for why the ticker lives there.
 
@@ -629,15 +800,18 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/serve/anthropic_messages_http.cpp
     category: seam
     hunks: 1
-    anchors: make_chat_image_hook, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 18
+    anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    lines: 21
+    hunks: 9
     does: The same TOOL_INJECTION seam on the Messages route, with "anthropic_messages" as
-      `route_label`. Where the old code said "the hidden image call of the round before is no longer
+      `route_label`. **Re-derived by Task 5: `make_chat_image_hook` is deleted from the anchors (0 hits,
+      gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:203`) after the include
+      at `:5`, and the measured count is 21, not 18.** Where the old code said "the hidden image call of the round before is no longer
       part of this one", the handler keeps its own call bookkeeping and the reason now reads in
       `src/serve/image_chat_hook.cpp`; the handler's remaining comment says only what the handler owns.
       Like its siblings, each round block also constructs the lane's `HeartbeatTicker` with the progress
-      note AND `chat_image_watch_progress(*hook)` as the stall watchdog's `watch` - see the Chat
+      note AND `chat_image_watch_progress(image)` as the stall watchdog's `watch` - see the Chat
       Completions row for what dropping the second argument silently costs, and
       `src/serve/http_transport.{h,cpp}` for why the ticker lives there.
 
@@ -647,7 +821,7 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     hunks: 2
     anchors: add_chat_image_attempts, chat_image_tool_hidden
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 8
     does: The renderer half of the TOOL_INJECTION seam on Chat Completions: the field's name, its
       null rule and the hidden-call rule all live in `src/serve/image_chat_hook.cpp`. Note the shape
@@ -676,7 +850,7 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     hunks: 2
     anchors: add_chat_image_attempts, chat_image_tool_hidden
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 4
     does: The same renderer seam on the Responses protocol: `built.body` (a plain `nlohmann::json`)
       gets the field through the lane, and the streamed call's hidden flag comes from
@@ -694,7 +868,7 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     hunks: 2
     anchors: add_chat_image_attempts, chat_image_tool_hidden
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
     lines: 5
     does: The same renderer seam on the Messages route. This is the one protocol whose body and
       terminal event are built with the file-local `OrderedJson` (`nlohmann::ordered_json`), so it
@@ -725,14 +899,19 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/serve/serve_options.cpp
     category: seam
     hunks: 3
-    anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int)
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 7
+    anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int), validate_image_options(options)
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    lines: 10
     does: The OPTIONS seam. The four --image-* flags, their arity, their value checks, their help text
-      and their diagnostics all live in `src/serve/image_serve_options.{h,cpp}`; this file keeps three
+      and their diagnostics all live in `src/serve/image_serve_options.{h,cpp}`; this file keeps four
       typed calls - the arity question inside upstream's `serve_option_arities()`/`ServeOptionArity`
-      table, the help concatenation, and the parser hook before upstream's own accept-list - and nothing
-      else. Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
+      table, the help concatenation, the parser hook before upstream's own accept-list, and the
+      post-parse `validate_image_options(options)` pairing rule - and nothing
+      else. **Re-measured by Task 5: the count is 10, not 7.** The three the row did not count are
+      the `#ifdef INFERNIX_IMAGE` `#else` arm's own line at `:138`
+      (`return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options`), the
+      validation site's comment at `:1169`, and the OFF comment at `:670`; Task 0's flag added the first
+      and Task 2's validation seam the other two, and the row was never re-measured after them. Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
       its own table, so a flag that reaches neither the table nor the lane hook makes the server refuse
       to start (build-green, test-green, and the failure looks like a bad command line). One of the
       counted lines is upstream's own `--vision-offload` help text. The four ServeOptions members
@@ -872,18 +1051,30 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/runtime/engine/engine.cpp
     upstream path: src/runtime/engine/engine.cpp
     category: must-port
-    hunks: 1
+    hunks: 4
     anchors: GenerationCore, construct_qwen4_exp
-    does: Forwards the lease API to the chat Program via impl_->qwen4->program. Upstream refactored
-      this file into std::variant GenerationCore/ScoringCore construction and has since added
-      Inkling2Loop as a fourth core, so the hardcoded variant member access has to be rewritten
-      against the current dispatch, not re-applied.
+    does: **LANDED by Task 5: the hardcoded `impl_->qwen4->program` this row used to describe is GONE from
+      the lease path, which is what the row asked a port to rewrite. It is now one explicit gate per
+      accessor, and the gate is the trait, not the model.** The three public lease entry points
+      (`Engine::supports_image_interlude`, `Engine::run_image_interlude`, `Engine::probe_image_yield`,
+      defined at `:464`, `:468`, `:475`) forward to `Impl::supports_image_interlude` (`:399`),
+      `Impl::run_image_interlude` (`:411`) and `Impl::probe_image_yield` (`:425`), and each of those is a
+      plain `std::visit` over the `core` variant with exactly two arms: `std::monostate` (a moved-from
+      Engine: `false` / `throw std::logic_error("Engine is moved from")`) and `state-><same name>(...)` on
+      the `EngineCore`/`CausalScoreCore`. There is no per-model `if`, no string switch, no registry and no
+      `qwen4` in the lease path: a core answers because its Program satisfies `kProgramInterlude`
+      (`src/runtime/engine/engine_core.h`, `causal_score_core.h`), and a fourth core in the variant - the
+      `Inkling2Loop` upstream added, and any future one - is dispatched by the same visit with no edit
+      here. The remaining `qwen4` reads in this file (`:389` frontend, `:392` capacity,
+      `:356` prefix-shutdown save, `:443` the member) are upstream's own instance dispatch and the lane
+      does not touch them. Measured by Task 5: 4 lane hunks, 16 lane-carrying lines on the vocabulary in
+      "How the hunk counts here were measured" (the row said 1 hunk, which was the pre-gate figure).
 
 ### src/runtime/engine/engine_core.h
     our path: src/runtime/engine/engine_core.h
     upstream path: src/runtime/engine/engine_core.h
     category: must-port
-    hunks: 3
+    hunks: 7
     anchors: worker_loop, set_maintenance_waker
     does: The worker-ack seam: the image lane needs the LLM worker to quiesce, hand back
       in-flight work and be woken again. Our names request_interlude_preempt, wake_llm_worker,
@@ -901,21 +1092,66 @@ fork's shape of everything else in those files is not the lane's business.
       `C2039: 'probe_image_yield' is not a member of qwen3_5::Program` the moment `std::visit` reaches that
       core. `causal_score_core.h` carries the identical concept + `if constexpr` guard. Both stay
       image-agnostic: the concept is a structural check, no `INFERNIX_IMAGE` token appears in either core.
+      **LANDED by Task 5 (the worker-ack half of the step): the whole interlude block is out of
+      `worker_loop()` and into one named helper in this file, so a merge into upstream's worker loop is one
+      insertion point, not a 36-line region.** `worker_loop()` now opens with
+      `const DoorService door = service_interlude_door(); if (door == DoorService::StopLoop) { return; }
+      if (door == DoorService::Held) { continue; }` - three lines, and the round body follows unchanged.
+      `service_interlude_door()` sits beside `preempt_for_interlude()` (Task 0's preempt primitive) and
+      owns the door-closed path end to end: the terminal Degraded arm, the preempt-and-ack
+      (`interlude_preempt_outstanding` -> `preempt_for_interlude()` -> `interlude_yieldable` ->
+      `signal_interlude_quiesced(interlude_preempt_epoch())`, which is the worker ack the lease waits on),
+      the dating of `interlude_door_held_since_` for the queue deadlines, and the 2 ms wait on
+      `queue_cv_`. Its three answers are the fixed enum `DoorService { RunRound, Held, StopLoop }`, and it
+      is guarded by `if constexpr (!kProgramInterlude) return DoorService::RunRound;`, so the trait is the
+      only requirement and a Program without the surface discards the body. Behavior is unchanged by
+      construction: the code moved verbatim, the `return` inside the Degraded arm became `StopLoop` (the
+      loop returns, saves skipped, exactly as before), and the `continue` became `Held`. One word of the
+      block is deliberately left: the Degraded `RequestError` text says "an image interlude restoration
+      failed; restart the process". It is observable (it reaches the client as the 503 body and the
+      operator's log), no test pins the string, and renaming it would be a behavior change in a
+      behavior-preserving task - so the word lives in the named helper, not in the worker loop. Measured by
+      Task 5 after the move: 7 lane hunks, 23 lane-carrying lines (the row said 3 hunks, measured before
+      the lease API landed here). **Coverage, stated plainly:** no host suite drives the door -
+      `tests/runtime/test_scheduler.cpp` has 0 hits for `interlude`/`submit_door` - so this block's runtime
+      evidence is the GPU `_real` suites (`test_image_interlude_*_real`, `test_image_yield_real`,
+      `test_image_queue_deadline_real`, `test_image_stream_device_real`), which Task 6 runs. What Task 5
+      ran is the compile of `infernix_engine` plus the host suites that link it.
 
 ### src/models/qwen4_exp/program/program_impl.h
     our path: src/models/qwen4_exp/program/program_impl.h
     upstream path: src/models/qwen4_exp/program/program_impl.h
     category: must-port
-    hunks: 23
+    hunks: 16
     anchors: residency_, vram_mutex_, kv_vmm_
-    does: The entire image interlude/lease body: probe_image_yield, yield_for_image,
-      release_from_yield, rollback_failed_yield, begin_quiesce, begin_image_quiesce, the
-      interlude_mu_ / interlude_quiesced_epoch_ track. It reads and mutates the chat Program's
-      private residency bookkeeping directly. This is the single highest-churn upstream file and
-      the reason a port is not mechanical. **Known-broken on re-derive, listed here so nobody is
-      surprised:** our body also uses execution_mu_ (0 hits upstream - removed), and upstream's
-      perf(qwen4_exp) "every expert in RAM" branches now deliberately keep the expert pool
-      resident, so freezing it is a policy override rather than a neutral hand-back.
+    does: **Re-derived by Task 5, and the row's headline claim is now false in the good direction: the
+      interlude/lease BODY is not in this file.** Task 0 moved it to
+      `src/runtime/expert_offload/device_lease.cpp` behind the `ImageDeviceLease` interface in
+      `include/infernix/image/device_lease.h`; `rollback_failed_yield` no longer appears in this file at
+      all (verified by grep). Measured after the move: **16 lane hunks / 66 lane-carrying lines** on the
+      vocabulary in "How the hunk counts here were measured" (the row said 23 hunks, which was the pre-facade
+      figure). What the lane keeps here, in `:6013` - `:6443`, the one region a picture-lane merge touches
+      in the highest-churn file in the tree:
+      (1) thin forwarders, one expression each - `probe_image_yield` `:6029`, `yield_for_image` `:6038`,
+      `release_from_yield` `:6049`, `begin_image_quiesce` `:6213`, `begin_quiesce_testing` `:6287`, each
+      calling the free function in `device_lease.cpp` with `device_lease()`;
+      (2) the primitives the algorithm calls back through - `begin_quiesce` `:6137`,
+      `request_interlude_preempt` `:6096`, `wake_llm_worker` `:6224`, `drain_llm_frontier` `:6157`,
+      `interlude_yieldable`, `abort_quiesce_to_running`;
+      (3) the adapter `struct DeviceLease final : infernix::image::ImageDeviceLease` at `:6313` - `:6429`,
+      which is the only code that touches the private members, and `DeviceLease device_lease_{*this}` `:6431`;
+      (4) the quiescence state it owns: `execution_mu_`, `interlude_mu_` `:6437` (the single-flight gate),
+      `execution_state_`, `llm_submit_open_`, `interlude_quiesced_epoch_` `:6443` (the worker's ack).
+      **Known-broken on re-derive, unchanged and re-verified this task:** our side uses `execution_mu_`
+      (11 hits in this file, **0 at `f9c2e42c`** - upstream removed it), so the adapter's
+      `lock_vram()`/`capture_execution()`/`require_state()`/`set_state()` must map onto upstream's current
+      lock (`vram_mutex_` is the one that remains), and upstream's perf(qwen4_exp) "every expert in RAM"
+      branches deliberately keep the expert pool resident, so freezing it is a policy override, not a
+      neutral hand-back - which is why `ResidencyEviction` is a required argument in the facade, never a
+      default. **Preserve on re-derive (measured facts, not accidents):** the yield probe reads the
+      NVML-capped `vram_->query()` snapshot (`VramSnapshot::device_free` capped at `physical_free`) and
+      nothing else, and expert residency stays resident through `residency_->lendable_bytes()` with its
+      `!tier_` structure.
 
 ### src/runtime/expert_offload/device_lease.cpp
     our path: src/runtime/expert_offload/device_lease.cpp
@@ -964,9 +1200,13 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/serve/image_chat_hook_null.cpp
     category: ours-only
     hunks: 0
-    anchors: make_chat_image_hook, run_image_job
+    anchors: inject_chat_image_tool, chat_image_round_needed, chat_image_replay_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress, add_chat_image_attempts, chat_image_tool_hidden, append_image_health_fields, image_model_id_of, image_capabilities_of
     does: The `INFERNIX_IMAGE=OFF` null-object implementation of every symbol in
-      `src/serve/image_chat_hook.h` (and `HttpServer::run_image_job`), so the three protocol handlers and
+      `src/serve/image_chat_hook.h`. **Re-derived by Task 5: `make_chat_image_hook` and
+      `HttpServer::run_image_job` are deleted from this row's anchors - both are gone from the tree
+      (verified 0 hits in `src/`) with Task 4, so the row named symbols the lane no longer exports.** The
+      live set is the twelve door functions listed in `anchors:`, each answered here by the null that means
+      "no pipeline here". The three protocol handlers and
       three renderers compile and link with the image lane switched off WITHOUT any `#ifdef` in an
       upstream-owned handler. Each entry returns the null that means "no pipeline here"
       (`nullptr` hook, empty tool, false round-needed, empty attempts). Reached from
@@ -1081,7 +1321,8 @@ fork's shape of everything else in those files is not the lane's business.
       `src/text/tokenizer.cpp` (`infernix::text::Tokenizer`/`TokenizerResources`/`TokenizerPipeline`),
       so re-derive the two hunks against the new file, keep the lane's gate off Inkling's pipeline
       (`qwen &&` in front of the VL alternative), and move the `#include` in
-      `src/serve/image_text_tower.cpp` and in the two host suites with it - the fork reached the class
+      `plugins/image/families/qwen_image_2_1_tower.cpp` (the tower's home since this file deleted
+      `src/serve/image_text_tower.cpp`) and in the two host suites with it - the fork reached the class
       through `models/qwen3_5/frontend/tokenizer.h` (via `chat_template.h`), which no longer exists.
       Forgetting the include is a `C2039`/`C3861` on `Tokenizer`/`TokenizerResources`; forgetting the
       hunks is not a compile error at all: the exe builds, every chat answer works, and the failure
@@ -1098,12 +1339,12 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     hunks: 1
     anchors: start_image_lane
-    residue: image, Image, prompt_enhance, attach_images, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 4
+    residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
+    lines: 5
     does: The MAIN_WIRING seam. What used to be a contiguous builder block here (the job store, the
-      enhancer handle, the generation service with its eight artifact-reading providers,
-      server.attach_images and the retention sweep) is now `src/serve/image_startup.{h,cpp}`, so this
-      file carries one include, one comment and one typed call:
+      enhancer handle, the generation service with its artifact-reading providers,
+      server.attach_image_module and the retention sweep) is now `src/serve/image_startup.{h,cpp}`, so this
+      file carries one include, two comment lines, one typed call and the `#else` arm's `(void)logger;`:
       `auto image_lane = infernix::serve::start_image_lane(server, service, options, logger);`.
       Re-anchor it exactly where the old block sat - after upstream's `server.attach(service)` and its
       warmup, and before the `ServingScope` that arms the stop path - because the returned handle owns
@@ -1120,10 +1361,17 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 1
     anchors: image_lane.sources.cmake
     residue: image_lane
-    lines: 2
-    does: The BUILD seam for the serve library. The twelve lane translation units and the three
-      libraries only the lane needs (`infernix_qwen_image`, `infernix_qwen_image_runtime`,
-      `infernix_media_encode`) moved to the ours-only `src/serve/image_lane.sources.cmake`, which this
+    lines: 3
+    does: The BUILD seam for the serve library. **Re-measured by Task 5 (the row said 2): the third line
+      carrying the token is the gate's own comment at `:47`, "The image lane's own sources and the three
+      libraries only it needs: src/serve/image_lane.sources.cmake.", which Task 0's flag added beside the
+      include it wraps. The two the row counted are the
+      `include("${CMAKE_CURRENT_SOURCE_DIR}/image_lane.sources.cmake")` itself and the comment line at
+      `:53`.** The eleven lane translation units and the two
+      libraries only the lane needs (`infernix_media_encode`, `infernix_image_plugin` - re-counted by
+      Task 5 from the lane file itself, which said twelve and three here naming
+      `infernix_qwen_image`/`infernix_qwen_image_runtime`, both superseded by the family seam) moved to the
+      ours-only `src/serve/image_lane.sources.cmake`, which this
       file reaches with one appended `include("${CMAKE_CURRENT_SOURCE_DIR}/image_lane.sources.cmake")`
       after its own `target_link_libraries` - the same idiom upstream already uses for its split
       `linear/tests.cmake` lists. Re-add just that line; the lane's own file is a pure re-add and no
@@ -1139,12 +1387,13 @@ fork's shape of everything else in those files is not the lane's business.
       `src/models/CMakeLists.txt`, `src/models/qwen_image/sources.cmake`, the four op `sources.cmake`, and
       the test registries). The three chat protocol handlers and three renderers need NO `#ifdef`: the OFF
       build links `image_chat_hook_null.cpp` for every `image_chat_hook.h` symbol. The remaining image
-      surface is gated in code, not CMake: nine `#ifdef INFERNIX_IMAGE` sites in three upstream-owned
-      `.cpp`/`main.cpp` files (five in `http_server.cpp`, three in `serve_options.cpp`, one in
-      `apps/serve/main.cpp`) wrap the route registrations, the `/health`/capabilities image blocks, the
-      artifact handler and the `--image-*`/`start_image_lane` calls, so an `OFF` server advertises no
-      image model, routes, options or lane. Each is listed with its current upstream anchor in
-      "The build-flag gates" below.
+      surface is gated in code, not CMake: **five** `#ifdef INFERNIX_IMAGE` sites in **two** upstream-owned
+      files (four in `src/serve/serve_options.cpp`, one in `apps/serve/main.cpp`) wrap the
+      `--image-*` arity/help/parse/validation calls and the `start_image_lane` call, so an `OFF` server
+      advertises no image model, routes, options or lane. `src/serve/http_server.cpp` carries **zero**
+      gates (measured) - Task 4 moved its whole image surface behind the attached `ImageModule`, and an
+      `OFF` build simply never attaches one. Each site is listed with its current upstream anchor in
+      "The build-flag gates" above.
 
 ### src/models/CMakeLists.txt
     our path: src/models/CMakeLists.txt
@@ -1304,6 +1553,7 @@ checker anchors; each is a re-derivation the port must do by hand:
 | `make_capabilities_json`, `/v1/capabilities`, `/v1/images`, `handle_image_artifact`, `openai_images` | `http_server.*` | ours-only - upstream's only "capabilities" text is the unrelated `ChatTemplateCaps` |
 | `infernix_media_encode`, `attn_dit_joint`, `dit_adaln`, `rope_c64`, `vae_decoder`, `infernix_qwen_image*` | all CMake seams | ours-only targets |
 | `ImageJobLogRecord` | `request_log.h` | ours-only |
+| `attach_images`, `HttpServer::run_image_job`, `HttpServer::image_model_id()` (as a member), `handle_image_artifact` on `HttpServer`, `add_image_capabilities`, `make_chat_image_hook`, `ChatImageDoors`, `HttpServer::family_constants`, `src/serve/image_capabilities.{h,cpp}` | (were) `http_server.{h,cpp}`, `image_chat_hook.{h,cpp}` | **deleted in our tree by Task 4** - verified 0 hits in `src/`. They are listed here so a porter greps for them, finds nothing, and does not "restore" them: the live surface is `attach_image_module`, `image_module()`, the `ImageCapabilities` struct and the twelve doors in `src/serve/image_chat_hook.h` (`inject_chat_image_tool`, `chat_image_round_needed`, `chat_image_replay_needed`, `run_chat_image_rounds`, `chat_image_missing_url_suffix`, `chat_image_progress_note`, `chat_image_watch_progress`, `add_chat_image_attempts`, `chat_image_tool_hidden`, `append_image_health_fields`, `image_model_id_of`, `image_capabilities_of`), answered by `plugins/image/serve/image_module.{h,cpp}` |
 | `--image-artifact`, `--image-prompt-enhancer-url`, `--image-retention-days`, `--image-text-processor` | `serve_options.*` | ours-only, no upstream `--image-*` at all |
 
 Hostile-by-design upstream changes a porter must plan against, not re-anchor around: the
