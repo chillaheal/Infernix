@@ -326,7 +326,7 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
                         // silence carries on the wire.
                         // The ticker is also the stall watchdog's only observer: only this thread can see
                         // that the job stopped reporting, and only the lane knows when that means a wedge
-                        // (serve/image_job_progress.h, armed by src/models/qwen_image/image_pipeline.cu).
+                        // (serve/image_job_progress.h, armed by the family's device step).
                         HeartbeatTicker ticker(
                             transport,
                             [&hook]() -> std::string { return chat_image_progress_note(*hook); },

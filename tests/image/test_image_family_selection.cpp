@@ -5,6 +5,7 @@
 // header, which is the point of the seam.
 #include "infernix/image/family.h"
 #include <iostream>
+#include <memory>
 #include <string>
 
 namespace {
@@ -84,6 +85,8 @@ int main() {
         request.cfg_scale       = 1.0;
         request.seed            = 7;
         request.prompt_embeds.assign(3ULL * facts.dit.hidden, 0x3f80);   // 3 rows
+        request.prompt_rows = 3U;   // the count of the rows above: the family prices the sequence on
+                                    // THIS number, which is the caller's own statement of what it rendered
         request.init_latent.assign(2304ULL * facts.dit.image_in, 0x0000); // (48x48) target tokens
         request.timesteps.assign(40, 1.0F);
         request.sigmas.assign(41, 1.0F);
@@ -97,7 +100,7 @@ int main() {
     const auto refused_with = [&](const PreparedJobRequest& request) {
         const auto outcome = prepare_qwen_image_2_1_from_facts(request, facts);
         if (outcome.has_value()) { return std::string("<accepted>"); }
-        return outcome.error();
+        return outcome.error().message;
     };
 
     {
@@ -126,7 +129,8 @@ int main() {
     }
     {
         PreparedJobRequest request = valid_request();
-        request.references.resize(5);
+        request.references = std::make_shared<const std::vector<PreparedReference>>(
+            std::vector<PreparedReference>(5));
         check(refused_with(request).find("reference") != std::string::npos,
               "a fifth reference is refused by name");
     }
@@ -143,6 +147,7 @@ int main() {
         // thing instead of guessing.
         PreparedJobRequest request = valid_request();
         request.prompt_embeds.assign(20000ULL * facts.dit.hidden, 0x3f80);
+        request.prompt_rows = 20000U;   // 20000 rows over a 2304-token canvas: the number the price reads
         request.prompt_image_pad_mask.assign(20000, 0);
         request.init_latent.assign(2304ULL * facts.dit.image_in, 0x0000);
         const std::string message = refused_with(request);
@@ -157,6 +162,8 @@ int main() {
         request.negative_prompt = "no";
         request.cfg_scale = 2.0;
         request.negative_prompt_embeds.assign(20000ULL * facts.dit.hidden, 0x3f80);
+        request.negative_prompt_rows = 20000U;   // the negative lane is its own joint sequence, and its
+                                                 // count is the number the price reads
         request.negative_prompt_image_pad_mask.assign(20000, 0);
         const std::string message = refused_with(request);
         check(message.find("joint") != std::string::npos &&
@@ -172,6 +179,7 @@ int main() {
         request.negative_prompt = "blurry";
         request.cfg_scale = 2.0;
         request.negative_prompt_embeds.assign(2ULL * facts.dit.hidden, 0x3f80);
+        request.negative_prompt_rows = 2U;   // the count of those two rows, as the caller rendered them
         request.prompt_image_pad_mask = {0, 1, 1};
         request.negative_prompt_image_pad_mask = {1, 0};
         const auto outcome = prepare_qwen_image_2_1_from_facts(request, facts);
@@ -199,7 +207,7 @@ int main() {
         request.artifact_path = "";
         const auto outcome = family.prepare(request);
         check(!outcome.has_value() &&
-                  outcome.error().find("no image artifact") != std::string::npos,
+                  outcome.error().message.find("no image artifact") != std::string::npos,
               "the prepare step refuses to draw without the artifact the operator configured");
     }
     std::cout << (failures == 0 ? "IMAGE_FAMILY_SELECTION_TEST: PASS"

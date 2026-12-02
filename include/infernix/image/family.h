@@ -34,6 +34,27 @@ struct FamilyConstants {
     std::uint32_t latent_channels = 0;
     std::uint32_t spatial_downscale = 0;
     std::uint32_t joint_max_tokens = 0;      // ops::kImageJointMaxTokens for this family
+    // The picture lane's own geometry, in the contract rather than in a model header the protocol would
+    // have to include: a reference plane is snapped on the family's grid and is then handed to the family's
+    // vision encoder as a (side / vision_patch_px) grid of patches, and the VRAM the lane is charged for
+    // that encoder is priced up to a CEILING -- the widest plane the family's encoder will accept. The
+    // serving layer decodes and snaps a reference (media is the lane's, and the plugin may not touch it), so
+    // it has to know that ceiling to refuse a plane no admission decision took -- and the only honest source
+    // for it is the family that bills the lane. The two numbers are the family's ledger's own, filled from
+    // the same derivation in the family's file, so the plane the route admits and the plane the ledger
+    // charges are read from one definition.
+    //
+    // vision_patch_px is the ARCHITECTURE's fixed vision patch side (16 px), not a per-family tuning:
+    // the picture architecture's encoder takes 16-pixel patches and its merger folds them 2x2, so one
+    // vision token is 16 * 2 = 32 px on a side for every family that speaks this geometry. The contract
+    // carries the patch side because the family's ledger bills a patch grid of that side; the merge
+    // factor is fixed at 2 by the architecture and has no second supported value, so it is deliberately
+    // NOT a field here -- adding one would widen the shared contract for a value nothing varies, and a
+    // family that needed a different merge factor is a different vision geometry, whose joint layout
+    // (ops build_token_metadata: 4 pad rows per vision token, the VAE token equality) refuses it. The
+    // route's own /32 divisor (serve::vision_token_count) is that same product.
+    std::uint32_t vision_patch_px = 0;
+    std::uint32_t maximum_reference_patches = 0;
     std::string_view prompt_enhancer_model;   // empty => prompt_enhance is refused
 };
 
@@ -86,20 +107,80 @@ inline std::string_view image_family_names_for_help() noexcept { return "qwen-im
 #    include <memory>
 #    include <string>
 
+namespace spdlog {
+class logger;
+}
+
 namespace infernix::image {
+
+// Why a job could not be prepared, in the caller's vocabulary. The family owns the FACT -- which arm of
+// the request, which ceiling, which artifact reading decided it -- and the serving layer owns the status
+// code, the wire `code` and the field the refusal blames, because those are the protocol's contract.
+// The serving layer therefore never reads a family's prose to decide them: a message match would make
+// the documented HTTP surface depend on how a family happened to word an answer, which is the failure
+// the lane's own typed seams (ImageInterludeInFlight, ImageInterludeBusy) were introduced to remove.
+enum class PrepareRefusal : std::uint8_t {
+    Request,       // an arm the client controls is outside the family's advertised range: the client's 400
+    PromptTooLong, // a lane's joint sequence is over the family's ceiling: the client's 400, with its numbers
+    Unpriceable,   // the artifact's own answer cannot price this job: our 500, naming the field
+    Artifact,      // the artifact cannot be read or bound: the documented 503, whose words never carry it
+};
+struct PreparedJobFailure {
+    PrepareRefusal kind = PrepareRefusal::Artifact;
+    // The family's own words, with the numbers it refused against. The caller publishes them for a
+    // client-facing refusal and logs them for an Artifact one, whose answer is the service's own.
+    std::string message;
+};
+
+// Why the device work did not finish. The three are three different answers to the model that asked for
+// the picture: "the draw failed" (retrying is right), "a kernel refused the geometry it was handed"
+// (retrying reproduces it, and the host admission is the bug), "a weight could not be bound" (the
+// artifact lane, not the request). The production executor produced that taxonomy by the C++ type it
+// threw; the seam keeps it as data, so the serving layer maps it without catching a model layer's type.
+enum class ExecuteFailure : std::uint8_t {
+    Draw,            // the ordinary failure of a draw: 500 image_generation_failed
+    KernelRefused,   // an Op rejected its input shape/range: 500 image_request_unservable
+    ArtifactBind,    // a weight was not bound or streamable: 500 image_artifact_failed
+};
+struct FinishedJobFailure {
+    ExecuteFailure kind = ExecuteFailure::Draw;
+    std::string message; // travels to the client and the stored record, as the thrown what() did
+};
 
 struct ImageFamily {
     std::string_view name;
     FamilyConstants constants;
-    // Host only: render the prompt, build the conditioning, decide the canvas. No device.
-    std::expected<PreparedJob, std::string> (*prepare)(const PreparedJobRequest&) noexcept = nullptr;
+    // Host only: render the prompt, build the conditioning, decide the canvas, price the sequences.
+    // No device, and no artifact write.
+    std::expected<PreparedJob, PreparedJobFailure> (*prepare)(const PreparedJobRequest&) noexcept = nullptr;
     // The VRAM the prepared job needs, from the artifact-owned topology. Never a guessed factor.
+    // Zero prices nothing: the caller refuses a job it cannot admit, and never serves one.
     [[nodiscard]] std::uint64_t (*need)(const PreparedJob&) noexcept = nullptr;
     // The device work. No HTTP, no json, no job store.
-    [[nodiscard]] std::expected<FinishedPicture, std::string>
+    [[nodiscard]] std::expected<FinishedPicture, FinishedJobFailure>
         (*execute)(const PreparedJob&, void* image_stream,
                    const std::shared_ptr<ImageJobProgress>&) noexcept = nullptr;
 };
+
+// What the operator's --image-artifact / --image-text-processor pair hands the family it was named
+// for: the two paths the family binds and renders with. A family is never built over a guess, and a
+// family that cannot name both is not built at all.
+struct FamilyInitOptions {
+    std::string artifact_path;   // the .infernix image artifact the family binds and streams from
+    std::string processor_path;  // the Qwen3-VL processor directory the family renders prompts with
+    // The application logger the device job reports its stage telemetry to. The lane owns the terminal
+    // panel, so the family hands its lines to the logger it was given and never writes raw stderr.
+    std::shared_ptr<spdlog::logger> logger;
+};
+
+// Build the family the operator named, over the two paths it was given. This is the lane's ONE family
+// construction: it reads the artifact's declarations and the processor's files NOW, so an artifact that
+// cannot be bound, a component that is missing, and a processor directory without a tokenizer are all
+// STARTUP failures -- the same shape a bad --image-artifact activation plan already has -- and never a
+// 503 that a running server discovers on the first request. The family it returns is the one the switch
+// in this header hands out, over the configuration this call recorded for it.
+[[nodiscard]] std::expected<ImageFamily, std::string>
+init_family(ImageFamilyKind kind, const FamilyInitOptions& options);
 
 // The shipped family's named factory. One concrete function per family, named by the switch below:
 // a new family is a file in plugins/image/families and one case here, never an entry in a table.
@@ -107,12 +188,14 @@ struct ImageFamily {
 
 // The family's host half over facts the caller read from one artifact: the named refusals (the canvas
 // outside the dimension range, the step count, the guidance, the reference count, true CFG without a
-// negative prompt, a lane whose joint sequence passes the family's ceiling), the snapped canvas, the token
-// terms the price reads, the verbatim forwarding of the arrays the serving layer handed in, and the peak
-// the admission books. Public because it is the whole of prepare that runs without a card: the suite
-// qualifies it against a record it writes, and the prepare step below is this function over the artifact's
-// own reading of the same record.
-[[nodiscard]] std::expected<PreparedJob, std::string>
+// negative prompt, a lane whose joint sequence passes the family's ceiling, an artifact whose declared
+// shapes cannot price a job), the snapped canvas, the token terms the price reads, the verbatim
+// forwarding of the arrays the serving layer handed in, and the peak the admission books. Public because
+// it is the whole of prepare that runs without a card: the suite qualifies it against a record it writes
+// (the rows a prompt renders are part of that record, in PreparedJobRequest::prompt_rows), and the
+// prepare step below is this function over the artifact's own reading of the same record and the
+// family's own rendering of the same prompt.
+[[nodiscard]] std::expected<PreparedJob, PreparedJobFailure>
 prepare_qwen_image_2_1_from_facts(const PreparedJobRequest& request,
                                   const FamilyArtifactFacts& facts) noexcept;
 

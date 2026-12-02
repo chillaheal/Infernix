@@ -11,13 +11,22 @@
 # artifact. The family's own headers stay private to this directory.
 add_library(infernix_image_plugin STATIC
   families/qwen_image_2_1.cpp
+  families/qwen_image_2_1_tower.cpp
 )
 target_include_directories(infernix_image_plugin
   PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# infernix_model_runtime is the Qwen3-VL tokenizer and the compiled chat template the family renders its
+# prompt with (src/models/qwen3_5/frontend): rendering is the family's host work -- the serving layer
+# names no tokenizer -- and the row count it produces is what the price and the joint ceiling read.
+# infernix_grammar and infernix_text are the chat template's own dependencies: the compiled template the
+# family renders with owns a grammar session (models/qwen3_5/frontend/output_session.h), whose header the
+# frontend's public chain brings in, and the lane that used to compile this code -- infernix_serve -- links
+# both for the same reason. spdlog::spdlog is the logger type the family's steps take from the lane (the
+# step that reads an artifact says what it read, and the lane owns the sink).
 target_link_libraries(infernix_image_plugin
-  PUBLIC infernix_qwen_image infernix_qwen_image_runtime infernix_ops infernix_artifact
-  PRIVATE infernix_cuda_runtime)
+  PUBLIC infernix_qwen_image infernix_qwen_image_runtime infernix_ops infernix_artifact infernix_model_runtime
+  PRIVATE infernix_cuda_runtime infernix_grammar infernix_text spdlog::spdlog)
 # The seam speaks std::expected, which this tree compiles per target at C++23 (the CUDA lane stays at
 # C++20, whose standard library does not provide it).
 target_compile_features(infernix_image_plugin PRIVATE cxx_std_23)

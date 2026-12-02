@@ -72,7 +72,7 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
                             "HTTP 400 image_negative_prompt_required"}}},
                      // Reference-image conditioning runs on the diffusion pipeline's own vision tower,
                      // which sees only the picture being edited; --vision is a separate surface.
-                     // TRUE because the behavioural gate (tests/models/qwen_image/
+                     // TRUE because the shipped family's device behavioural gate (
                      // test_image_edit_behavior.cu) is green: it renders the M9 fixture twice, once per
                      // instruction, and grades the PICTURES -- not-a-copy (MAE/SSIM vs the reference),
                      // subject held, instruction happened. Advertising true is exactly the claim that

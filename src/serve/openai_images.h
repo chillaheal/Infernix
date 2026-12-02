@@ -108,8 +108,8 @@ inline constexpr std::size_t kMaximumImageInputBytes = 16ULL * 1024 * 1024;
 
 // Upper bound on prompt length accepted at the images boundary (bytes). This is a WIRE bound -- what one
 // request may carry -- and deliberately not the model's bound: the model's limit is the joint sequence
-// (image_generation_service.h and models/qwen_image/joint_layout.h joint_token_count against
-// ops::kImageJointMaxTokens), which depends on the canvas and the reference and is therefore admitted
+// (the family's own count of text rows, reference pads and canvas tokens, admitted against the contract's
+// joint_max_tokens field), which depends on the canvas and the reference and is therefore admitted
 // per request after the prompt is rendered. The two used to be the same 4096, which refused a
 // text-rendering prompt the model would have served fine: Qwen-Image-2.1's own prompt enhancer writes
 // an instruction of thousands of characters, and 4096 bytes is a few hundred CJK characters. Nothing on
@@ -131,12 +131,11 @@ inline constexpr std::string_view kImageRatioFollowPrefix = "<image";
 
 // The DiT's 2x2 latent packing, named. The DiT packs the VAE's latent plane 2x2 into one image token,
 // so a pixel side must be a whole number of latent patches: the grid is the family's pixels-per-latent-
-// row times this factor. For the shipped family 16 * 2 = 32 -- the grid models/qwen_image/image_job.h
-// states as "a 16x pixel-to-latent downscale with 2x2 latent packing", the packing
-// models/qwen_image/img_mask.h counts as target_slots = (Hl*Wl)//4, the one
-// models/qwen_image/joint_layout.cpp refuses a latent grid without ("that is a whole number of 2x2
-// packed slots"), and the one models/qwen_image/image_device_need.h restates as kReferenceSnapGridPx
-// for the reference plane's {1, h/16, w/16} patch grid. It is the DiT's topology, not an advertised
+// row times this factor. For the shipped family 16 * 2 = 32, and that lattice is the one the family's
+// own layers agree on: the job geometry states a 16x pixel-to-latent downscale with 2x2 latent packing,
+// its mask counts the target as (Hl*Wl)/4 slots, its joint layout refuses a latent grid that is not "a
+// whole number of 2x2 packed slots", and its device ledger restates the same number as the reference
+// snap grid for the plane's patch grid. It is the DiT's topology, not an advertised
 // request limit, which is why it is a name here and not a FamilyConstants field: the family declares
 // the downscale it was trained with, and the packing follows from the artifact that family ships.
 inline constexpr std::uint32_t kDiTLatentPatchMerge = 2u;
@@ -150,9 +149,9 @@ inline constexpr std::uint32_t kDiTLatentPatchMerge = 2u;
 
 static_assert(image_latent_grid_px(16U) == 32U,
               "the shipped family's 16x downscale on the DiT's 2x2 packing is the 32-px grid the route "
-              "has always snapped to, the one models/qwen_image/image_device_need.h bills the reference "
-              "plane at (kReferenceSnapGridPx) and the one the vision ledger's worst plane is derived "
-              "over: if this fires, the packing factor stopped describing the artifact it is read from");
+              "has always snapped to, the one the family's ledger bills the reference plane at and the "
+              "one its vision lane's worst plane is derived over: if this fires, the packing factor "
+              "stopped describing the artifact it is read from");
 
 // A family's number in the shape a client reads it: 1.0 prints as "1", 1.5 as "1.5", 20.0 as "20".
 // Every advertised SENTENCE that carries a family number -- a parser's refusal, a capability block's
@@ -172,8 +171,8 @@ static_assert(image_latent_grid_px(16U) == 32U,
 // The grid is the family's latent geometry, not a protocol number: `spatial_downscale` is the contract's
 // pixels-per-latent-row field (the artifact's VAE scale_factor_spatial, which the family declares) and
 // the grid is that times the DiT's 2x2 latent packing -- 16 * 2 = 32 for the shipped family, which is
-// the grid models/qwen_image/image_device_need.h restates as kReferenceSnapGridPx and the reference
-// plane's {1, h/16, w/16} patch grid divides into exactly. A family whose VAE downscales by 8 snaps to
+// the grid the family's own ledger restates as its reference snap grid and the plane's patch grid
+// divides into exactly. A family whose VAE downscales by 8 snaps to
 // 16, and the protocol has no opinion about which.
 [[nodiscard]] int snap_to_latent(double pixels, std::uint32_t spatial_downscale);
 

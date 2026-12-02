@@ -29,9 +29,11 @@
 namespace infernix::serve {
 
 class HttpServer;
-// The job's live progress state (serve/image_job_progress.h), named here only so the door below can
-// hand it over: this header does not read its members.
-struct ImageJobProgress;
+// The job's live progress state is named by the include above (serve/http_transport.h reaches
+// serve/image_job_progress.h, which names the image layer's own record): this header hands the type over
+// and never reads its members, so it declares nothing of it. It must not forward-declare it either -- the
+// serve-side name is an alias of infernix::image::ImageJobProgress, and a declaration here would declare a
+// second, distinct struct of that name.
 
 // One chat request's share of the image lane: the hidden tool, the picture generator bound to this
 // process's image artifact, the URLs and the attempts a client reads. Created per request, handed to
@@ -116,7 +118,7 @@ void inject_chat_image_tool(const std::shared_ptr<ChatImageHook>& hook,
 // has to notice a wedged draw is the ticker's and not the handler's -- the handler is blocked inside
 // the draw. Null when this process has no image pipeline or no job yet; the only reader is
 // serve/http_transport.h's HeartbeatTicker, and it measures nothing until the job's own DiT loop opens
-// the window (serve/image_job_progress.h's `armed`, set by src/models/qwen_image/image_pipeline.cu).
+// the window (serve/image_job_progress.h's `armed`, set by the family's device step).
 [[nodiscard]] std::shared_ptr<ImageJobProgress> chat_image_watch_progress(const ChatImageHook& hook);
 
 // The renderer side, for all three protocols. One owner so the field cannot drift.

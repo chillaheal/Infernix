@@ -7,20 +7,19 @@
 // (Queued -> WaitingForFrontier -> Running -> Restoring -> Succeeded / Failed /
 // FailedEngineDegraded); the synchronous wire does not expose cancellation or retrieval.
 //
-// Host-testable seams: the interlude behind ImageInterludeRunner (production: infernix::Engine),
-// the device job behind ImageJobExecutor (production: the artifact's streamed weights +
-// run_image_job, ending at the finished pixels), the prompt behind PromptRendererProvider (host:
-// tokenizer + chat template) and PromptEmbedsProvider (device: the text tower forward). Every
-// request is first sized against the model's own buffer inventory and probed against the yield it
-// would need: a job that cannot fit is refused BEFORE the LLM quiesces. A second concurrent request
-// is told the interlude is already in flight (429); a Degraded engine answers 503 until the process
-// restarts (the recovery unit the C5 state machine defines).
+// Host-testable seams: the interlude behind ImageInterludeRunner (production: infernix::Engine) and the
+// picture behind ONE family -- infernix::image::ImageFamily's prepare (host: the family renders the
+// prompt, sizes the canvas, refuses what it cannot serve and prices the sequences), need (the VRAM the
+// prepared job takes, from the artifact's own topology) and execute (the device work inside the yield,
+// ending at the finished pixels). This file names no model, no tokenizer, no tower, no VAE, no DiT and no
+// artifact: a second family is a file in plugins/image/families and one case in the switch that hands it
+// out, and nothing here learns its name. Every request is first priced by the family and probed against
+// the yield it would need: a job that cannot fit is refused BEFORE the LLM quiesces. A second concurrent
+// request is told the interlude is already in flight (429); a Degraded engine answers 503 until the
+// process restarts (the recovery unit the C5 state machine defines).
 
 #include "infernix/engine.h"
-#include "infernix/image/family.h"            // FamilyConstants: the limits this service draws with
-#include "models/qwen_image/image_device_need.h" // VisionLaneDims: the ledger's ViT lane
-#include "models/qwen_image/image_weights.h"
-#include "models/qwen_image/text_tower.h"        // ConditionedVision: the edit route's vision rows
+#include "infernix/image/family.h"            // the family: the steps a job runs and the limits it draws with
 
 #include <nlohmann/json.hpp>
 
@@ -49,38 +48,18 @@ namespace spdlog {
 class logger;
 }
 
+namespace infernix::image {
+// The family's three steps are behind family.h's std::expected gate, which this tree's C++20 targets do
+// not open -- and this header is included by C++20 translation units (the HTTP routes, the capability
+// document, the injected chat tool, the chat handlers). The service only HOLDS a reference to the family
+// and hands it to the two lane files that call its steps, which are compiled at C++23
+// (target_compile_features in src/serve/image_lane.sources.cmake), so a forward declaration is all a C++20
+// consumer needs: it can pass a family it cannot inspect, which is exactly the layering -- a route has no
+// business reading a family's steps, and a route that could would be one step away from naming a model.
+struct ImageFamily;
+} // namespace infernix::image
+
 namespace infernix::serve {
-
-// The exact templated prompt the text tower will run: the rendered text, its full causal ids, and the
-// leading system-prefix rows the DiT lane drops. Producing it is PURE HOST WORK (tokenizer + chat
-// template), which is why it is its own seam: the service needs the token COUNT before it asks
-// whether the job fits, and that count only exists once the prompt is rendered.
-struct TowerPrompt {
-    std::string rendered;
-    std::vector<int> ids;
-    std::size_t drop_rows = 0;
-
-    // The rows the joint sequence actually carries.
-    [[nodiscard]] std::size_t tokens() const noexcept { return ids.size() - drop_rows; }
-};
-
-// ---- the edit route's conditioning seams (declared here, like TowerPrompt above) -----------------
-// The serving layer owns WHEN each half runs -- the render before the probe, the two forwards inside
-// the yield -- so the types the route passes around belong to the route's header, not to
-// serve/image_text_tower.h, which only builds them.
-using ReferencePromptRendererProvider =
-    std::function<TowerPrompt(const std::string& prompt,
-                              const std::vector<std::uint64_t>& tokens_per_image)>;
-
-struct ConditionedPromptEmbeds {
-    std::vector<std::uint16_t> prompt_embeds; // [(S - drop_rows) * hidden] BF16 bits, pre-final-norm
-    std::vector<std::uint8_t> image_pad_mask; // [S - drop_rows], 1 on the rows that carry the picture
-};
-using VisionRowsProvider =
-    std::function<models::qwen_image::ConditionedVision(const ReferenceVisionPlane& plane)>;
-using ConditionedEmbedsProvider =
-    std::function<ConditionedPromptEmbeds(const TowerPrompt& rendered,
-                                          const models::qwen_image::ConditionedVision& vision)>;
 
 // Thrown when another interlude already owns the VRAM yield. A type, not a message match: the HTTP
 // surface (429 image_interlude_in_flight) must not depend on the words a Program happens to use.
@@ -99,23 +78,20 @@ struct ImageInterludeBusy : std::runtime_error {
         : std::runtime_error("image interlude: no yieldable LLM frontier within the deadline") {}
 };
 
-// The finished picture as the device job leaves it: RGBA8 bytes on the host, exactly what the PNG
-// encoder consumes. This is the boundary the LLM's pause ends at -- the encode, the base64 and the
-// disk write are host work that costs the resident model nothing and therefore happen after the
-// interlude has restored it (bundle B fas 1).
-struct FinishedPicture {
-    std::vector<std::uint8_t> rgba;
-    std::uint32_t width  = 0;
-    std::uint32_t height = 0;
-};
+// The finished picture as the family's device work leaves it: RGBA8 bytes on the host, exactly what the
+// PNG encoder consumes. This is the boundary the LLM's pause ends at -- the encode, the base64 and the
+// disk write are host work that costs the resident model nothing and therefore happen after the interlude
+// has restored it (bundle B fas 1). It is the family's own record (include/infernix/image/job_types.h),
+// named here for this namespace's callers and the route's suite; the service defines no picture type of
+// its own, because a serving-side copy of the bytes a draw produces is a second answer to what was drawn.
+using infernix::image::FinishedPicture;
 
-// The VAE of this checkpoint is a FOUR-channel image autoencoder -- encoder conv_in is [96,4,3,3] and
-// decoder conv_out is [4,144,3,3] -- and the reference pipeline hands all four decoded channels to
-// VaeImageProcessor.numpy_to_pil, which runs Image.fromarray on them uncut: the picture it returns is
-// RGBA and its alpha IS the fourth channel, never a constant. The input side already carries alpha raw
-// the same way (models/qwen_image/image_pipeline.h, ReferenceEncodeInputs). So the finished picture is
-// composed from all four planes: `channels` is the job's channel-major [-1,1] plane, and the result is
-// the RGBA8 `FinishedPicture` holds, with the reference's denormalize-then-round mapping.
+// The serve-side name of the family's four-channel picture mapping (infernix/image/job_helpers.h, which
+// the families compile too): the checkpoint's image autoencoder is a FOUR-channel one and the reference
+// pipeline hands all four decoded channels straight to its PIL conversion, so the picture's alpha IS the
+// fourth channel, never a constant. `channels` is the job's channel-major [-1,1] plane and the result is
+// the RGBA8 bytes with the reference's denormalize-then-round mapping. One definition of those bytes, in
+// the image layer; this is the name the route's own suite pins.
 [[nodiscard]] std::vector<std::uint8_t> rgba_from_generated_channels(const std::vector<float>& channels,
                                                                      std::uint32_t width,
                                                                      std::uint32_t height);
@@ -185,126 +161,6 @@ public:
 // Production runner over the live Engine.
 [[nodiscard]] std::unique_ptr<ImageInterludeRunner> make_engine_interlude_runner(infernix::Engine& engine);
 
-// Produces one job's finished picture -- RGBA8 pixels and their size, `FinishedPicture` -- executed on
-// the interlude's dedicated stream (`image_stream`, a cudaStream_t). It stops at the last byte the
-// device touched: the encode, the base64 and the file are the service's work after the interlude.
-// `prompt_embeds` is the token-major BF16 bit payload.
-// `references` carries every host-prepared reference plane (#75), in request order, whenever the
-// request had an `image` field; empty is plain text-to-image. `negative_embeds` carries the prompt's
-// BF16 bits when `request.true_cfg_scale` is above 1 (true CFG); empty means the single-forward route.
-// `progress` is the stored job's live progress state: the executor's pipeline reports each step
-// through it and honors its stall flag; a fake executor may ignore it.
-//
-// `edit` is the edit route's half of the conditioning and is null for text-to-image, where every
-// byte of the certified path stays as it is. With a reference the prompt embeds are NOT pre-computed
-// (a plain text-tower forward would produce rows that have never seen the picture, which is the
-// 2026-10-28 near-copy): the service hands over the two rendered ti2i prompts and the planes of the
-// references, and the executor runs the vision tower and the conditioned text tower inside the yield
-// and reads `prompt_image_pad_mask` off the result. `prompt_embeds`/`negative_embeds` are then empty.
-// One ViT pass per reference; their rows are concatenated in the order they were sent, which is the
-// order the ti2i template numbered them and the order the joint layout scatters their blocks.
-struct EditConditioning {
-    // The two rendered ti2i prompts. The references themselves travel as the executor's
-    // `references` parameter: the VAE encode and the vision tower read the SAME planes, and a second
-    // pointer to them here is a second thing to keep in sync with the first.
-    const TowerPrompt* prompt          = nullptr; // the raw ti2i render, pads expanded
-    const TowerPrompt* negative_prompt = nullptr; // same images, own text; null without true CFG
-};
-// `predicted_peak_bytes` is the job's largest single device allocation, straight from the admission
-// ledger's ImageDeviceNeed::predicted_peak (models/qwen_image/image_device_need.h) at the canvas this
-// job was admitted on. The service asserts the bytes the yield delivered against it BEFORE the first
-// DiT step, and the production executor hands it to run_image_job, which allocates exactly that buffer
-// at the top of the job and holds it for the whole draw: a job whose own peak the yielded ceiling
-// cannot pay then fails at its first allocation, in the first second, instead of 17 minutes into the
-// loop (the deployed 2048x2048/40-step death). The pipeline never derives a peak of its own -- the
-// number the client's admission paid for is the number taken -- and a job handed 0 has no committed
-// reservation, which run_image_job refuses rather than hopes for.
-using ImageJobExecutor =
-    std::function<FinishedPicture(const OpenAIImagesRequest& request, std::uint64_t seed,
-                                   std::span<const std::uint16_t> prompt_embeds,
-                                   std::span<const std::uint16_t> negative_embeds,
-                                   std::span<const ReferencePlanes> references, void* image_stream,
-                                   const std::shared_ptr<ImageJobProgress>& progress,
-                                   const EditConditioning* edit,
-                                   std::uint64_t predicted_peak_bytes)>;
-
-// prompt -> prompt_embeds, split in the two halves the VRAM handoff needs: rendering is host work the
-// service does BEFORE it probes the yield, the tower forward needs device memory and runs inside it.
-using PromptRendererProvider = std::function<TowerPrompt(const std::string& prompt)>;
-using PromptEmbedsProvider   = std::function<std::vector<std::uint16_t>(const TowerPrompt& rendered)>;
-
-// The bound DiT's dimensions, which the need calculation reads. Host-side (the artifact's component
-// config), lazy and cached by the caller: it must be readable before any yield, so it can never come
-// from the device-side weight binding.
-using DiTDimsProvider = std::function<infernix::models::qwen_image::DiTDims()>;
-
-// The bound ViT's dimensions for the ledger's vision term, read the same host-side way (the artifact's
-// component config, never the device-side binding). Optional: with no reference in the request the
-// term is zero and the provider is never called, so the certified text-to-image route does not need
-// one. A request WITH a reference and no provider is refused as unconfigured (503): an admission that
-// cannot name the ViT lane's shape cannot claim it fits, and under-reserving OOMs the resident LLM.
-using VisionLaneDimsProvider =
-    std::function<infernix::models::qwen_image::VisionLaneDims()>;
-
-// The bound VAE's decoder geometry, read the same host-side way from the SAME artifact the job binds
-// from. The ledger prices the decode's planes from it (image_device_need.h reads the very
-// VaeTopology the CUDA graph decodes from, which the binding verified against every stored decoder
-// weight), so an admission that had to guess those channels would be reserving for a decode that is not
-// the one it runs -- the drift the image lane's fail-closed work removes everywhere else. Unlike the
-// vision lane this is needed by EVERY image job, so a service without one is refused as unconfigured
-// (503) the moment a job is asked of it: there is no compiled default standing in for the artifact's own
-// declaration, and a zero topology would reserve nothing at all.
-using VaeTopologyProvider = std::function<infernix::models::qwen_image::VaeTopology()>;
-
-// The resident half of the ledger: what the artifact's own binding reports binding and leaving on the
-// device for the job's lifetime, computed per bound object (compute_resident_ledger,
-// models/qwen_image/image_weights.h). It replaces the 3 GiB constant this admission used to price
-// weights against, so the bytes the ledger reserves for weights are the bytes the artifact's operands
-// occupy. Like the topology above it is needed by EVERY image job and has no compiled-in stand-in: a
-// service that was given no provider refuses a job as unconfigured (503), and an answer that is all
-// zero -- an inventory nobody took -- is refused at the admission itself (500 image_need_unpriceable),
-// because a job priced with a zero resident term reserves nothing for weights that then fill the card.
-using ResidentLedgerProvider = std::function<infernix::models::qwen_image::ResidentLedger()>;
-
-// The production executor: lazy-binds the DiT + VAE weights and the VAE denormalization constants
-// from one .infernix image artifact (one streamed-only plan) and runs the merged pipeline entry
-// on the caller's stream. A bad artifact throws std::runtime_error on first use. `logger` receives
-// the job's stage telemetry: the application logger owns the terminal panel, so its lines land
-// above the stats panel instead of raw stderr text that would collide with the panel repaint.
-[[nodiscard]] ImageJobExecutor make_artifact_image_job_executor(
-    const std::string& image_artifact_path, std::shared_ptr<spdlog::logger> logger = nullptr);
-
-// The host-side DiT dimensions of one .infernix image artifact, read from its component config through
-// the same binding the job uses. Called OUTSIDE any interlude (it is host work the admission needs
-// before the yield) and cached by the service, so the artifact opens once per process.
-[[nodiscard]] DiTDimsProvider make_artifact_dit_dims_provider(const std::string& image_artifact_path);
-
-// The host-side ViT dimensions of the same artifact, for the ledger's vision term. Same lazy, cached,
-// outside-any-interlude contract as make_artifact_dit_dims_provider; only the edit route asks for it.
-// Throws std::runtime_error when the artifact carries no vision component -- the caller must then
-// refuse an `image` request rather than admit one it cannot size.
-[[nodiscard]] VisionLaneDimsProvider
-make_artifact_vision_dims_provider(const std::string& image_artifact_path);
-
-// The host-side decoder geometry of the same artifact, for the ledger's VAE term: the topology
-// read_vae_topology took from the artifact's own "vae" component config and check_vae_topology verified
-// against every bound decoder weight, with the code-owned resident calibration the binding stamps. Same
-// lazy, cached, outside-any-interlude contract as the two providers above; every image job needs it, and
-// it throws when the artifact carries no readable "vae" component -- the caller must then refuse an
-// `image` request rather than admit one whose decode cannot be priced.
-[[nodiscard]] VaeTopologyProvider
-make_artifact_vae_topology_provider(const std::string& image_artifact_path);
-
-// The resident inventory of the same artifact: it opens the container, binds the DiT, the VAE and the
-// prompt tower the way a job will (the same bind_dit / bind_image_vae / bind_text_encoder the executor
-// runs, so the roles priced are the roles bound) and computes the ledger from the geometries of those
-// bound objects. Same lazy, cached, outside-any-interlude contract as the three providers above -- it is
-// host work the admission needs before the yield, and the artifact opens once per process. It throws when
-// the artifact cannot be bound, which the service answers the same documented 503 as an unreadable
-// decoder: an admission that cannot name the bytes it is reserving for admits nothing.
-[[nodiscard]] ResidentLedgerProvider
-make_artifact_resident_ledger_provider(const std::string& image_artifact_path);
-
 // Standard-alphabet base64 (no line breaks), shared by the image route and its tests.
 [[nodiscard]] std::string base64_encode_bytes(std::span<const std::uint8_t> bytes);
 
@@ -370,43 +226,52 @@ private:
 
 class ImageGenerationService {
 public:
-    // `family` is the selected picture family's advertised contract -- the numbers this process draws
-    // with and publishes: the CFG floor a second forward is measured against, the working area and grid
-    // a canvas is filled and snapped to, the joint-sequence ceiling the admission sizes on, and the
-    // prompt enhancer the 503 names. It is the service's first argument and it has no default: a
-    // service that was not told which family it serves must not pick one, because the contract it
-    // advertises on /v1/capabilities is the same object, and a silently chosen family would advertise
-    // one set of limits behind a pipeline built from another.
-    // `vision_dims` and `reference_prompt_renderer` are only needed by the edit route (a request that
-    // carries an `image`); both default to null so every text-to-image caller and test keeps the exact
-    // same admission as before. A request WITH a reference and either one missing is refused as
-    // unconfigured: the renderer is what the admission sizes the ti2i prompt with, and guessing there
-    // under-reserves the yield the resident LLM is resting in.
-    // `enhancer` is the family's prompt enhancer sidecar (serve/prompt_enhancer.h). Null -- or set but
-    // not answering -- keeps `prompt_enhance` on its documented 503, which is why it defaults: every
-    // existing caller and host test gets the text-to-image and edit admission unchanged.
-    // `vae_topology` is the artifact's own decoder geometry, which the VRAM ledger prices the decode
-    // from (see VaeTopologyProvider). It defaults for the same reason the three providers above do -- so
-    // every existing caller and host test keeps its signature -- but unlike the vision lane it is needed
-    // by EVERY image job, so a service that was given no topology refuses a job as unconfigured (503)
-    // instead of admitting one it cannot size. Nothing compiled stands in for the artifact here.
-    ImageGenerationService(const infernix::image::FamilyConstants& family,
-                           std::unique_ptr<ImageInterludeRunner> runner, ImageJobStore& store,
-                           PromptRendererProvider prompt_renderer, PromptEmbedsProvider prompt_embeds,
-                           DiTDimsProvider dit_dims, ImageJobExecutor job_executor,
-                           VisionLaneDimsProvider vision_dims = {},
-                           ReferencePromptRendererProvider reference_prompt_renderer = {},
-                           std::shared_ptr<PromptEnhancer> enhancer = {},
-                           VaeTopologyProvider vae_topology = {},
-                           ResidentLedgerProvider resident_ledger = {});
+    // Everything this process serves pictures with, in the objects the lane hands it once at startup
+    // (src/serve/image_startup.cpp builds them, and apps/serve/main.cpp makes the one call per process).
+    // The service owns no model, no artifact, no tokenizer and no device code, so it has nothing to be
+    // given beyond these: it validates against `family.constants`, yields the card through `runner`,
+    // records every transition in `store`, asks `family` to prepare, price and draw, and gates the
+    // rewrite on `enhancer`.
+    //
+    // `runner` is the VRAM yield the picture is drawn inside (production: infernix::Engine). Null -- as
+    // every field may be -- is the documented 503 image_generation_not_configured, and it keeps is_
+    // configured() false so a serve that could never draw a picture never advertises one.
+    // `store` is the job record every lifecycle transition is written to, and the source of the GET
+    // /v1/images/<id> status object. A reference: the store outlives the service, and both are process
+    // objects made by startup.
+    // `family` is the selected picture family: the three steps a job runs (prepare, need, execute) and the
+    // advertised contract those steps' limits are read from. A reference, never a copy and never defaulted,
+    // for one reason: the contract /v1/capabilities publishes, the request parsers enforce, the injected
+    // chat tool quotes and this admission sizes on is THE SAME object -- the one the family's file
+    // declares -- and a service that silently picked a family would advertise one set of limits behind a
+    // pipeline built from another. The family is named once, by the operator's --image-family, resolved
+    // once in src/serve/image_startup.cpp, and every consumer is handed THAT one; there is no second
+    // resolution and no default family anywhere on this path.
+    // `enhancer` is the family's prompt enhancer sidecar (serve/prompt_enhancer.h). Null -- or set but not
+    // answering -- keeps `prompt_enhance` on its documented 503, which is why it may be empty: every
+    // text-to-image caller and host test gets the text-to-image and edit admission unchanged.
+    // `logger` is where the lane's job lines and the family's stage telemetry go (the family was handed the
+    // same logger when it was built). The lane owns the terminal panel, so nothing on this path writes raw
+    // stderr.
+    struct Dependencies {
+        std::unique_ptr<ImageInterludeRunner> runner;
+        ImageJobStore& store;
+        const infernix::image::ImageFamily& family;
+        std::shared_ptr<PromptEnhancer> enhancer;
+        std::shared_ptr<spdlog::logger> logger;
+    };
 
-    // The contract this service draws with and publishes. HttpServer reads it for /v1/capabilities at
-    // attach time and the chat hook reads it for the tool schema it injects, so the capability
-    // document, the parsers, the admission and the injected tool all quote one object: the one the
-    // family's file declares.
-    [[nodiscard]] const infernix::image::FamilyConstants& family_constants() const noexcept {
-        return family_;
-    }
+    explicit ImageGenerationService(Dependencies dependencies);
+
+    // The contract this service draws with and publishes, read out of the family it was built over.
+    // HttpServer reads it for /v1/capabilities at attach time and the chat hook reads it for the tool
+    // schema it injects, so the capability document, the parsers, the admission and the injected tool all
+    // quote one object: the one the family's file declares, through the one family this process resolved.
+    // Defined in the .cpp, not inline: this header only forward-declares ImageFamily, so reading a member
+    // of it here would make every C++20 consumer of this header (the routes, the capability document, the
+    // chat handlers) a translation unit that opens the family -- which is the layering the forward
+    // declaration exists to keep closed.
+    [[nodiscard]] const infernix::image::FamilyConstants& family_constants() const noexcept;
 
     // False when serve started without the image pipeline: the route answers a documented 503.
     [[nodiscard]] bool is_configured() const noexcept;
@@ -455,20 +320,14 @@ public:
 private:
     std::unique_ptr<ImageInterludeRunner> runner_;
     ImageJobStore& store_;
-    PromptRendererProvider prompt_renderer_;
-    PromptEmbedsProvider prompt_embeds_;
-    DiTDimsProvider dit_dims_;
-    VisionLaneDimsProvider vision_dims_;
-    VaeTopologyProvider vae_topology_;
-    ResidentLedgerProvider resident_ledger_;
-    ReferencePromptRendererProvider reference_prompt_renderer_;
-    ImageJobExecutor job_executor_;
-    // The selected family's advertised limits, by value: the service must not be able to outlive the
-    // object the contract came from and read a dead one.
-    const infernix::image::FamilyConstants family_;
+    // The family this service serves: the steps a job runs and the limits it is admitted on, in one
+    // object. A reference, not a copy -- the same reason Dependencies names it as one (see above), and the
+    // reason the service has no per-seam provider members left to hold: a family that is a set of
+    // independently-injected callbacks is a set of seams a caller can half-fill, and half-filling one of
+    // them is an admission that prices a job from a rendering nobody produced.
+    const infernix::image::ImageFamily& family_;
     std::shared_ptr<PromptEnhancer> enhancer_;
-    std::mutex dims_mutex_;
-    infernix::models::qwen_image::DiTDims dims_cache_;
+    std::shared_ptr<spdlog::logger> logger_;
     std::mutex sequence_mutex_;
     std::uint64_t sequence_ = 0;
     mutable std::mutex progress_mutex_;

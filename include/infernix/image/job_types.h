@@ -7,11 +7,13 @@
 // takes are read off one object and cannot drift apart; the arrays are plain payloads the family's
 // execute adapter hands to the pipeline.
 
+#include "infernix/image/job_progress.h"
 #include "models/qwen_image/image_device_need.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +47,22 @@ struct PreparedReference {
     std::uint32_t source_height_px = 0;
 };
 
+// The exact templated prompt the family's text tower will run: the rendered text, its full causal ids,
+// and the leading system-prefix rows the DiT lane drops. Producing it is PURE HOST WORK (the family's
+// own tokenizer and chat template), which is why it is a record of its own and not a device input: the
+// family's prepare step renders, and the price reads the row COUNT (`tokens()`), while the forward that
+// turns these ids into conditioning is the device step's work. The serving layer counts nothing -- it
+// owns no tokenizer and no template, and a route that counted rows its own way would admit a job on a
+// sequence the family never builds.
+struct RenderedPrompt {
+    std::string rendered;
+    std::vector<int> ids;
+    std::size_t drop_rows = 0;
+
+    // The rows the joint sequence actually carries.
+    [[nodiscard]] std::size_t tokens() const noexcept { return ids.size() - drop_rows; }
+};
+
 // What one request asks the family to prepare: the canvas, the schedule length, the guidance, the
 // seed, the reference planes, and the rendered conditioning the host half produced for it. The two
 // paths are the operator's (--image-artifact, --image-text-processor): a family binds the artifact it
@@ -76,9 +94,35 @@ struct PreparedJobRequest {
     std::vector<std::uint16_t> init_latent;
     std::vector<float> timesteps;
     std::vector<float> sigmas;
-    std::vector<PreparedReference> references;
+    // The reference planes, owned IMMUTABLY at this boundary and shared from it. The canvas walk
+    // prepares the same picture at every rung, and a PreparedJob is a copy of this request, so planes
+    // held by value would be deep-copied per rung: a 1024x1024 reference is 4 MB of channel-major
+    // float plus 3 MB of composited RGB per copy, and the walk runs a dozen rungs. A handle is the
+    // whole of what a copy moves, and the planes are frozen the moment the request is built -- the
+    // family reads them host-side (the reference accounting) and device-side (the VAE encode, the
+    // vision tower) and writes through none of it. Null is "no references", and the accessor below is
+    // how a reader that names no edit reads the same list.
+    std::shared_ptr<const std::vector<PreparedReference>> references;
+    // The rows each lane's rendered prompt carries after the family's own renderer dropped its system
+    // prefix. Rendering is the family's host work (its tokenizer, its chat template), so a caller that
+    // asks the family to prepare a job names the prompt and the family counts the rows itself; these
+    // fields ARE that count, for a caller that already rendered -- the suite that qualifies the price
+    // and the joint ceiling writes them, which is what lets both be graded without a processor. A
+    // family takes the row count from nowhere else: the serving layer owns no tokenizer, and a route
+    // that counted conditioning its own way admits a job on a sequence the family never builds.
+    std::uint32_t prompt_rows = 0;
+    std::uint32_t negative_prompt_rows = 0;
     std::string artifact_path;
     std::string processor_path;
+
+    // The planes this request carries, for a reader that asks no question about ownership: a job with
+    // no edit reads the one empty list every such job shares, so a consumer writes its loop once and
+    // never dereferences a null handle. The list is the caller's, shared and const: nothing may be
+    // added to, resized or written through it after the request is built.
+    [[nodiscard]] const std::vector<PreparedReference>& referenced_planes() const noexcept {
+        static const std::vector<PreparedReference> k_no_references{};
+        return references != nullptr ? *references : k_no_references;
+    }
 };
 
 // What one artifact declares, read host-side by the model layer's own loaders (bind_dit, bind_image_vae,
@@ -106,6 +150,12 @@ struct PreparedJob {
     infernix::models::qwen_image::VisionLaneDims vision{};
     infernix::models::qwen_image::VaeTopology vae{};
     infernix::models::qwen_image::ResidentLedger resident{};
+
+    // The two renders the host step produced, kept for the device step: the tower forwards exactly the
+    // ids that were counted, so the sequence the job is priced on and the sequence it runs are one
+    // render. Empty for a caller that supplied the rows and the conditioning itself.
+    RenderedPrompt prompt;
+    RenderedPrompt negative_prompt;
 
     // The job's numeric inputs, in the plain form the execute adapter hands the pipeline.
     std::vector<std::uint16_t> prompt_embeds;
@@ -142,44 +192,6 @@ struct FinishedPicture {
     std::vector<std::uint8_t> rgba;
     std::uint32_t width  = 0;
     std::uint32_t height = 0;
-};
-
-// steady_clock::now() as nanoseconds since the epoch, the unit `last_progress` carries.
-[[nodiscard]] inline long long progress_clock_now() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
-// The live progress state of one running job. The job thread is its only writer (the pipeline's step
-// hook); the caller's watchdog is a lock-free reader that raises `stalled`. The family's execute
-// adapter reports the pipeline's units through it, and the pipeline's loop throws at the next step
-// boundary once a stall is set, which is the only point where unwinding is safe.
-struct ImageJobProgress {
-    // -1 until the pipeline reports its first step; then a monotone 0-100.
-    std::atomic<int> percent{-1};
-    // progress_clock_now(), re-stamped by every advance().
-    std::atomic<long long> last_progress{progress_clock_now()};
-    std::atomic<bool> stalled{false};
-    // The gate on the watchdog: the span before the first DiT step is not a span whose silence means
-    // a wedged draw (the job may be uploading weights), so the watchdog measures only from arm(),
-    // which the pipeline calls as it enters the loop. Sticky in both directions.
-    std::atomic<bool> armed{false};
-
-    // Begins the monitored phase: stamps the clock and lets the watchdog measure this job.
-    void arm(long long at_ns = progress_clock_now()) {
-        last_progress.store(at_ns, std::memory_order_relaxed);
-        armed.store(true, std::memory_order_relaxed);
-    }
-
-    // Records one step. False once the watchdog has flagged the job: the pipeline hook then throws
-    // rather than continuing a wedged generation. An unchanged integer percent is still liveness, so
-    // every step re-stamps the clock.
-    bool advance(int pct, long long at_ns = progress_clock_now()) {
-        percent.store(pct, std::memory_order_relaxed);
-        last_progress.store(at_ns, std::memory_order_relaxed);
-        return !stalled.load(std::memory_order_relaxed);
-    }
 };
 
 } // namespace infernix::image

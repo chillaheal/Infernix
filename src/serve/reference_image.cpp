@@ -2,9 +2,12 @@
 
 #include "media/decode/decode.h"
 #include "media/decode/png_decode.h"
-// The plan's own charge for the vision lane: the plane produced below is what run_vision_tower is handed,
-// and it is billed for a fixed worst legal reference (see the refusal beside the aspect gate).
-#include "models/qwen_image/image_device_need.h"
+// The family's contract, for the two numbers the vision lane is priced for: the patch side a reference
+// plane is gridded in, and the ceiling over the plane the lane is billed up to (see the refusal beside the
+// aspect gate). The serving layer decodes and snaps the plane, so it is the serving layer that has to
+// refuse one no admission decision took -- and the contract is the only honest source for those two, and
+// the only one a serving file can name without naming a model.
+#include "infernix/image/family.h"
 #include "serve/openai_images.h"
 
 #include <algorithm>
@@ -16,8 +19,6 @@
 #include <string>
 
 namespace infernix::serve {
-
-namespace qi = models::qwen_image;
 
 namespace {
 
@@ -83,7 +84,7 @@ namespace {
 // applies to both the vision copy and the VAE copy
 // (docs/superpowers/specs/2026-10-31-image-edit-lanczos-resize-design.md). Everything below is a
 // transcription of Pillow 12.3.0 -- src/libImaging/Resample.c, src/PIL/Image.py, and the RGBa
-// conversions in src/libImaging/Convert.c -- and tests/models/qwen_image/test_image_resize.cpp
+// conversions in src/libImaging/Convert.c -- and the shipped family's resize gate
 // grades it against Pillow's own output, byte for byte. Do not "simplify" any line here: each one
 // is the reason a golden pixel matches.
 // ---------------------------------------------------------------------------
@@ -327,8 +328,16 @@ std::vector<std::uint8_t> composite_rgba_over_white(const std::uint8_t* rgba, st
     return out;
 }
 
-ReferencePlanes prepare_reference_planes(const std::string& payload,
-                                         std::uint32_t spatial_downscale) {
+namespace {
+
+// The one implementation. `spatial_downscale` is the pixels-per-latent-row the plane is snapped with, and
+// the two patch terms are the family's vision lane: the patch side the plane is gridded in and the ceiling
+// over the plane the lane is billed up to. A caller that names no family passes 0 for both, which asks the
+// geometry and leaves the plane ceiling to the device step's own fail-closed guard.
+[[nodiscard]] ReferencePlanes prepare_planes(const std::string& payload,
+                                             std::uint32_t spatial_downscale,
+                                             std::uint32_t vision_patch_px,
+                                             std::uint32_t maximum_reference_patches) {
     std::vector<std::uint8_t> bytes = base64_decode(payload);
     if (bytes.size() > kMaximumImageInputBytes) {
         throw std::invalid_argument("the decoded reference image exceeds the size limit");
@@ -369,32 +378,34 @@ ReferencePlanes prepare_reference_planes(const std::string& payload,
         throw std::invalid_argument("the reference image aspect ratio is too extreme");
     }
 
-    // The sibling of that gate, at the other end of the snap. This plane is what the vision tower is
-    // later handed as a {1, target_h/16, target_w/16} patch grid, and the image VRAM ledger bills that
-    // lane for the plane this route DECLARES -- the widest of the job's references, stamped from these very
-    // planes at src/serve/image_generation_service.cpp -- with qi::kVisionWorstReferencePatches (derived
-    // beside the charge in models/qwen_image/image_device_need.h) as the CEILING over it, because the
-    // serving layer has to price the job and yield the LLM's VRAM before anything runs. A plane above that
-    // number therefore has live device
-    // bytes no admission decision took, and run_vision_tower refuses it -- but a std::runtime_error from
-    // the model layer is not an ApiException, so handle_images never sees it and the client gets a 500.
+    // The sibling of that gate, at the other end of the snap. This plane is what the family's vision
+    // encoder is later handed, as a grid of `vision_patch_px`-sided patches, and the image VRAM ledger
+    // bills that lane for the plane this route DECLARES -- the widest of the job's references, stamped from
+    // these very planes at src/serve/image_generation_service.cpp -- up to a CEILING,
+    // `maximum_reference_patches`, which the family derives beside the charge itself. The serving layer
+    // has to price the job and yield the LLM's VRAM before anything runs, so a plane above that number has
+    // live device bytes no admission decision took: the family's encoder refuses it, but a model-layer
+    // runtime_error is not an ApiException, so handle_images never sees it and the client gets a 500.
     // Refusing here, where the route still owns the geometry and the answer is still the serve's to write,
-    // is what makes that mismatch the documented 400 it should be; the model-layer guard stays as the
-    // fail-closed backstop for any other caller. Both sides are multiples of the 32-grid, so the division
+    // is what makes that mismatch the documented 400 it should be; the family's own guard stays as the
+    // fail-closed backstop for any other caller. Both sides are multiples of the snap grid, so the division
     // is exact and EQUALITY IS SERVED: the widest aspect the gate above admits snaps to 65536x32, which is
-    // precisely the billed worst plane and must paint, not refuse.
-    const std::uint64_t reference_patches =
-        (static_cast<std::uint64_t>(target_w) / qi::kVisionPatchSidePx) *
-        (static_cast<std::uint64_t>(target_h) / qi::kVisionPatchSidePx);
-    if (reference_patches > qi::kVisionWorstReferencePatches) {
-        throw std::invalid_argument(
-            "the reference image snaps to " + std::to_string(target_w) + "x" + std::to_string(target_h) +
-            " = " + std::to_string(reference_patches) + " vision patches, more than the " +
-            std::to_string(qi::kVisionWorstReferencePatches) +
-            ", the ceiling the image VRAM ledger charges the vision tower up to; the route's own aspect "
-            "gate normally keeps a reference inside that plane, so this "
-            "is the reference snap and the ledger's derivation disagreeing -- not something cropping the "
-            "picture fixes");
+    // precisely the billed worst plane and must paint, not refuse. A caller that named no family (0 below)
+    // skips this: it has no priced lane to disagree with.
+    if (vision_patch_px != 0U && maximum_reference_patches != 0U) {
+        const std::uint64_t reference_patches =
+            (static_cast<std::uint64_t>(target_w) / vision_patch_px) *
+            (static_cast<std::uint64_t>(target_h) / vision_patch_px);
+        if (reference_patches > maximum_reference_patches) {
+            throw std::invalid_argument(
+                "the reference image snaps to " + std::to_string(target_w) + "x" +
+                std::to_string(target_h) + " = " + std::to_string(reference_patches) +
+                " vision patches, more than the " + std::to_string(maximum_reference_patches) +
+                ", the ceiling the image VRAM ledger charges the vision tower up to; the route's own aspect "
+                "gate normally keeps a reference inside that plane, so this "
+                "is the reference snap and the ledger's derivation disagreeing -- not something cropping "
+                "the picture fixes");
+        }
     }
 
     std::vector<std::uint8_t> resized;
@@ -419,6 +430,26 @@ ReferencePlanes prepare_reference_planes(const std::string& payload,
     out.vision.width_px  = out.vae.width_px;
     out.vision.rgb       = composite_rgba_over_white(resized.data(), pixels);
     return out;
+}
+
+} // namespace
+
+// The route's entry: the plane is snapped on the family's grid and charged against the family's vision
+// lane, both read off the ONE contract object the service was built over -- the same object the parsers
+// validate on, the capability document publishes and the admission prices with.
+ReferencePlanes prepare_reference_planes(const std::string& payload,
+                                         const infernix::image::FamilyConstants& family) {
+    return prepare_planes(payload, family.spatial_downscale, family.vision_patch_px,
+                          family.maximum_reference_patches);
+}
+
+// The artifact-driven entry, for a caller that reads its geometry off a live artifact's declared decoder
+// rather than off a selected family (the device-qualified behaviour gate, whose CUDA target cannot name a
+// family at all). It names the grid and no priced vision lane, so the plane ceiling is left to the
+// family's own guard inside the yield.
+ReferencePlanes prepare_reference_planes(const std::string& payload,
+                                         std::uint32_t spatial_downscale) {
+    return prepare_planes(payload, spatial_downscale, 0U, 0U);
 }
 
 ReferencePixels prepare_reference_image(const std::string& payload,

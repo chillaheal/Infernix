@@ -1,6 +1,6 @@
 // Step 8 (8D): the PRODUCTION raw-prompt tower route, end to end on device.
 //
-// Drives serve/image_text_tower.h's make_tower_prompt_embeds_provider -- the exact function
+// Drives infernix/image/text_tower.h's make_tower_prompt_embeds_provider -- the exact function
 // POST /v1/images/generations runs for a prompt STRING -- through its real surfaces: the processor's
 // compiled chat template + genuine VL tokenizer (8C host-qualified), the real FP8-v2 .infernix
 // artifact's streamed text tower (bind_text_encoder), and the FP8 RowScale embed_tokens dequantized
@@ -42,7 +42,7 @@
 // fully released). Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_QWENVL_PROCESSOR /
 // INFERNIX_IMAGE_ORACLE; returns 2 (runnable) with no CUDA device.
 
-#include "serve/image_text_tower.h"
+#include "infernix/image/text_tower.h"
 
 #include "artifact/binder.h"
 #include "artifact/reader.h"
@@ -70,7 +70,6 @@
 namespace qo  = qioracle;
 namespace qi  = infernix::models::qwen_image;
 namespace art = infernix::artifact;
-namespace sv  = infernix::serve;
 
 namespace {
 
@@ -120,7 +119,7 @@ bool file_exists(const std::string& path) {
 }
 
 // ---- artifact decode (the independent oracle's weight source) ----------------------------------------
-// Same plane semantics the production loader enforces (serve/image_text_tower.cpp dequantize):
+// Same plane semantics the production loader enforces (the family's tower module dequantize):
 // FP8 RowScale objects are [codes n*k e4m3][scales n BF16 at geometry.scale_offset], the value being
 // e4m3(byte & 0x7F) * +/-bf16(scale[row]).
 
@@ -354,8 +353,8 @@ int run() {
     std::printf("provider artifact=%s\n", art_env);
     // The route is two seams now: the renderer is host work the service runs BEFORE it probes the
     // yield, the provider takes its output and is the half that needs the yielded VRAM.
-    const auto renderer = sv::make_tower_prompt_renderer(proc_env);
-    const auto provider = sv::make_tower_prompt_embeds_provider(art_env);
+    const auto renderer = infernix::image::make_tower_prompt_renderer(proc_env);
+    const auto provider = infernix::image::make_tower_prompt_embeds_provider(art_env);
 
     art::Reader reader(art_env);
     art::Binder binder(reader);
@@ -385,7 +384,7 @@ int run() {
         const nlohmann::json manifest = nlohmann::json::parse(read_file(manifest_path));
         item.prompt       = manifest.at("prompt").get<std::string>();
         const long long manifest_drop = manifest.at("drop_idx").get<long long>();
-        const sv::TowerPrompt rendered = renderer(item.prompt);
+        const infernix::image::RenderedPrompt rendered = renderer(item.prompt);
         item.ids          = rendered.ids;
         item.drop         = rendered.drop_rows;
         qo::require(item.drop < item.ids.size(), "drop_rows >= ids");

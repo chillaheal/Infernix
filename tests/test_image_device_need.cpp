@@ -3134,8 +3134,8 @@ int main() {
         const auto prepared_pane = [&](std::uint32_t w, std::uint32_t h, const char* what) {
             std::pair<std::uint32_t, std::uint32_t> plane{0, 0};
             try {
-                const srv::ReferencePlanes planes = srv::prepare_reference_planes(
-                    reference(w, h), family_constants().spatial_downscale);
+                const srv::ReferencePlanes planes =
+                    srv::prepare_reference_planes(reference(w, h), family_constants());
                 plane = {planes.vae.width_px, planes.vae.height_px};
             } catch (const std::exception& error) {
                 ++failures;
@@ -3168,8 +3168,7 @@ int main() {
             // arm has no reachable input: the only legal way to meet it is the equality above.
             bool refused_by_the_route = false;
             try {
-                (void)srv::prepare_reference_planes(reference(4096, 1),
-                                                    family_constants().spatial_downscale);
+                (void)srv::prepare_reference_planes(reference(4096, 1), family_constants());
             } catch (const std::invalid_argument& error) {
                 refused_by_the_route = std::string(error.what()).find("aspect ratio is too extreme") !=
                                        std::string::npos;
@@ -3177,6 +3176,47 @@ int main() {
             }
             check(refused_by_the_route,
                   "a reference past the route's aspect gate is refused as a client error, not a 500");
+        }
+        {
+            // The ceiling arm of the SAME gate. The shipped family's aspect gate keeps every admitted
+            // reference inside the plane the ledger bills, so the over-the-ceiling arm has no reachable
+            // input under the shipped constants -- the equality case above is its boundary. The arm is
+            // still the code that answers a snap and a ledger that disagree, and a 400 is the answer it
+            // owes: the family's own encoder refuses that plane with a runtime_error that is not an
+            // ApiException, so the client would get a 500 for a picture it was allowed to name. Feed the
+            // route a family whose ceiling sits one patch below the plane it snaps (which is exactly what
+            // a family whose constants lag its encoder's charge is), and the certified square must come
+            // back refused by the route's own gate, by name and by number, as a client error. Removing
+            // the gate here makes this case paint, and the check fails.
+            infernix::image::FamilyConstants tight = family_constants();
+            tight.maximum_reference_patches = 4096U - 1U; // the square's plane is 64 x 64 patches
+            std::string ceiling_error;
+            bool served = true;
+            try {
+                (void)srv::prepare_reference_planes(reference(64, 64), tight);
+            } catch (const std::invalid_argument& error) {
+                served = false;
+                ceiling_error = error.what();
+            } catch (const std::exception&) {
+                ceiling_error = "not a client error";
+            }
+            check(!served,
+                  "a plane above the family's priced ceiling is refused by the route, not painted");
+            check(ceiling_error.find("1024x1024") != std::string::npos &&
+                      ceiling_error.find("4096 vision patches") != std::string::npos &&
+                      ceiling_error.find("more than the 4095") != std::string::npos,
+                  "the refusal names the plane, the charge and the ceiling it is priced up to");
+            // And the arm is a strict ceiling: the same square against the family that prices exactly
+            // that many patches paints, which is the boundary the shipped equality case rides.
+            tight.maximum_reference_patches = 4096U;
+            bool boundary_served = true;
+            try {
+                (void)srv::prepare_reference_planes(reference(64, 64), tight);
+            } catch (const std::exception& error) {
+                boundary_served = false;
+                std::printf("FAIL: the priced-ceiling equality reference refused: %s\n", error.what());
+            }
+            check(boundary_served, "a reference landing exactly on the priced ceiling is served");
         }
     }
 

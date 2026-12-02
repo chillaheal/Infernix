@@ -6,6 +6,14 @@ namespace spdlog {
 class logger;
 }
 
+// The lane's ONE family, owned below. Declared at global scope and NOT inside infernix::serve: a nested
+// `namespace infernix { ... }` opened within the serve namespace makes `infernix::X` name
+// `infernix::serve::infernix::X` for every header that is included after this one, and the serve headers
+// say `infernix::TokenId`, `infernix::ReasoningLoopAction` and friends.
+namespace infernix::image {
+struct ImageFamily;
+} // namespace infernix::image
+
 namespace infernix::serve {
 
 class GenerationService;
@@ -15,24 +23,31 @@ class ImageJobStore;
 class GeneratedImageRetention;
 struct ServeOptions;  // (it lives in serve/serve_options.h -- include it in the .cpp)
 
-// The startup of the image lane: the job store, the artifact's provider factories, the prompt
-// enhancer handle, the generation service, server.attach_images and the retention sweep all live in
-// this file (serve/image_startup.cpp), so an upstream change to apps/serve/main.cpp never has to
-// carry image text or image rules. main.cpp reaches the lane through the single typed call below;
-// there is no registry and no name-driven dispatch.
+using infernix::image::ImageFamily;
 
-// Owns what start_image_lane created. Destroyed by its owner after listen() returns, in the order
-// the members are declared -- that order is the shutdown contract (sweep stops, then the service,
-// then the store) and must not change.
+// The startup of the image lane: the job store, the family the operator named, the prompt enhancer
+// handle, the generation service, server.attach_images and the retention sweep all live in this file
+// (serve/image_startup.cpp), so an upstream change to apps/serve/main.cpp never has to carry image text
+// or image rules. main.cpp reaches the lane through the single typed call below; there is no registry and
+// no name-driven dispatch.
+
+// Owns what start_image_lane created. Destroyed by its owner after listen() returns, in the order the
+// members are declared -- that order is the shutdown contract (the family last, then the sweep, then the
+// service, then the store) and must not change.
 struct ImageLane {
+    // The family this process serves. FIRST, because the generation service holds a REFERENCE to it
+    // (its Dependencies::family -- the service publishes that one object's contract and runs that one
+    // object's three steps), and members die in reverse declaration order: declared first, the family is
+    // the last thing to go, so the reference the service reads can never be a dead one.
+    std::unique_ptr<infernix::image::ImageFamily> family;
     std::unique_ptr<ImageJobStore>            jobs;
     std::unique_ptr<ImageGenerationService>   service;
     std::unique_ptr<GeneratedImageRetention>  retention;
 
-    // Declared here and defined in the .cpp, where the three types above are complete: the lane owns
-    // their headers and main.cpp must not need them, and a unique_ptr can only destroy what it can
-    // see. An empty definition, so the contract above is still plain member order -- reverse
-    // declaration, which is retention, then the service, then the store.
+    // Declared here and defined in the .cpp, where the four types above are complete: the lane owns their
+    // headers and main.cpp must not need them, and a unique_ptr can only destroy what it can see. An
+    // empty definition, so the contract above is still plain member order -- reverse declaration, which
+    // is retention, then the service, then the store, then the family they all read.
     ~ImageLane();
 };
 
