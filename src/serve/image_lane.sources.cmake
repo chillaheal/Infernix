@@ -18,16 +18,23 @@
 # Relative paths resolve against this file's directory, which is src/serve, the same directory
 # add_library(infernix_serve ...) was written in.
 
+# The last two entries are the lane's serve-side files, which live in plugins/image/serve (their directory,
+# their CMakeLists.txt names where they compile and why): the one module the image lane attaches to the
+# server, and the chat tool's schema. Relative paths resolve against src/serve, so they carry the ../..
+# prefix; they are compiled into infernix_serve, not into infernix_image_plugin, because both are the wire
+# half of the serving library -- the module's handlers call the route parser, the base64 helper and the
+# request log that live in infernix_serve, and a plugin target that named them would need infernix_serve
+# back, which is a dependency cycle. The same file list is what an OFF build compiles out.
 target_sources(infernix_serve PRIVATE
   image_job_store.cpp
   openai_images.cpp
   reference_image.cpp
   openai_images_http.cpp
-  chat_image_tool.cpp
+  ../../plugins/image/serve/chat_image_tool.cpp
   image_generation_service.cpp
   prompt_enhancer.cpp
   image_serve_options.cpp
-  image_capabilities.cpp
+  ../../plugins/image/serve/image_module.cpp
   image_startup.cpp
   image_chat_hook.cpp
 )

@@ -1,5 +1,6 @@
 #include "serve/image_startup.h"
 
+#include "image/serve/image_module.h"
 #include "infernix/image/family.h"
 #include "serve/generation_service.h"
 #include "serve/http_server.h"
@@ -20,11 +21,29 @@ namespace infernix::serve {
 std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationService& service,
                                             const ServeOptions& options,
                                             const std::shared_ptr<spdlog::logger>& logger) {
-    // The lane's own early return, and the only one: with no image artifact this process draws no
-    // picture, so nothing below is created, no route is attached and every picture request answers
-    // its documented 503 -- exactly what the inline code in main.cpp did. The `if` that follows is
-    // HEAD's line kept byte for byte and reads the very same option, so the two cannot disagree.
-    if (options.image_artifact_path.empty()) { return nullptr; }
+    // The lane's attachment is built FIRST, and every ON build gets one: the routes, the advertised model,
+    // the /health busy fields, the capability blocks and the chat tool belong to the lane, and they exist
+    // whether or not this process was given an artifact to draw with.
+    auto lane = std::make_unique<ImageLane>();
+
+    // The lane's own early return, and the only one: with no image artifact this process draws no picture,
+    // so nothing below is created -- the store, the enhancer, the service and the sweep stay unmade. The
+    // module is made, and it is the documented no-pipeline lane: the routes are registered and answer their
+    // 503, and nothing about a picture is advertised (plugins/image/serve/image_module.h keeps that whole
+    // list, and the OFF build's answer beside it). That is exactly what the inline code in main.cpp did.
+    // The `if` that follows is HEAD's line kept byte for byte and reads the very same option, so the two
+    // cannot disagree.
+    if (options.image_artifact_path.empty()) {
+        lane->module = std::make_unique<ImageModule>(options, server.request_log());
+        server.attach_image_module(*lane->module);
+        // The advertised id is read, not kept: this lane has no pipeline, so its register_routes answer is
+        // the empty string -- which is exactly the fact the line below states, and the reason /v1/models
+        // lists the chat model alone.
+        (void)lane->module->register_routes(server);
+        logger->info("no --image-artifact: the image lane is attached with no pipeline, so the picture "
+                     "routes answer image_generation_not_configured and no image model is advertised");
+        return lane;
+    }
 
         // The family is resolved before anything is constructed. The operator named it, the switch in
         // infernix/image/family.h is the only thing that hands one out, and an artifact this process
@@ -104,7 +123,13 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
                 infernix::serve::ImageGenerationService::Dependencies{
                     infernix::serve::make_engine_interlude_runner(service.engine()), *image_jobs,
                     *family_owner, std::move(enhancer), logger});
-            server.attach_images(*images);
+            // The module over the ONE family's service, attached once, and it is the module that registers
+            // this process's picture routes and hands back the id it advertises for them -- the artifact's
+            // own stem, which is the name a client sends as `model` and the name /v1/models lists.
+            lane->module = std::make_unique<ImageModule>(*images, options, server.request_log());
+            server.attach_image_module(*lane->module);
+            logger->info("image model {} serving the /v1/images routes",
+                         lane->module->register_routes(server));
             // A picture's URL is the only handle a chat reply hands out, so the file behind it is kept
             // for a stated number of days and then swept; 0 switches the cleanup off, and the server
             // keeps everything it ever drew.
@@ -115,8 +140,9 @@ std::unique_ptr<ImageLane> start_image_lane(HttpServer& server, GenerationServic
         }
     // The four handles move into the lane in the order ImageLane declares them, which is the destruction
     // contract: ImageLane dies reverse order, so the sweep stops, then the service goes, then the store it
-    // read, and the family every one of them read is the last thing standing.
-    auto lane = std::make_unique<ImageLane>();
+    // read, and the family every one of them read is the last thing standing. The module went in above,
+    // where it is declared -- first, so it is the last of the lane to go, and it reads the service the
+    // routes it registered draw through.
     lane->family    = std::move(family_owner);
     lane->jobs      = std::move(image_jobs);
     lane->service   = std::move(images);

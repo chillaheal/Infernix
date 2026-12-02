@@ -76,10 +76,14 @@ inline std::string_view image_family_names_for_help() noexcept { return "qwen-im
 // this contract to the request parsers, the capability document, the injected chat tool and the
 // generation service, so no request limit is a protocol literal on the surface they validate and publish
 // -- the numbers they enforce and the numbers a client reads are the same fields of the same object. The
-// chat tool's schema PROSE is a separate surface and is not that yet: src/serve/chat_image_tool.cpp
-// states its ranges as literal text ("a multiple of 32 in [32,2048]", "(W/16)x(H/16)", "2 to 100",
-// "1 to 20") and derives only the joint ceiling and the reference cap from this contract; deriving the
-// rest of it is the chat tool's own task, not settled by this file's claim. Defined in the
+// chat tool's schema is the fourth of those surfaces and is no exception to it: the tool's prose -- the
+// grid a side is a multiple of, the dimension range, the default canvas, the pixels per latent row, the
+// step range and its default, the guidance range and its off value, beside the joint-sequence ceiling and
+// the reference cap -- is substituted out of THIS struct, field by field, in
+// plugins/image/serve/chat_image_tool.cpp, so the schema the model reads can never advertise a limit the
+// parser refuses outside of, and no family number in it is a literal the artifact could outgrow. The one
+// figure the schema writes out is the largest edit measured to draw on this machine -- a measurement of a
+// finished run, not a limit anything enforces, and no field states it. Defined in the
 // family's own file over the one switch below: a contract is only ever reachable through a family the
 // operator named, and a family that was not named is never reached.
 [[nodiscard]] const FamilyConstants& family_constants_for(ImageFamilyKind kind) noexcept;

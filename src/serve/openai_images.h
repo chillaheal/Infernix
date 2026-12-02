@@ -99,9 +99,10 @@ inline constexpr std::string_view kImageArtifactRoutePrefix = "/v1/images/";
 // VALIDATE against: /v1/capabilities publishes the family's fields, the parsers enforce them, and the
 // two cannot drift because they read the same object. That is the whole of this module's share of the
 // image surface -- the request parsers, the canvas decision, the reference plane and the capability
-// blocks. Two neighbours are outside it and keep literals today: the chat tool's schema prose, which
-// states its ranges as text of its own and derives only the ceiling and the reference cap from the
-// contract (src/serve/chat_image_tool.cpp, its own task to finish), and the geometry the artifact
+// blocks, and the chat tool's schema, which substitutes every family number its prose advertises out of
+// the same struct (plugins/image/serve/chat_image_tool.cpp -- the grid, the ranges, the defaults, the
+// ceiling and the cap, so the tool the model reads and the parser that answers it state one contract).
+// One neighbour is outside that, and keeps literals by right: the geometry the artifact
 // answers (the ViT's patch side, the reference pipeline's own target area, the VAE's latent depth),
 // which is artifact-owned and stays where the artifact is read.
 inline constexpr std::size_t kMaximumImageInputBytes = 16ULL * 1024 * 1024;

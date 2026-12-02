@@ -92,3 +92,16 @@ infernix_add_test(infernix_image_family_selection_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../image/test_image_family_selection.cpp"
   LIBRARIES infernix_image_plugin)
 target_compile_features(infernix_image_family_selection_test PRIVATE cxx_std_23)
+
+# The lane's one attach point to the HTTP server, qualified as one object (plugins/image/serve/
+# image_module.{h,cpp}): the three routes it registers, the documented 503 of a process with no pipeline,
+# the busy fields /health carries, the model id /v1/models lists, the blocks /v1/capabilities publishes,
+# the tool a chat request is offered, the rounds a picture answer wants, and the URL that answer has to
+# quote. The configured lane drives a real ImageGenerationService over the fake family (the same seams the
+# service suite uses, tests/image/fake_family.h), whose prepare refuses the canvas, so no card is asked for
+# anything; the artifact's decoder geometry is read through the production reader, which returns
+# std::expected -- host code, compiled per target at C++23, the CUDA lane staying at C++20.
+infernix_add_test(infernix_image_module_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../image/test_image_module.cpp"
+  LIBRARIES infernix_serve infernix_qwen_image infernix_artifact infernix_image_plugin infernix::json)
+target_compile_features(infernix_image_module_test PRIVATE cxx_std_23)

@@ -294,10 +294,10 @@ enforced in code and what tests it.
 | `kMaximumImagePromptBytes` | 16384 bytes (16 KiB) per prompt, the WIRE's own bound: what one request may carry, not the model's joint-sequence bound | [`openai_images.h:103-111`](../../src/serve/openai_images.h) | same schema test |
 | `kMaximumImageInputBytes` | a reference image's decoded payload at most 16 MiB | [`openai_images.h:101`](../../src/serve/openai_images.h) | same schema test, plus the chat tool's refusal of an oversized attachment (`infernix_chat_image_tool_test`) |
 | `kImageArtifactRoutePrefix` | `/v1/images/`, the only route that serves a finished picture | [`openai_images.h:91`](../../src/serve/openai_images.h) | the artifact route's id-shape gate (`infernix_http_routes_test`, `infernix_image_generation_service_test`) |
-| `kMaximumChatImageGenerations` | 4 pictures per chat request; each costs a full interlude | [`chat_image_tool.h:35`](../../src/serve/chat_image_tool.h) | `infernix_chat_image_tool_test` |
-| `kMaximumChatImageRounds` | 8 internal rounds per chat request, so bad arguments end as an ordinary answer | [`chat_image_tool.h:166`](../../src/serve/chat_image_tool.h) | `infernix_chat_image_tool_test` |
+| `kMaximumChatImageGenerations` | 4 pictures per chat request; each costs a full interlude | [`chat_image_tool.h:35`](../../plugins/image/serve/chat_image_tool.h) | `infernix_chat_image_tool_test` |
+| `kMaximumChatImageRounds` | 8 internal rounds per chat request, so bad arguments end as an ordinary answer | [`chat_image_tool.h:166`](../../plugins/image/serve/chat_image_tool.h) | `infernix_chat_image_tool_test` |
 | `image_retention_days` (14, `0` = off) | how long a generated picture stays on disk, which is how long its delivered URL answers before it is `404` | [`serve_options.h:90`](../../src/serve/serve_options.h), swept by `GeneratedImageRetention` ([`image_generation_service.h`](../../src/serve/image_generation_service.h)) | `infernix_image_generation_service_test`: kept inside retention, swept past it, never a picture an unfinished job owns, never a file that is not an artifact id, nothing when the retention is off |
 
 The chat tool's `image` argument is not a new kind of input: it resolves in the chat layer to the route's
 existing base64 `image` field, so everything above already covers it
-([`chat_image_tool.cpp`](../../src/serve/chat_image_tool.cpp), `infernix_chat_image_tool_test`).
+([`chat_image_tool.cpp`](../../plugins/image/serve/chat_image_tool.cpp), `infernix_chat_image_tool_test`).

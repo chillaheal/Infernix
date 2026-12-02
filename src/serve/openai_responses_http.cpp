@@ -380,18 +380,18 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     }
 
     const std::uint64_t req_id = ++request_seq_;
-    // The lane's two reads of this process, which only a member of HttpServer can make: the attached
-    // pipeline and the one door a picture goes through. Everything they are used for -- the tool, the
-    // rounds, the witness line a chat draw is filed under -- is the lane's: serve/image_chat_hook.h.
-    auto hook = make_chat_image_hook(
-        *this, req, "openai_responses", req_id, options_,
-        ChatImageDoors{
-            [this] { return static_cast<void*>(images_); },
-            [this](const auto& image_request, std::string_view base, std::string_view source,
-                   std::string_view protocol, std::string correlation) {
-                return run_image_job(image_request, base, source, protocol, std::move(correlation));
-            }});
-    inject_chat_image_tool(hook, resolved.generation);
+    // The image lane, in the one pointer this server keeps of it: the tool, the rounds, the picture door,
+    // the witness a chat draw is filed under and the URL the answer has to quote are one class, attached
+    // once, in plugins/image/serve/image_module.h, reached through serve/image_chat_hook.h one call per
+    // site, each with this request's own artifact prefix, route label and request id. Null is the lane's
+    // answer that this process draws no picture.
+    ImageModule* const image = image_;
+    // The prefix a picture's URL is built from, read off this request's own Host so the address resolves
+    // for the client that asked. Taken once, here, because a streaming provider runs after this handler has
+    // returned and no longer has the request to read it from.
+    const std::string picture_url_base = artifact_url_base(req, options_);
+    const std::string picture_correlation = std::to_string(req_id);
+    inject_chat_image_tool(image, resolved.generation);
     const RequestLogMetadata metadata{
         .http_request_id                   = res.get_header_value("x-request-id"),
         .response_id                       = id,
@@ -454,7 +454,7 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     const bool tool_search_continues =
         request.prompt.tool_search && request.prompt.tool_search->server;
     if (tool_search_continues) {
-        if (chat_image_replay_needed(hook)) {
+        if (chat_image_replay_needed(image)) {
             rounds.continuation = resolved.generation;
         } else {
             rounds.continuation = std::move(resolved.generation);
@@ -462,7 +462,7 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     }
     // The prompt is submitted, so its text is dead weight — unless a picture round has to re-render
     // this conversation, which needs the turns back.
-    if (!chat_image_replay_needed(hook)) { resolved.generation.messages.clear(); }
+    if (!chat_image_replay_needed(image)) { resolved.generation.messages.clear(); }
 
     if (!request.stream) {
         const std::function<bool()> cancelled = [&req] { return client_disconnected(req); };
@@ -470,9 +470,9 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
             run_openai_response(*service_, request, rounds, prepared, nullptr, cancelled,
                                 continuation_preparer(cancelled), {},
                                 [](std::size_t) { return new_openai_response_item_id("tsc"); });
-            if (chat_image_round_needed(hook, rounds.final_outcome)) {
+            if (chat_image_round_needed(image, rounds.final_outcome)) {
                 auto pictures = run_chat_image_rounds(
-                    *hook, resolved.generation, std::move(rounds.final_outcome),
+                    image, resolved.generation, std::move(rounds.final_outcome),
                     [&] {
                         // A new round takes over this request's generation, and with it the lifetime
                         // that keeps media alive until the response is written.
@@ -482,10 +482,11 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
                                                      [&req] { return client_disconnected(req); });
                         return service_->run(prepared, nullptr,
                                              [&req] { return client_disconnected(req); });
-                    });
+                    },
+                    picture_url_base, "openai_responses", picture_correlation);
                 rounds.final_outcome       = std::move(pictures.answer);
-                rounds.final_outcome.text += chat_image_missing_url_suffix(
-                    *hook, rounds.final_outcome.text, pictures.urls);
+                rounds.final_outcome.text +=
+                    chat_image_missing_url_suffix(image, rounds.final_outcome.text, pictures);
             }
         } catch (const ApiException& exception) {
             const ApiError error = responses_error(exception.error());
@@ -588,7 +589,7 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, id, lifecycle, generation, hook,
+            [this, stream, id, lifecycle, generation, image, picture_url_base, picture_correlation,
              make_observation, search_request,
              continuation_preparer](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
@@ -690,7 +691,7 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
                                         protocol_failure_detail;
                         return send_failed(error);
                     }
-                    if (chat_image_round_needed(hook, stream->rounds.final_outcome)) {
+                    if (chat_image_round_needed(image, stream->rounds.final_outcome)) {
                         // The lane says what the silence while a picture is drawn carries on the wire.
                         // A picture round streams nothing of its own:
                         // its deltas would open a second reasoning/text item inside the response
@@ -701,12 +702,12 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
                         // (serve/image_job_progress.h, armed by the family's device step).
                         HeartbeatTicker ticker(
                             transport,
-                            [&hook]() -> std::string { return chat_image_progress_note(*hook); },
-                            [&hook]() -> std::shared_ptr<ImageJobProgress> {
-                                return chat_image_watch_progress(*hook);
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
                             });
                         auto pictures = run_chat_image_rounds(
-                            *hook, *generation, std::move(stream->rounds.final_outcome),
+                            image, *generation, std::move(stream->rounds.final_outcome),
                             [&] {
                                 stream->prepared = service_->prepare(
                                     *generation, GenerationConsumerMode::Streaming,
@@ -714,10 +715,11 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
                                 StreamSink quiet;
                                 quiet.is_cancelled = [&] { return transport.poll(); };
                                 return service_->run(stream->prepared, &quiet);
-                            });
+                            },
+                            picture_url_base, "openai_responses", picture_correlation);
                         stream->rounds.final_outcome       = std::move(pictures.answer);
                         stream->rounds.final_outcome.text += chat_image_missing_url_suffix(
-                            *hook, stream->rounds.final_outcome.text, pictures.urls);
+                            image, stream->rounds.final_outcome.text, pictures);
                     }
                 } catch (const ClientDisconnected&) {
                     lifecycle->failure(

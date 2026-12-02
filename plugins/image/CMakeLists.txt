@@ -13,8 +13,17 @@ add_library(infernix_image_plugin STATIC
   families/qwen_image_2_1.cpp
   families/qwen_image_2_1_tower.cpp
 )
+# ${PROJECT_SOURCE_DIR}/plugins is on the PUBLIC list because the lane's serve-side headers are written
+# against it: serve/image_chat_hook.h and the chat handlers include "image/serve/chat_image_tool.h", and
+# the module the server attaches is "image/serve/image_module.h". Those two files -- the chat tool's schema
+# and the one module -- live in serve/ beside this directory's families/ and are compiled into
+# infernix_serve, through the two entries src/serve/image_lane.sources.cmake names with a ../../plugins
+# prefix: both are the wire half of the serving library (the module's handlers call the route parser, the
+# base64 helper and the request log that live there), so a target of our own that named them would need
+# infernix_serve back. The include path is what lets the serving code reach them by their lane-relative
+# name, and src/serve/CMakeLists.txt puts it on the plain server's path too, for the OFF twin.
 target_include_directories(infernix_image_plugin
-  PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src
+  PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/plugins
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # infernix_model_runtime is the Qwen3-VL tokenizer and the compiled chat template the family renders its
 # prompt with (src/models/qwen3_5/frontend): rendering is the family's host work -- the serving layer

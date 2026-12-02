@@ -1,26 +1,155 @@
-#include "serve/image_capabilities.h"
+// The image lane's one attachment to the HTTP server: what it registers, what the server advertises
+// because the lane is attached, and what a chat request is offered because it is. The two image route
+// handlers are the lane's too and live beside it, in src/serve/openai_images_http.cpp, with the wire
+// parsing they read; the service, the store and the family are built over in src/serve/image_startup.cpp,
+// which is also the only place this class is constructed. The capability blocks below were the server's own
+// text until the lane owned them: they are copied from it byte for byte, literals and comments alike,
+// because the comments are the reason each string says what it says -- which is what the capabilities seam
+// check (image-edit/_p43_verify_caps_seam.py) compares, and the file it must now read is this one.
+#include "image/serve/image_module.h"
 
+#include "infernix/image/family.h"
 #include "infernix/ops/image_joint_limits.h"
-#include "serve/chat_image_tool.h"
 #include "serve/image_generation_service.h"
+#include "serve/openai_common.h"
 #include "serve/openai_images.h"
+#include "serve/request_log.h"
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
 
 namespace infernix::serve {
 
-void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options,
-                            std::string_view image_model_id,
-                            const infernix::image::FamilyConstants& constants) {
-    // The document's own type, named the way make_capabilities_json names it (http_server.cpp:660).
-    // Everything below this line, up to the four keys this function adds at the end, is copied byte
-    // for byte out of that function -- literals and comments alike, because the comments are the
-    // reason each string says what it says. _p43_verify_caps_seam.py re-checks the copy against
-    // HEAD's file line by line.
+namespace {
+
+// Where the chat tool's pictures are filed in the operator's request log. The images route files its own
+// draws under "images_route"; every picture a chat request asked for is filed under this source on all
+// three protocols, with the handler's own route label beside it -- the pair is what lets one log say which
+// door a draw came in by. One constant, in the lane that runs both doors, so the three protocol handlers
+// cannot write it three ways.
+constexpr std::string_view kChatImageToolWitnessSource = "chat_tool";
+
+} // namespace
+
+ImageModule::ImageModule(ImageGenerationService& service, const ServeOptions& options,
+                         JsonlRequestLog& request_log)
+    : service_(&service), options_(options), request_log_(request_log) {}
+
+// The lane with no pipeline: built on purpose, by src/serve/image_startup.cpp, on every ON build that was
+// given no --image-artifact. Its routes answer the documented 503 and its document reports the image
+// surface as absent, which is the advertised behaviour of a process that cannot draw.
+ImageModule::ImageModule(const ServeOptions& options, JsonlRequestLog& request_log)
+    : service_(nullptr), options_(options), request_log_(request_log) {}
+
+ImageModule::~ImageModule() = default;
+
+bool ImageModule::draws_pictures() const noexcept {
+    return service_ != nullptr && service_->is_configured();
+}
+
+std::string ImageModule::advertised_model_id() const {
+    if (!draws_pictures()) { return {}; }
+    return image_model_id_from_artifact(options_.image_artifact_path);
+}
+
+const infernix::image::FamilyConstants& ImageModule::family_constants() const noexcept {
+    // The contract of the family this lane draws by. A lane with no pipeline has no family -- and every
+    // reader of this is behind a gate that asks whether the lane draws first, because a parser handed a
+    // contract of zeros would take a side of 0 through a [0, 0] range and then modulo a grid of 0.
+    static const infernix::image::FamilyConstants k_no_family{};
+    return service_ != nullptr ? service_->family_constants() : k_no_family;
+}
+
+std::string ImageModule::register_routes(HttpServer& server) {
+    server.add_post_route(api_route_pattern("/images/generations"),
+                          [&server, this](const httplib::Request& req, httplib::Response& res) {
+                              handle_images(req, res, /*require_reference=*/false,
+                                            server.public_model_id());
+                          });
+    // The OpenAI images/edits name, honored: same fields, and a reference that must be there. It
+    // is a route of its own rather than a flag on generations because that is what makes forgetting
+    // the picture a refusal instead of a text-to-image surprise.
+    server.add_post_route(api_route_pattern("/images/edits"),
+                          [&server, this](const httplib::Request& req, httplib::Response& res) {
+                              handle_images(req, res, /*require_reference=*/true,
+                                            server.public_model_id());
+                          });
+    // The finished picture, addressed by the artifact id the generation returned. The id is validated
+    // against its stored shape before any path is built, so a request cannot name a file.
+    server.add_get_route(api_route_pattern(R"(/images/([^/]+))"),
+                         [this](const httplib::Request& req, httplib::Response& res) {
+                             handle_image_artifact(req, res);
+                         });
+    return advertised_model_id();
+}
+
+void ImageModule::decorate_chat_request(GenerationRequest& request) const {
+    if (!draws_pictures()) { return; }
+    append_chat_image_tool(request, true, family_constants());
+}
+
+bool ImageModule::wants_image_round(const GenerationOutcome& outcome) const noexcept {
+    return draws_pictures() && outcome_is_chat_image_tool_round(outcome);
+}
+
+ChatImageRounds ImageModule::run_image_rounds(
+    GenerationRequest& request, GenerationOutcome answer,
+    const std::function<GenerationOutcome()>& run_next_answer, std::string_view url_base,
+    std::string_view protocol, std::string correlation) const {
+    const ChatImageGenerator make_picture = [this, url_base, protocol,
+                                             correlation](const OpenAIImagesRequest& image_request) {
+        return run_image_job(image_request, url_base, kChatImageToolWitnessSource, protocol,
+                             correlation);
+    };
+    return run_chat_image_rounds(request, std::move(answer), advertised_model_id(),
+                                 family_constants(), url_base, unix_time_now(), make_picture,
+                                 run_next_answer);
+}
+
+std::string ImageModule::missing_url_suffix(const std::string& text,
+                                            const ChatImageRounds& rounds) const {
+    return missing_image_url_suffix(text, rounds.urls);
+}
+
+std::string ImageModule::progress_note() const {
+    if (service_ == nullptr) { return {}; }
+    const auto progress = service_->last_job_progress();
+    if (progress == nullptr) { return {}; }
+    const int percent = progress->percent.load(std::memory_order_relaxed);
+    if (percent < 0) { return {}; }
+    return ": image " + std::to_string(percent) + "%\n\n";
+}
+
+std::shared_ptr<infernix::image::ImageJobProgress> ImageModule::watch_progress() const {
+    if (service_ == nullptr) { return nullptr; }
+    return service_->last_job_progress();
+}
+
+void ImageModule::append_health_fields(nlohmann::json& body) const {
+    if (service_ == nullptr) { return; }
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    body["image_jobs"] = {{"in_flight", service_->in_flight_jobs()},
+                          {"oldest_age_seconds",
+                           service_->oldest_in_flight_age_seconds(static_cast<std::int64_t>(now))}};
+}
+
+ImageCapabilities ImageModule::capabilities_block() const {
+    return capabilities_from(options_, advertised_model_id(), family_constants());
+}
+
+ImageCapabilities ImageModule::capabilities_from(
+    const ServeOptions& options, std::string_view image_model_id,
+    const infernix::image::FamilyConstants& constants) {
+    // The document's own type, named the way make_capabilities_json names it.
     using Json = nlohmann::json;
     // The contract's geometry, in the shape the prose that restates a rule writes it in: the grid a
     // side is snapped to, and the pixels per latent row that make a canvas cost (W/16)x(H/16) tokens.
@@ -466,11 +595,13 @@ void add_image_capabilities(nlohmann::json& payload, const ServeOptions& options
     // Both blocks always join the document, under the two names it has always published them by: a
     // null block is the lane's own way of reporting a process with no image model, so a client that
     // reads only this document still learns which routes exist and which answers 503. The endpoints
-    // table is upstream's and keeps its three keys; the lane adds exactly these two.
-    payload["image_generation"] = std::move(image);
-    payload["image_edit"] = std::move(edit);
-    payload["endpoints"]["images_generations"] = "/v1/images/generations";
-    payload["endpoints"]["images_edits"] = "/v1/images/edits";
+    // table is upstream's and keeps its three keys; the two images names that ride beside these blocks
+    // are added by make_capabilities_json, from lane_present, so the lane authors the picture half of
+    // the document and nothing else.
+    return ImageCapabilities{.lane_present     = true,
+                             .model_id         = std::string(image_model_id),
+                             .image_generation = std::move(image),
+                             .image_edit       = std::move(edit)};
 }
 
 } // namespace infernix::serve

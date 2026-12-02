@@ -1,4 +1,4 @@
-#include "serve/chat_image_tool.h"
+#include "image/serve/chat_image_tool.h"
 
 #include "infernix/ops/image_joint_limits.h"
 #include "product/media_acquire/source.h"
@@ -21,12 +21,12 @@ constexpr std::string_view kChatImageToolSchema = R"JSON({
   "type": "object",
   "properties": {
     "prompt": {"type": "string", "description": "What to draw: subject, style, lighting, composition."},
-    "size": {"type": "string", "description": "WIDTHxHEIGHT, each a multiple of 32 in [32,2048]. Default 768x768. The picture and the words share ONE attention sequence of at most %JOINT_CEILING% tokens: the canvas costs (W/16)x(H/16) of them, every attached reference costs triple its vision tokens, and your words cost their rows. So 2048x2048 only fits a text-to-picture draw with almost no words; with a reference attached it does not fit at all, and 1792x1792 is the largest edit measured to draw on this machine. An ask over the ceiling is refused before anything is drawn and the refusal names the largest canvas that fits this prompt -- ask that one. Give at most one of size, wh_ratio and ratio_follow."},
+    "size": {"type": "string", "description": "WIDTHxHEIGHT, each a multiple of %LATENT_GRID% in [%DIM_MIN%,%DIM_MAX%]. Default %DEFAULT_CANVAS%. The picture and the words share ONE attention sequence of at most %JOINT_CEILING% tokens: the canvas costs %TOKEN_CELL% of them, every attached reference costs triple its vision tokens, and your words cost their rows. So %DIM_MAX%x%DIM_MAX% only fits a text-to-picture draw with almost no words; with a reference attached it does not fit at all, and 1792x1792 is the largest edit measured to draw on this machine. An ask over the ceiling is refused before anything is drawn and the refusal names the largest canvas that fits this prompt -- ask that one. Give at most one of size, wh_ratio and ratio_follow."},
     "wh_ratio": {"type": "string", "description": "Aspect ratio \"W:H\" such as \"16:9\" or \"9:16\", drawn at the engine's working area instead of a fixed size. Give at most one of size, wh_ratio and ratio_follow."},
     "ratio_follow": {"type": "string", "description": "\"<image1>\" to draw on the reference picture's own aspect ratio. This is what an edit of a photo should usually do -- a portrait reference should not come back square. Give at most one of size, wh_ratio and ratio_follow; with a reference and none of the three, the canvas follows the reference."},
-    "steps": {"type": "integer", "description": "Denoise steps, 2 to 100. Default 40."},
+    "steps": {"type": "integer", "description": "Denoise steps, %STEPS_MIN% to %STEPS_MAX%. Default %STEPS_DEFAULT%."},
     "negative_prompt": {"type": "string", "description": "What must not appear. Only used when true_cfg_scale is above 1."},
-    "true_cfg_scale": {"type": "number", "description": "Guidance 1 to 20; 1 (default) runs one forward per step."},
+    "true_cfg_scale": {"type": "number", "description": "Guidance %CFG_MIN% to %CFG_MAX%; %CFG_MIN% (default) runs one forward per step."},
     "seed": {"type": "integer", "description": "Repeatable draw."},
     "prompt_enhance": {"type": "string", "description": "Ask this server to rewrite `prompt` with its image prompt enhancer before drawing. \"auto\" rewrites when the call carries a reference and the prompt does not already address it as <imageN>; \"true\" always rewrites and fails with image_prompt_enhancer_unavailable when no rewriter is running; \"false\" never rewrites. Absent means false. A short, ordinary-language instruction is what the enhancer expects -- a prompt you wrote out in full does not need it. The rewrite runs a second model before the draw, so the request takes longer. The booleans true and false are accepted for the same switch."},
     "image": {"type": "string", "description": "Draw from an existing picture instead of from nothing. Three forms only: a job id this server drew (\"img-...\"), the URL of a picture this server drew (\".../v1/images/img-...\"), or \"attachment:N\" for the Nth picture attached to this chat request, counted from zero. Not base64, and not a picture from another machine. To condition on several pictures at once, pass a JSON LIST of those same forms (up to %MAX_REFERENCES%): the instruction then addresses them as <image1>, <image2>, ... in the order given, so a swap names one as the canvas and one as the material source."}
@@ -34,13 +34,26 @@ constexpr std::string_view kChatImageToolSchema = R"JSON({
   "required": ["prompt"]
 })JSON";
 
-// The joint-sequence ceiling and the reference cap, written into the schema text above. The model
-// reads both numbers and the route enforces them, so each is substituted from the selected family's
-// contract rather than typed here: the schema can then never advertise a sequence an op would refuse,
-// a picture count the parser would refuse, -- or a limit belonging to a family this process does not
-// serve.
+// Every family number the schema above advertises, written into the text from the selected family's
+// contract. The model reads each one and the route's parser enforces it, so each is a field of the one
+// contract /v1/capabilities publishes and is read from that object: the schema can then never advertise
+// a grid the size gate snaps to a different way, a step range or guidance span a refusal refuses outside
+// of, a canvas default that is not the one a request with no size gets, a sequence an op would refuse, a
+// picture count the parser would refuse -- or any of a family this process does not serve. The one figure
+// that stays written out is the largest edit ever measured to draw on this machine: it is a measurement
+// of a finished run, not a limit anything enforces, and no contract field states it.
 constexpr std::string_view kJointCeilingPlaceholder = "%JOINT_CEILING%";
 constexpr std::string_view kMaximumReferencesPlaceholder = "%MAX_REFERENCES%";
+constexpr std::string_view kLatentGridPlaceholder = "%LATENT_GRID%";
+constexpr std::string_view kDimensionMinimumPlaceholder = "%DIM_MIN%";
+constexpr std::string_view kDimensionMaximumPlaceholder = "%DIM_MAX%";
+constexpr std::string_view kDefaultCanvasPlaceholder = "%DEFAULT_CANVAS%";
+constexpr std::string_view kTokenCellPlaceholder = "%TOKEN_CELL%";
+constexpr std::string_view kStepsMinimumPlaceholder = "%STEPS_MIN%";
+constexpr std::string_view kStepsMaximumPlaceholder = "%STEPS_MAX%";
+constexpr std::string_view kStepsDefaultPlaceholder = "%STEPS_DEFAULT%";
+constexpr std::string_view kCfgMinimumPlaceholder = "%CFG_MIN%";
+constexpr std::string_view kCfgMaximumPlaceholder = "%CFG_MAX%";
 
 void write_family_number(std::string& schema, std::string_view placeholder,
                          const std::string& number) {
@@ -52,10 +65,31 @@ void write_family_number(std::string& schema, std::string_view placeholder,
 
 [[nodiscard]] std::string chat_image_tool_schema(
     const infernix::image::FamilyConstants& constants) {
+    // The two spellings the contract's numbers take on the wire: a latent grid, from the one definition
+    // the size gate, the canvas, the reference plane and the device reservation all snap by, and a family
+    // double in the shape a client reads it -- so the schema and the refusal that names the same limit
+    // print the same digits.
+    const std::string downscale = std::to_string(constants.spatial_downscale);
     std::string schema{kChatImageToolSchema};
     write_family_number(schema, kJointCeilingPlaceholder, std::to_string(constants.joint_max_tokens));
     write_family_number(schema, kMaximumReferencesPlaceholder,
                         std::to_string(constants.maximum_references));
+    write_family_number(schema, kLatentGridPlaceholder,
+                        std::to_string(image_latent_grid_px(constants.spatial_downscale)));
+    write_family_number(schema, kDimensionMinimumPlaceholder,
+                        std::to_string(constants.minimum_dimension));
+    write_family_number(schema, kDimensionMaximumPlaceholder,
+                        std::to_string(constants.maximum_dimension));
+    write_family_number(schema, kDefaultCanvasPlaceholder,
+                        std::to_string(constants.default_width) + "x" +
+                            std::to_string(constants.default_height));
+    write_family_number(schema, kTokenCellPlaceholder,
+                        "(W/" + downscale + ")x(H/" + downscale + ")");
+    write_family_number(schema, kStepsMinimumPlaceholder, std::to_string(constants.minimum_steps));
+    write_family_number(schema, kStepsMaximumPlaceholder, std::to_string(constants.maximum_steps));
+    write_family_number(schema, kStepsDefaultPlaceholder, std::to_string(constants.default_steps));
+    write_family_number(schema, kCfgMinimumPlaceholder, image_limit_text(constants.minimum_cfg_scale));
+    write_family_number(schema, kCfgMaximumPlaceholder, image_limit_text(constants.maximum_cfg_scale));
     return schema;
 }
 

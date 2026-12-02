@@ -214,6 +214,18 @@ each block compiles out. The chat protocol handlers and renderers are NOT in thi
 lane through the `image_chat_hook.h` typed facade and are made OFF-safe by `image_chat_hook_null.cpp`, not
 by an `#ifdef`.
 
+**After Task 4, rows 1-5 are no longer `#ifdef`s in `src/serve/http_server.cpp`: the whole image surface of
+that file - the `/health` fields, the three route registrations, the advertised id, the two capability
+blocks and the artifact handler - is answered by the attached `ImageModule`
+(`plugins/image/serve/image_module.{h,cpp}`) through the same twin-file doors the handlers use, so the
+server carries no image `#ifdef` and no image text at all. One measured consequence of that, stated here
+because it is the only OFF answer that is not just an omission: an `OFF` build's `/v1/images/generations`,
+`/v1/images/edits` and `/v1/images/<id>` answers are the router's own **404**, not the lane's documented
+`503 image_generation_not_configured` - the route that gives the 503 is registered by the lane, and an `OFF`
+build has no lane. The `503` of an `INFERNIX_IMAGE=ON` serve started without `--image-artifact` is
+unchanged, and is measured in `infernix_image_module_test` and `infernix_http_routes_test`.
+(`plugins/image/serve/image_module.h` carries the whole list of what an `OFF` build lacks.)
+
 ---
 
 ## Ours-only lane files (pure re-adds)
@@ -305,14 +317,17 @@ it. `tools/port_lane.ps1` copies the union of these rows (plus each row's `compa
     hunks: 0
     anchors: make_chat_image_hook
     does: The typed facade the three handlers and three renderers call: the hook, the doors it is handed,
-      the rounds, the progress note, the attempts field and the hidden-call rule. A thin layer over
-      src/serve/chat_image_tool.{h,cpp}, which stays the tool's real owner.
+      the rounds, the progress note, the attempts field and the hidden-call rule, and since Task 4 the
+      server's three doors to the attached lane (the `/health` fields, the advertised id, the capability
+      blocks). A thin layer over plugins/image/serve/chat_image_tool.{h,cpp} and
+      plugins/image/serve/image_module.{h,cpp}, which stay the tool's and the surface's real owners; the
+      OFF twin is image_chat_hook_null.cpp.
 
-### src/serve/chat_image_tool.cpp
-    our path: src/serve/chat_image_tool.cpp
-    upstream path: src/serve/chat_image_tool.cpp
+### plugins/image/serve/chat_image_tool.cpp
+    our path: plugins/image/serve/chat_image_tool.cpp
+    upstream path: plugins/image/serve/chat_image_tool.cpp
     category: ours-only
-    companions: src/serve/chat_image_tool.h
+    companions: plugins/image/serve/chat_image_tool.h
     hunks: 0
     anchors: kChatImageToolSchema
     does: The server-executed generate_image tool itself: its schema, the caps on images and rounds, the

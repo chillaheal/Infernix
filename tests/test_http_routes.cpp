@@ -1,5 +1,6 @@
+#include "image/serve/chat_image_tool.h"
+#include "image/serve/image_module.h"
 #include "infernix/ops/image_joint_limits.h"
-#include "serve/chat_image_tool.h"
 #include "serve/http_server.h"
 #include "serve/image_generation_service.h"
 #include "serve/openai_images.h"
@@ -126,14 +127,25 @@ int main() {
         listener.join();
     }
 
-    // The capability advertisement is read off the options, so it can never promise a surface the
-    // process does not have.
-    // No image model, so no family and no image limits: the publisher is handed an all-zero contract it
-    // never reads, exactly as a server that attached no image service presents it.
+    // The capability advertisement is read off the options, so it can never promise a surface the process
+    // does not have, and the picture half of it is the lane's answer: the two documents below are the two
+    // answers a plain server gives, one per build.
+    #ifdef INFERNIX_IMAGE
+    // ON: every ON build attaches a lane (src/serve/image_startup.cpp), and a process started with no
+    // --image-artifact attaches the documented no-pipeline one -- no image model, so both blocks report
+    // themselves absent, while the routes it does register are still named. That is the plain document of
+    // this build, and it is the document the same process answers with.
     const Json plain = Json::parse(infernix::serve::make_capabilities_json(
-        options, "qwen3.8-27b", {}, infernix::image::FamilyConstants{}));
-    // With INFERNIX_IMAGE=OFF add_image_capabilities is compiled out, so the plain document simply
-    // carries no image_generation key; with the lane on, a no-pipeline server sets it to null. Accept both.
+        options, "qwen3.8-27b",
+        infernix::serve::ImageModule::capabilities_from(options, "",
+                                                       infernix::image::FamilyConstants{})));
+    #else
+    // OFF: nothing registers the picture routes, publishes an image block or names an image model, so the
+    // publisher is handed the lane's ABSENT answer (ImageCapabilities{}, lane_present false) and the
+    // document carries no image key at all.
+    const Json plain =
+        Json::parse(infernix::serve::make_capabilities_json(options, "qwen3.8-27b", {}));
+    #endif
     failures += check(plain.at("object") == "infernix.capabilities" &&
                           plain.at("chat_model") == "qwen3.8-27b" &&
                           (!plain.contains("image_generation") || plain.at("image_generation").is_null()),
@@ -152,7 +164,9 @@ int main() {
     infernix::serve::ServeOptions image_options;
     image_options.enable_vision = true;
     const Json configured = Json::parse(infernix::serve::make_capabilities_json(
-        image_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3", family));
+        image_options, "qwen3.8-27b",
+        infernix::serve::ImageModule::capabilities_from(image_options, "Qwen-Image-2.1-FP8-v3",
+                                                        family)));
     failures += check(configured.at("vision_input") == true &&
                           configured.at("image_generation").at("model") == "Qwen-Image-2.1-FP8-v3" &&
                           configured.at("image_generation").at("artifact_endpoint") ==
@@ -336,7 +350,9 @@ int main() {
     enhanced_options.enable_vision = true;
     enhanced_options.image_prompt_enhancer_url = "http://127.0.0.1:8899";
     const Json enhanced = Json::parse(infernix::serve::make_capabilities_json(
-        enhanced_options, "qwen3.8-27b", "Qwen-Image-2.1-FP8-v3", family));
+        enhanced_options, "qwen3.8-27b",
+        infernix::serve::ImageModule::capabilities_from(enhanced_options, "Qwen-Image-2.1-FP8-v3",
+                                                        family)));
     const Json enhancer = enhanced.at("image_edit").at("prompt_enhancer");
     failures += check(enhancer.at("available") == true &&
                           enhancer.at("when_true").get<std::string>()
@@ -502,7 +518,7 @@ int main() {
     // FIRST answer, before the body is parsed and before the model gate, and it is a function of nothing:
     // write_image_not_configured takes no request at all, so on such a process no body can be measured
     // against a contract. That is the regression pinned here. With no pipeline attached,
-    // HttpServer::family_constants() is an all-zero contract; a body that reached the parsers with it
+    // ImageModule::family_constants() is an all-zero contract; a body that reached the parsers with it
     // would take "size":"0x0" through the range [minimum_dimension, maximum_dimension] = [0, 0], which
     // admits a side of 0, and then take that side modulo image_latent_grid_px(0) = 0 -- an integer
     // division by zero in the server, caused by a client's body, in the one configuration whose

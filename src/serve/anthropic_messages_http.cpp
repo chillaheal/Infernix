@@ -195,18 +195,19 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
     AnthropicMessagesRequest& request = state->request;
 
     const std::uint64_t req_id = ++request_seq_;
-    // The lane's two reads of this process, which only a member of HttpServer can make: the attached
-    // pipeline and the one door a picture goes through. Everything they are used for -- the tool, the
-    // rounds, the witness line a chat draw is filed under -- is the lane's: serve/image_chat_hook.h.
-    auto hook = make_chat_image_hook(
-        *this, req, "anthropic_messages", req_id, options_,
-        ChatImageDoors{
-            [this] { return static_cast<void*>(images_); },
-            [this](const auto& image_request, std::string_view base, std::string_view source,
-                   std::string_view protocol, std::string correlation) {
-                return run_image_job(image_request, base, source, protocol, std::move(correlation));
-            }});
-    inject_chat_image_tool(hook, request.generation);
+    // The image lane, in the one pointer this server keeps of it. The tool this request is offered, the
+    // rounds a picture answer needs, the witness line a chat draw is filed under and the URL the answer
+    // has to quote are all the lane's -- one class, attached once, in plugins/image/serve/image_module.h --
+    // and this handler reaches them through serve/image_chat_hook.h, one call per site. Null is the lane's
+    // own answer that this process draws no picture, and every door gives it.
+    ImageModule* const image = image_;
+    // The prefix a picture's URL is built from, read off this request's own Host so the address resolves
+    // for the client that asked, and the id a chat draw's witness line is filed under. Taken once, here: a
+    // streaming provider runs after this handler has returned, and no longer has the request to read them
+    // from.
+    const std::string picture_url_base = artifact_url_base(req, options_);
+    const std::string picture_correlation = std::to_string(req_id);
+    inject_chat_image_tool(image, request.generation);
     RequestLogMetadata metadata{.http_request_id        = request_id,
                                 .model                  = request.model,
                                 .stream                 = request.stream,
@@ -275,9 +276,9 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                    [&](const GenerationOutcome& outcome) {
                                        return identify_anthropic_tool_calls(outcome, request.tool_searches);
                                    });
-            if (chat_image_round_needed(hook, state->final_outcome)) {
+            if (chat_image_round_needed(image, state->final_outcome)) {
                 auto pictures = run_chat_image_rounds(
-                    *hook, request.generation, std::move(state->final_outcome),
+                    image, request.generation, std::move(state->final_outcome),
                     [&] {
                         // A new round takes over this request's generation, and with it the lifetime
                         // that keeps media alive until the response is written.
@@ -286,10 +287,11 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                                      [&req] { return client_disconnected(req); });
                         return service_->run(prepared, nullptr,
                                              [&req] { return client_disconnected(req); });
-                    });
+                    },
+                    picture_url_base, "anthropic_messages", picture_correlation);
                 state->final_outcome       = std::move(pictures.answer);
                 state->final_outcome.text += chat_image_missing_url_suffix(
-                    *hook, state->final_outcome.text, pictures.urls);
+                    image, state->final_outcome.text, pictures);
                 // The segment's calls follow its generation, and any call the answer now carries is a
                 // client call.
                 state->final_calls   = identify_anthropic_tool_calls(state->final_outcome,
@@ -367,7 +369,7 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, encoder, lifecycle, state, hook,
+            [this, stream, encoder, lifecycle, state, image, picture_url_base, picture_correlation,
              make_observation,
              continuation_preparer](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
@@ -463,7 +465,7 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                         protocol_failure_detail;
                         return send_error(error);
                     }
-                    if (chat_image_round_needed(hook, state->final_outcome)) {
+                    if (chat_image_round_needed(image, state->final_outcome)) {
                         // The lane says what the silence while a picture is drawn carries on the wire.
                         // A picture round streams nothing of its own:
                         // its start would open a second message inside the streamed one, and its
@@ -473,12 +475,12 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                         // (serve/image_job_progress.h, armed by the family's device step).
                         HeartbeatTicker ticker(
                             transport,
-                            [&hook]() -> std::string { return chat_image_progress_note(*hook); },
-                            [&hook]() -> std::shared_ptr<ImageJobProgress> {
-                                return chat_image_watch_progress(*hook);
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
                             });
                         auto pictures = run_chat_image_rounds(
-                            *hook, state->request.generation, std::move(state->final_outcome),
+                            image, state->request.generation, std::move(state->final_outcome),
                             [&] {
                                 stream->prepared = service_->prepare(
                                     state->request.generation, GenerationConsumerMode::Streaming,
@@ -486,10 +488,11 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                 StreamSink quiet;
                                 quiet.is_cancelled = [&] { return transport.poll(); };
                                 return service_->run(stream->prepared, &quiet);
-                            });
+                            },
+                            picture_url_base, "anthropic_messages", picture_correlation);
                         state->final_outcome       = std::move(pictures.answer);
                         state->final_outcome.text += chat_image_missing_url_suffix(
-                            *hook, state->final_outcome.text, pictures.urls);
+                            image, state->final_outcome.text, pictures);
                         // The segment's calls follow its generation.
                         state->final_calls = encoder->identify_calls(state->final_outcome);
                         state->final_results = std::vector<std::optional<RequestJson>>(

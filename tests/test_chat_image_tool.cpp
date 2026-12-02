@@ -6,7 +6,7 @@
 // the handlers cannot check for themselves: the call this process runs for itself never reaches the
 // client on any of the three protocols, while the internal witness keeps it.
 // CHAT_IMAGE_TOOL_TEST: PASS
-#include "serve/chat_image_tool.h"
+#include "image/serve/chat_image_tool.h"
 #include "product/media_acquire/source.h"
 #include "serve/image_generation_service.h"
 
@@ -180,6 +180,63 @@ void test_injection() {
     GenerationRequest no_pipeline;
     append_chat_image_tool(no_pipeline, false, qwen_constants());
     check(no_pipeline.tools.empty(), "without an image pipeline nothing is injected");
+}
+
+// The schema's ranges are the FAMILY's numbers, not the tool's prose. Every limit the model is told to
+// stay inside here is a field of the contract the same tool's arguments are parsed against, so a schema
+// that states a range of its own advertises one family and enforces another -- which is the drift the
+// lane's one-contract rule exists to make impossible. A second contract of a different shape is the only
+// test that can tell the two apart: read against the shipped family, a literal and a derivation agree.
+void test_schema_states_the_contract_it_validates_against() {
+    infernix::image::FamilyConstants other = qwen_constants();
+    other.default_width       = 512;
+    other.default_height      = 384;
+    other.default_steps       = 25;
+    other.minimum_dimension   = 64;
+    other.maximum_dimension   = 1536;
+    other.minimum_steps       = 4;
+    other.maximum_steps       = 60;
+    other.minimum_cfg_scale   = 1.5;
+    other.maximum_cfg_scale   = 7.0;
+    other.spatial_downscale   = 8;
+    const std::string schema = make_chat_image_tool_definition(other).input_schema_json;
+
+    // The canvas: the grid a side is snapped to, the range a side must fall in, and the canvas a request
+    // with nothing about its size gets. All three are the contract's fields, and the grid is that
+    // contract's downscale times the DiT's 2x2 packing (serve::image_latent_grid_px), which for 8 is 16.
+    const std::string grid = std::to_string(other.spatial_downscale * 2U);
+    check(schema.find("a multiple of " + grid + " in [" + std::to_string(other.minimum_dimension) +
+                      "," + std::to_string(other.maximum_dimension) + "]. Default " +
+                      std::to_string(other.default_width) + "x" +
+                      std::to_string(other.default_height) + ".") != std::string::npos,
+          "the size sentence states this contract's grid, its dimension range and its default canvas");
+    // How a canvas is counted, which is the same divisor the canvas costs its tokens by.
+    const std::string counting = "(W/" + std::to_string(other.spatial_downscale) + ")x(H/" +
+                                 std::to_string(other.spatial_downscale) + ")";
+    check(schema.find(counting) != std::string::npos,
+          "the token counting sentence uses this contract's pixels per latent row");
+    // The schedule and the guidance, each in the shape a client reads a family number in (1.5 prints as
+    // "1.5", 7.0 as "7"), so the schema and a refusal over the same value name it identically.
+    check(schema.find("Denoise steps, " + std::to_string(other.minimum_steps) + " to " +
+                      std::to_string(other.maximum_steps) + ". Default " +
+                      std::to_string(other.default_steps) + ".") != std::string::npos,
+          "the steps sentence states this contract's step range and default");
+    check(schema.find("Guidance " + std::string(infernix::serve::image_limit_text(other.minimum_cfg_scale)) +
+                      " to " +
+                      std::string(infernix::serve::image_limit_text(other.maximum_cfg_scale)) + "; " +
+                      std::string(infernix::serve::image_limit_text(other.minimum_cfg_scale)) +
+                      " (default) runs one forward per step.") != std::string::npos,
+          "the guidance sentence states this contract's CFG range and its off value");
+    // And no number of the shipped family survives into a schema built from another one: the five
+    // sentences above are the only places the shipped figures appeared, and a literal left among them
+    // makes one of these substrings impossible.
+    const std::string shipped = make_chat_image_tool_definition(qwen_constants()).input_schema_json;
+    check(shipped.find("a multiple of 32 in [32,2048]. Default 768x768.") != std::string::npos &&
+              shipped.find("(W/16)x(H/16)") != std::string::npos &&
+              shipped.find("Denoise steps, 2 to 100. Default 40.") != std::string::npos &&
+              shipped.find("Guidance 1 to 20; 1 (default) runs one forward per step.") !=
+                  std::string::npos,
+          "the shipped family's schema keeps the exact advertised text");
 }
 
 void test_round_detection() {
@@ -1356,6 +1413,7 @@ void test_prompt_enhance_passes_through() {
 
 int main() {
     test_injection();
+    test_schema_states_the_contract_it_validates_against();
     test_image_argument_forms();
     test_round_detection();
     test_single_round();

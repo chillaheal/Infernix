@@ -10,7 +10,8 @@
 #include "infernix/ops/rope_c64.h"
 #include "infernix/ops/dit_adaln.h"
 #include "infernix/image/family.h"
-#include "serve/chat_image_tool.h"
+#include "image/serve/chat_image_tool.h"
+#include "image/serve/image_module.h"
 #include "serve/http_server.h"
 #include "serve/serve_options.h"
 
@@ -214,7 +215,9 @@ int main() {
               std::string::npos,
           "the tool schema the model reads names the shared ceiling");
     const std::string capabilities = infernix::serve::make_capabilities_json(
-        infernix::serve::ServeOptions{}, "chat-model", "image-model", family);
+        infernix::serve::ServeOptions{}, "chat-model",
+        infernix::serve::ImageModule::capabilities_from(infernix::serve::ServeOptions{}, "image-model",
+                                                        family));
     check(capabilities.find("\"ceiling_tokens\":" + ceiling) != std::string::npos,
           "/v1/capabilities publishes the same ceiling");
 
