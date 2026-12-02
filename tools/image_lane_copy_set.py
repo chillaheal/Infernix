@@ -72,17 +72,30 @@ TEST_TARGET_RE = re.compile(r"_test(?:s)?$")
 LANE_TOKENS = ("image", "Image", "prompt_enhance", "run_image_job", "generate_image",
                "kChatImageToolName", "chat_tool", "ChatImage")
 # Test targets the lane owns that the fork registered in UPSTREAM test manifests (the fork edits those
-# files, so registration there proves nothing) and that carry none of the residue tokens, checked by hand
-# with the evidence: a test of the lane's kernels has no word "image" in it. The tool prints every target
-# it drops, so a new one is a decision to make here or in a lane test manifest, never a silent omission.
+# files, so registration there proves nothing) and that carry none of the residue tokens. Each entry is
+# checked by hand against the tree, with the measurement that decides it written in the entry. A host-only
+# contract test over the lane's ops names no kernel, so it cannot carry a token, and what puts it in the
+# lane is the commit that added it. The tool PRINTS every target it drops: a drop is a decision to make
+# here or in a lane test manifest, never a silent omission, and --check does not gate a wrong one (the
+# manifest's copy-set paragraph says the same, so a porter meets it there first).
 LANE_TEST_ADDITIONS = {
     "infernix_linear_noalias_test":
-        "guards the lane's own linear kernels (src/ops/linear/nvfp4, mxfp8, both ours-only) against "
-        "aliasing; registered in tests/ops/linear/tests.cmake, which is upstream's file the fork edits",
+        "tests the host-side no-alias contract of the lane's linear ops: an aliasing x/out is refused with "
+        "std::invalid_argument by validate_linear_semantics before dispatch_linear, the cross-threadblock "
+        "write-after-read hazard observed at M=K=4096, N=11. Its own header says 'Host-only -- it never runs "
+        "a kernel', and the file has 0 hits for nvfp4|mxfp8|dit|awq|gptq|fp8, so it names no kernel and "
+        "carries no token. Added by the lane's own commit e2ef1e9d 'feat(image): serve Qwen-Image-2.1 "
+        "generation on all routes with chat auto-image and reference images' "
+        "(git log --diff-filter=A -- tests/ops/linear/test_linear_noalias.cpp). Registered in "
+        "tests/ops/linear/tests.cmake:137, which is upstream's file the fork edits.",
     "infernix_machine_calibration_test":
-        "tests src/core/machine_calibration.{h,cpp}, both ours-only and consumed by the lane's "
-        "program_impl.h, program/cpu_rates.cpp and runtime/expert_offload/expert_offload.cpp; registered "
-        "in tests/cmake/CoreTests.cmake, which is upstream's file the fork edits",
+        "tests src/core/machine_calibration.{h,cpp}, both ours-only (0 files at the upstream ref, 1 each at "
+        "HEAD), and included by two lane files: src/models/qwen4_exp/program/program_impl.h:15 and "
+        "src/runtime/expert_offload/expert_offload.cpp:6, which read MachineCalibration::from_switch() at "
+        "program_impl.h:5764, expert_offload.cpp:359 and :524; "
+        "src/models/qwen4_exp/program/cpu_rates.cpp:156 reads from_switch() too, header included "
+        "transitively. Registered in tests/cmake/CoreTests.cmake:105, which is upstream's file the fork "
+        "edits.",
 }
 # A test manifest is a cmake file that REGISTERS test targets. The lane owns its own (image_lane_tests.cmake,
 # image_lane.tests.cmake, and the ours-only tests/models/qwen_image/tests.cmake); upstream owns its

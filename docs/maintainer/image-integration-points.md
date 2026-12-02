@@ -345,6 +345,15 @@ whole; a target upstream also builds (`infernix_serve`, `infernix_ops`, ...) con
 lane `.cmake` file names, so the port carries the lane and not the fork's unrelated chat-model work.
 Three reached files are deliberately excluded, each with its reason written in the JSON.
 
+Test targets are the one place the derivation **prints a decision instead of gating it**. A `_test` target
+that no lane test manifest registers, that carries no residue token in its ours-only files and that is not
+named in the tool's `LANE_TEST_ADDITIONS` is dropped from the set, and `--check` still passes with it gone:
+the gate catches a stale JSON, not a wrong ownership call. So a lane test the fork registers in an upstream
+`tests.cmake` whose content carries no lane word (a host-only contract test names no kernel, so it cannot
+carry a token) must be registered in a lane test manifest, or named in `LANE_TEST_ADDITIONS` with the
+measurement that decides it (the introducing commit, the include sites) - and the tool prints every target
+it dropped, which is where a missing lane test shows up. Read that list after every regeneration.
+
 Regenerate the JSON whenever a lane file is added, deleted or newly reached.
 `tools/check_image_seams.py` re-derives it and fails the tree when it goes stale, and
 `tools/port_lane.ps1` refuses to start a port from a stale list - the first replay of this lane onto
