@@ -220,10 +220,7 @@ nobody mistakes them for an unfinished seam and nobody removes one without a dec
   stale and is deleted.** What the header carries now is `class ImageModule;` (the one forward declaration,
   `:34`), the `ImageCapabilities` struct the lane authors (`:43`, with `image_generation`/`image_edit`),
   the free-function declaration `make_capabilities_json(options, model_id, const ImageCapabilities&)`
-  (`:83`), `write_image_not_configured(...)` (`:100`) - the documented
-  `503 image_generation_not_configured` for `POST /v1/images/generations` and `/v1/images/edits` in a
-  process with no pipeline, which stayed here because the route handler is the plain server's own -
-  the public `attach_image_module(ImageModule&)` (`:128`), the accessor `image_module()` returning
+  (`:83`), the public `attach_image_module(ImageModule&)` (`:128`), the accessor `image_module()` returning
   `ImageModule*` (`:133`) and the single `ImageModule* image_` member. Deliberately not turned into a
   seam: adding a lane registry to upstream's class would trade one upstream diff for another, so the
   header names the lane's one class and holds its one pointer. **Deleted from this bullet as no longer
@@ -231,6 +228,15 @@ nobody mistakes them for an unfinished seam and nobody removes one without a dec
   `HttpServer::run_image_job`, `HttpServer::image_model_id()`, the `handle_images*` /
   `handle_image_artifact` declarations, the `ImageGenerationService* images_` member, the
   `serve/openai_images.h` include, `ChatImageDoors` and `std::function<void*()> pipeline`.
+  **Moved out by the final review (I7), so a port must not re-add it here:** the
+  `write_image_not_configured(res, route, log)` declaration and its comment, which used to sit at `:85-101`
+  of this header. It is the two picture routes' no-pipeline answer, given only by
+  `ImageModule::handle_images`, and its definition is in `src/serve/openai_images_http.cpp`, which
+  `src/serve/image_lane.sources.cmake:32` compiles ONLY under `INFERNIX_IMAGE=ON` -- an upstream-side
+  caller of a lane-declared, lane-defined function fails to link in the chat-only configuration. It is now
+  declared beside its owner, in `plugins/image/serve/image_module.h` (namespace `infernix::serve`, so every
+  call site is unchanged), and this header carries a two-line pointer to it. The
+  `docs/serving.md:1215-1216` operator rows are the answer's authority and stay untouched.
   **Also corrected:** the Task-2 citation for an `HttpServer::family_constants()` accessor does **not**
   exist in this header (0 hits in `src/serve/http_server.h` and `http_server.cpp`). The advertised
   limits are the lane's answer inside `ImageModule::capabilities_block`
@@ -677,8 +683,9 @@ fork's shape of everything else in those files is not the lane's business.
       `class ImageModule;` forward declaration (`:34`), the `ImageCapabilities` struct the lane authors
       (`:43`, fields `lane_present`, `image_generation`, `image_edit`), the
       `make_capabilities_json(options, model_id, const ImageCapabilities&)` declaration (`:83`), the
-      `write_image_not_configured(...)` declaration (`:100`) that answers the documented
-      `503 image_generation_not_configured` on the two picture routes in a process with no pipeline, the
+      two-line pointer to `write_image_not_configured(...)` (its declaration moved to
+      `plugins/image/serve/image_module.h` with the final review: the answer belongs to the lane whose two
+      routes give it, and its definition is compiled only under `INFERNIX_IMAGE=ON`), the
       public `attach_image_module(ImageModule&)` (`:128`), the `image_module()` accessor (`:133`) the
       doors read, and the one `ImageModule* image_` member. **Deleted from this row:** the
       `ImageGenerationService` forward declaration, the public `attach_images(ImageGenerationService&)`
@@ -1178,16 +1185,30 @@ fork's shape of everything else in those files is not the lane's business.
       (`frames()`, `resize_frames()`, `kv_restore_to()`, `lendable_bytes()`, `any_lease_out()`,
       `device_free_bytes()`, `device_vram_snapshot()`, `set_state()`). Three hostile-upstream rules are
       enforced in this file and proven by the host suite `tests/runtime/test_image_device_lease_facade.cpp`:
-      (1) a lease that keeps the expert pool resident (the perf(qwen4_exp) experts-in-RAM keep,
-      `a3f78ef8`/`18388f5b`) is **never silently overfreed**. `probe_fit`/`yield_for_image` take a required
-      `ResidencyEviction` enum (`KeepPool` / `EvictPool`, a plain `enum class` with an exhaustive `switch`,
-      no bool, no silent overfree default). Under `KeepPool` the plan keeps the frames whole, so the probe
-      reports `expert_pool_frozen_by_lease` and `yield_for_image` frees **ZERO** expert frames; the
-      documented 503 is then emitted by the **request path** (`src/serve/image_generation_service.cpp`'s
-      net, asserted in `infernix_image_generation_service_test`), NOT by the facade functions themselves.
-      Under `EvictPool` the caller has authorised taking the frames back and the yield resizes the pool
-      (test 3b proves the override reaches the plan). The chat Program's own `probe_image_yield` /
-      `yield_for_image` forwarders pass `EvictPool` (a real image job, ring already drained);
+      (1) the image lane ALWAYS evicts, and it does it through the facade. `probe_fit`/`yield_for_image`
+      take a required `ResidencyEviction` enum (a plain `enum class`, no bool, no silent overfree default)
+      whose ONLY value is `EvictPool`: the caller states the authorisation by name, the yield plans a frame
+      resize over a pool the chat is holding a loan on and applies it through `resize_frames` (suite test 2
+      proves the authorisation reaches the plan, on a pool with `lendable_bytes() == 0`, a lease out and the
+      KV pinned at its floor, where only a frame resize can pay the target). That is the guard against
+      upstream's perf(qwen4_exp) experts-in-RAM keep (`a3f78ef8`/`18388f5b`) keeping experts resident by
+      accident. The chat Program's `probe_image_yield`/`yield_for_image` forwarders pass `EvictPool` (a real
+      image job, ring already drained), and the public lease API in `include/infernix/engine.h` takes no
+      eviction argument, so no caller outside that class can name a value.
+      **DELETED by the final review (I1), do not re-add it:** the `KeepPool` enumerator and its arm in
+      `authorises_eviction()`, with the suite's two cases that drove it. Nothing in the tree could reach
+      them (`AGENTS.md`: no placeholders for hypothetical targets without a product requirement), and the
+      comment that promised such a caller is corrected. **Consequence a port must know:** with the keep arm
+      gone, `req.lease_held` is false for every caller in this tree, so
+      `ImageYieldProbe::expert_pool_frozen_by_lease` is **never set from production** and the keep-path 503
+      is NOT a live guarantee. `src/serve/image_generation_service.cpp`'s frozen-pool refusal branch and its
+      fake-driven case in `infernix_image_generation_service_test` remain (the service's own admission
+      surface, and `ImageYieldRequest::lease_held` with them: that pair is the chat Program's residency
+      planner, owned outside this lane and pinned by `tests/models/qwen4_exp/test_memory_plan.cpp`), and
+      `yield_for_image`'s zero-frame unwind is the CUDA-failure path, not the keep path. Making the keep
+      path live is the review's option (b): expose the eviction choice through
+      `Engine::probe_image_yield`/`run_image_interlude` for a caller that needs it, with a coexistence test
+      that drives the 503 end to end - a product decision, not a dead branch kept on the shelf;
       (2) `probe_fit` reads BOTH device numbers (free and headroom) from a single NVML-capped
       `device_vram_snapshot()` (`b821d961`, `VramSnapshot::device_free` capped at `physical_free`), never
       from a raw `cudaMemGetInfo` and never from two separate `vram_->query()` calls.
@@ -1372,14 +1393,27 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     hunks: 1
     anchors: image_lane.sources.cmake
-    residue: image_lane
-    lines: 3
+    residue: image_lane, plugins
+    lines: 8
     does: The BUILD seam for the serve library. **Re-measured by Task 5 (the row said 2): the third line
       carrying the token is the gate's own comment at `:47`, "The image lane's own sources and the three
       libraries only it needs: src/serve/image_lane.sources.cmake.", which Task 0's flag added beside the
       include it wraps. The two the row counted are the
       `include("${CMAKE_CURRENT_SOURCE_DIR}/image_lane.sources.cmake")` itself and the comment line at
-      `:53`.** The eleven lane translation units and the two
+      `:53`.**
+      **Re-measured by the final review (the row said `residue: image_lane`, `lines: 3`): the row's own
+      `anchors:` named only `image_lane.sources.cmake`, and the file carries one more lane-carrying line
+      that no row counted -- `target_include_directories(infernix_serve PUBLIC
+      ${PROJECT_SOURCE_DIR}/plugins)` at `:41`, with the five-line reason above it (`:36-40`). It is not
+      decoration: `src/serve/image_chat_hook.h:22` includes `image/serve/chat_image_tool.h`, whose home is
+      `plugins/image/serve/`, and that hook header is compiled in BOTH configurations (the OFF twin
+      `image_chat_hook_null.cpp` answers the same renderer calls), so EVERY build of `infernix_serve`,
+      chat-only included, compiles the protocol handlers against `plugins/` on the include path. Adding
+      `plugins` to `residue:` and raising `lines:` to the checker's own count (8: `:36`, `:39`, `:41`,
+      `:47`, `:53`, `:62`, `:67`, `:71`) is what makes dropping that include line a checker FAIL instead of
+      a compiler error in a tree nobody builds often. Do NOT extract the HTTP types out of
+      `plugins/image/serve/image_module.h` to "fix" the coupling: the directory ruling stands, the header
+      is declarations only, and the include line stays exactly where it is.** The eleven lane translation units and the two
       libraries only the lane needs (`infernix_media_encode`, `infernix_image_plugin` - re-counted by
       Task 5 from the lane file itself, which said twelve and three here naming
       `infernix_qwen_image`/`infernix_qwen_image_runtime`, both superseded by the family seam) moved to the
@@ -1394,7 +1428,14 @@ fork's shape of everything else in those files is not the lane's business.
       endif()`, with `option(INFERNIX_IMAGE "Build the image lane" ON)` declared in the root
       `CMakeLists.txt`. ON is byte-for-byte the lane as before; OFF drops every image translation unit,
       the four image ops targets, the qwen_image model and the serve lane, leaving a chat-only tree that
-      builds, links and passes the chat host suites. The CMake gate (`option(INFERNIX_IMAGE)` and the
+      builds, links and passes the chat host suites. **THE CHAT-ONLY TREE IS NOT PLUGIN-FREE AT COMPILE
+      TIME:** it links nothing from `plugins/` and compiles no lane translation unit, and it still copies
+      `plugins/image/serve/*.h` -- `chat_image_tool.h` (which `src/serve/image_chat_hook.h:22` includes in
+      both configurations) and `image_module.h` (which that twin and the schema suites read) -- because the
+      `target_include_directories(... ${PROJECT_SOURCE_DIR}/plugins)` line above is unconditional and the
+      four headers are in the copy set. A port that copies `plugins/image/serve/*.h` is therefore required,
+      not optional, for a chat-only build; dropping one is a compile error in `src/serve`, not a lane
+      failure. The CMake gate (`option(INFERNIX_IMAGE)` and the
       `if(INFERNIX_IMAGE)` blocks) lives in the lane's CMake (this file, `src/ops/CMakeLists.txt`,
       `src/models/CMakeLists.txt`, `src/models/qwen_image/sources.cmake`, the four op `sources.cmake`, and
       the test registries). The three chat protocol handlers and three renderers need NO `#ifdef`: the OFF
@@ -1521,6 +1562,28 @@ fork's shape of everything else in those files is not the lane's business.
       full /v1/capabilities JSON including every image_generation field. This is the only pin of
       the capabilities shape in either tree - upstream has no capabilities test at all, so nothing
       upstream fails if the block drifts. Keep it green.
+      **Added by the final review (I3, I4): two blocks, one per configuration, so the row's count is 17 ->
+      19 (each block is one contiguous insertion, the unit the "How the hunk counts here were measured"
+      section counts).** The `#ifndef INFERNIX_IMAGE` block is the OFF build's advertised picture answer,
+      measured over a socket: `POST /v1/images/generations`, `POST /v1/images/edits`,
+      `GET /v1/images/<id>` and the doubled `POST /v1/v1/images/generations` all answer **404 with no body
+      and no Content-Type** on a router that carries the plain server's own
+      `handle_unrendered_http_error` (the handler `HttpServer`'s constructor installs) and **no** picture
+      route, with a registered chat route as the positive control. The `#ifdef INFERNIX_IMAGE` block drives
+      the real lane handlers over a socket on a server with the lane ATTACHED and no pipeline: the two
+      picture routes and the doubled form answer **503** to the body `{"size":"0x0"}` - the body that
+      divided by zero when Task 2's C1 parsed before the pipeline gate - and the artifact route answers its
+      own `404 image_not_found`; the lane's log then carries exactly three `stage=configured` records, two
+      for generations and one for edits, which is the proof that no request reached a parser.
+      Why the accept loop is the test's own router: `HttpServer::listen()` refuses to run without an
+      attached `GenerationService`, which needs a loaded Engine (a card), and no host suite may take one -
+      so the three registrations mirror `ImageModule::register_routes`
+      (`plugins/image/serve/image_module.cpp:70-91`) pattern for pattern and flag for flag, and
+      `register_routes`' own fidelity is pinned in `tests/image/test_image_module.cpp:270`/`:427`. The
+      regression the OFF block pins is the registration of a picture route in a file the OFF build compiles;
+      the same mutation is also caught by the checker's lane gate on `src/serve/http_server.cpp` above
+      (`residue:`, `lines: 37`), which is the guard that sees a registration added to upstream's own
+      `register_routes()` - keep both, and re-measure `lines: 37` if a port moves it.
 
 ### tests/test_request_log.cpp
     our path: tests/test_request_log.cpp

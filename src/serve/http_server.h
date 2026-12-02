@@ -82,23 +82,8 @@ httplib::Server::HandlerResponse handle_unrendered_http_error(const ServeOptions
                                                 std::string_view chat_model_id,
                                                 const ImageCapabilities& image);
 
-// POST /v1/images/generations and POST /v1/images/edits in a process that has no image pipeline: the
-// documented 503 image_generation_not_configured, and the operator's record of it. This is the route's
-// FIRST answer -- before the body is parsed and before the model gate -- and it takes no request at all:
-// the request is the thing this process cannot serve, so nothing of it is consulted, and the signature is
-// the proof. It reads no FamilyConstants either, because a process with no attached pipeline has no
-// family and the parsers validate against the contract they are handed: a body that reached them on such
-// a process would be measured against a contract of zeros -- a grid of 0, a dimension range of [0, 0] --
-// which is an integer division by zero in the size gate, not a 503.
-//
-// The record is the route's own facts (source, protocol, outcome, stage, code, message, status) and
-// nothing else. The request fields -- model, size, steps, seed, reference count -- belong to the parser
-// that settles them, and no parser runs on this path: filling them from the raw body would put a second,
-// lenient reading of the request beside the one authoritative reading, for a request the process refused
-// on its configuration alone. The answer is the same 503 for every body, a malformed one included,
-// because what this process can serve does not depend on what the request asked for.
-void write_image_not_configured(httplib::Response& res, std::string_view route,
-                                JsonlRequestLog& log);
+// The two picture routes' answer in a process that has no image pipeline is NOT declared here: it is the
+// lane's own 503, declared in plugins/image/serve/image_module.h and defined in the lane's openai_images_http.cpp.
 
 // Anthropic SDKs append /v1/<endpoint> to their base URL, so a client given the OpenAI-style base
 // URL that already ends in /v1 requests /v1/v1/<endpoint>. Every API route also answers there:

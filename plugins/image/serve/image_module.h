@@ -59,6 +59,29 @@ namespace infernix::serve {
 class ImageGenerationService;
 class JsonlRequestLog;
 
+// POST /v1/images/generations and POST /v1/images/edits in a process that has no image pipeline: the
+// documented 503 image_generation_not_configured, and the operator's record of it. This is the route's
+// FIRST answer -- before the body is parsed and before the model gate -- and it takes no request at all:
+// the request is the thing this process cannot serve, so nothing of it is consulted, and the signature is
+// the proof. It reads no FamilyConstants either, because a process with no attached pipeline has no
+// family and the parsers validate against the contract they are handed: a body that reached them on such
+// a process would be measured against a contract of zeros -- a grid of 0, a dimension range of [0, 0] --
+// which is an integer division by zero in the size gate, not a 503.
+//
+// The record is the route's own facts (source, protocol, outcome, stage, code, message, status) and
+// nothing else. The request fields -- model, size, steps, seed, reference count -- belong to the parser
+// that settles them, and no parser runs on this path: filling them from the raw body would put a second,
+// lenient reading of the request beside the one authoritative reading, for a request the process refused
+// on its configuration alone. The answer is the same 503 for every body, a malformed one included,
+// because what this process can serve does not depend on what the request asked for.
+//
+// Declared here, with the lane that owns the two routes, and defined in src/serve/openai_images_http.cpp
+// (compiled only through src/serve/image_lane.sources.cmake, so only INFERNIX_IMAGE=ON ever builds it):
+// an answer only the lane's handlers give has no business in the plain server's header, where the first
+// upstream caller of it would fail to link in the configuration its chat maintainers build.
+void write_image_not_configured(httplib::Response& res, std::string_view route,
+                                JsonlRequestLog& log);
+
 // The lane's attachment to one server. Built once per process, in src/serve/image_startup.cpp, over the
 // one family that process resolved; attached once, with HttpServer::attach_image_module; never replaced,
 // and never rebuilt behind a running server.

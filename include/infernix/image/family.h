@@ -124,7 +124,11 @@ namespace infernix::image {
 // the documented HTTP surface depend on how a family happened to word an answer, which is the failure
 // the lane's own typed seams (ImageInterludeInFlight, ImageInterludeBusy) were introduced to remove.
 enum class PrepareRefusal : std::uint8_t {
-    Request,       // an arm the client controls is outside the family's advertised range: the client's 400
+    // The arm the lane's OWN parser accepted and the family then refused. Both read the same
+    // FamilyConstants, so a disagreement is the server's bug and not the client's to retry: the shipped
+    // answer is the 500 image_request_unservable (src/serve/image_generation_service.cpp maps it), never a
+    // 400 -- a client that got a 400 here would be told to fix a request the parser had already passed.
+    Request,
     PromptTooLong, // a lane's joint sequence is over the family's ceiling: the client's 400, with its numbers
     Unpriceable,   // the artifact's own answer cannot price this job: our 500, naming the field
     Artifact,      // the artifact cannot be read or bound: the documented 503, whose words never carry it
