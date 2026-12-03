@@ -1085,6 +1085,134 @@ static void test_reference_vae_encode_is_billed() {
               std::to_string(widest_moment + tail));
 }
 
+// ITEM 8 (docs/research/2026-11-29-image-lane-open-defects.md, item 8): the reference encode is its OWN
+// device scope -- encode_reference_image runs before the ViT, the conditioned tower and the loop
+// (plugins/image/families/qwen_image_2_1.cpp:596, before :604) and frees every device allocation before it
+// returns, success or throw alike (include/infernix/image/job_helpers.h:55-56). Two sequential windows, so
+// its peak joins the admission as the LARGER of the two, not as an addend beside the job: the price is the
+// resident inventory (live across both windows) plus max(reference_encode_peak, the job's transient terms).
+//
+// What licenses that is the card, not the execution order. The cert's gate E
+// (tests/models/qwen_image/test_image_need_ledger_real.cu:1207-1230) measures the maximum simultaneous live
+// footprint across the whole encode-to-job transition and asserts it under max(P_encode, P_job) with the
+// resident bytes counted once. The sanctioned window of 2026-12-02 (.agent/_cardwindow_cert.log) printed
+// MAX_LICENSED on all five configs: on the certified edit row encode 960 / job 3634 / transition 3634 MiB,
+// bound 3783 MiB, beside the CFG row (960/3652/3652, bound 3801), the 768^2 reference (540/3245/3245), the
+// t2i inertness (0/2746/2746) and the cold-and-warm double encode (960/960/3634). The additive total()
+// (src/models/qwen_image/image_device_need.h:546-549 before the flip) booked the edit row at 7239 MiB,
+// 3456 MiB above the bound the card measured, and the row's own comment called that "1028 MiB of a 32 GB
+// card for a concurrency the code proves cannot occur".
+static void test_reference_encode_peak_joins_the_admission_as_a_maximum() {
+    constexpr std::uint64_t MiB = 1024ULL * 1024ULL;
+    // The certified edit request, row for row with the cert's Case at
+    // tests/models/qwen_image/test_image_need_ledger_real.cu:276.
+    const auto edit = need_struct(768, 1024, 0, 4096, 1024, true);
+    const std::uint64_t transient_job = edit.dit_activations + edit.latent_and_velocity + edit.vae_peak +
+                                        edit.rope_and_tables + edit.vision_peak;
+    const std::uint64_t six      = transient_job + edit.resident_weights;
+    const std::uint64_t additive = six + edit.reference_encode_peak;
+    std::printf("item 8 row 768x768 ref=4096 patches, 1024 pad rows, ViT lane: total %s bytes (%llu MiB)\n"
+                "  six terms %s (%llu MiB), additive %s (%llu MiB), the encode term alone %s (%llu MiB), "
+                "resident %s (%llu MiB), the job's transient terms %s (%llu MiB)\n",
+                std::to_string(edit.total()).c_str(),
+                static_cast<unsigned long long>(edit.total() / MiB),
+                std::to_string(six).c_str(), static_cast<unsigned long long>(six / MiB),
+                std::to_string(additive).c_str(), static_cast<unsigned long long>(additive / MiB),
+                std::to_string(edit.reference_encode_peak).c_str(),
+                static_cast<unsigned long long>(edit.reference_encode_peak / MiB),
+                std::to_string(edit.resident_weights).c_str(),
+                static_cast<unsigned long long>(edit.resident_weights / MiB),
+                std::to_string(transient_job).c_str(),
+                static_cast<unsigned long long>(transient_job / MiB));
+    // The shape the card measured: on this row the encode's window is the NARROWER one, so the row pays the
+    // six terms and the encode costs the admission nothing beside the job.
+    check(edit.reference_encode_peak < transient_job,
+          "the certified edit row's encode window sits under the job's transient peak, the shape gate E measured",
+          "encode " + std::to_string(edit.reference_encode_peak / MiB) + " MiB vs the job's transient " +
+              std::to_string(transient_job / MiB) + " MiB");
+    check(edit.total() == six,
+          "a sequential reference encode is not an addend: the certified edit row pays the six terms",
+          "total " + std::to_string(edit.total() / MiB) + " MiB, want the six terms " +
+              std::to_string(six / MiB) + " MiB (the additive price " + std::to_string(additive / MiB) +
+              " MiB charges the concurrency the card refuses: bound 3783 MiB measured, 2026-12-02)");
+    // THE SAFETY SIDE OF THE SAME CHANGE: the price never falls under what the card measured. Gate E's bound
+    // for this row is the measured job peak (3634 MiB) plus the 155,833,408 bytes the encode lazily uploads
+    // into the resident map and gate C bills exactly once in resident_weights.
+    check(edit.total() >= 3634ULL * MiB + 155833408ULL,
+          "the maxed price stays above the certified encode-to-job bound, so the flip under-bills nothing",
+          "total " + std::to_string(edit.total()) + " bytes (" +
+              std::to_string(edit.total() / MiB) + " MiB) vs the certified bound 3634 MiB + 155833408 bytes (" +
+              std::to_string((3634ULL * MiB + 155833408ULL) / MiB) + " MiB)");
+    // THE TERM IS MAXED, NEVER DROPPED. Both arms, on figures chosen for the relation they test: the encode
+    // wider than the job is the window the admission pays, and the resident inventory joins both because the
+    // weights are bound before the encode runs and stay (the 148 MiB the encode lazily uploads is gate C's
+    // vae_encoder_bytes, billed once inside resident_weights).
+    qi::ImageDeviceNeed wide_encode{};
+    wide_encode.resident_weights      = 100ULL * MiB;
+    wide_encode.dit_activations       = 10ULL * MiB;
+    wide_encode.latent_and_velocity   = 5ULL * MiB;
+    wide_encode.vae_peak              = 20ULL * MiB;
+    wide_encode.rope_and_tables       = 1ULL * MiB;
+    wide_encode.vision_peak           = 4ULL * MiB;
+    wide_encode.reference_encode_peak = 500ULL * MiB;  // the wider window: the job's transient sum is 40
+    std::printf("item 8 synthetic encode-wins row: total %s bytes (%llu MiB), resident 100 MiB + encode 500 MiB "
+                "against a 40 MiB job\n",
+                std::to_string(wide_encode.total()).c_str(),
+                static_cast<unsigned long long>(wide_encode.total() / MiB));
+    check(wide_encode.total() == 600ULL * MiB,
+          "when the encode is the wider window the admission pays the encode plus the resident inventory",
+          "total " + std::to_string(wide_encode.total() / MiB) + " MiB, want resident 100 + encode 500 = 600 "
+              "MiB (the additive form priced 640, the job's 40 MiB dropped to 100)");
+    qi::ImageDeviceNeed wide_job = wide_encode;
+    wide_job.reference_encode_peak = 4ULL * MiB;  // under the job's 40 MiB transient sum
+    std::printf("item 8 synthetic job-wins row: total %s bytes (%llu MiB), resident 100 MiB + 40 MiB job, "
+                "a 4 MiB encode beside it\n",
+                std::to_string(wide_job.total()).c_str(),
+                static_cast<unsigned long long>(wide_job.total() / MiB));
+    check(wide_job.total() == 140ULL * MiB,
+          "when the job is the wider window the encode adds nothing to the admission",
+          "total " + std::to_string(wide_job.total() / MiB) + " MiB, want resident 100 + the job's 40 = 140 MiB "
+              "(the additive form priced 144)");
+    // Every real edit row keeps the bounds that make the max safe: never below the resident inventory plus
+    // the encode it runs, never above what the additive form charged.
+    const std::uint32_t canvases[3] = {256U, 768U, 1024U};
+    const std::uint32_t refs[3]     = {1024U, 4096U, 8192U};
+    for (const std::uint32_t side : canvases) {
+        for (const std::uint32_t ref : refs) {
+            const auto row = need_struct(side, 32 + ref / 4U, 0, ref, ref / 4U, true);
+            const std::uint64_t row_job = row.dit_activations + row.latent_and_velocity + row.vae_peak +
+                                          row.rope_and_tables + row.vision_peak;
+            const std::uint64_t row_six = row_job + row.resident_weights;
+            std::printf("item 8 row %ux%u ref=%u patches: total %llu MiB, six %llu MiB, additive %llu MiB, "
+                        "encode %llu MiB, resident + encode %llu MiB\n",
+                        side, side, ref,
+                        static_cast<unsigned long long>(row.total() / MiB),
+                        static_cast<unsigned long long>(row_six / MiB),
+                        static_cast<unsigned long long>((row_six + row.reference_encode_peak) / MiB),
+                        static_cast<unsigned long long>(row.reference_encode_peak / MiB),
+                        static_cast<unsigned long long>((row.resident_weights + row.reference_encode_peak) /
+                                                        MiB));
+            check(row.total() >= row.resident_weights + row.reference_encode_peak &&
+                      row.total() >= row_six && row.total() <= row_six + row.reference_encode_peak,
+                  "no edit row is priced under the window it runs, or above what the additive form charged",
+                  "side " + std::to_string(side) + ", ref " + std::to_string(ref) + ": total " +
+                      std::to_string(row.total()) + ", resident+encode " +
+                      std::to_string(row.resident_weights + row.reference_encode_peak) + ", six " +
+                      std::to_string(row_six) + ", additive " +
+                      std::to_string(row_six + row.reference_encode_peak));
+        }
+    }
+    // The flip is scoped to the edit route: with no reference to encode, the price is the six terms exactly
+    // as the additive form priced them.
+    const auto plain = need_struct(768, 1024, 0, 0, 0, false);
+    check(plain.reference_encode_peak == 0 &&
+              plain.total() == plain.dit_activations + plain.latent_and_velocity + plain.vae_peak +
+                                   plain.rope_and_tables + plain.vision_peak + plain.resident_weights,
+          "a row with no reference is priced exactly as before the flip",
+          "total " + std::to_string(plain.total()) + " bytes, encode peak " +
+              std::to_string(plain.reference_encode_peak));
+}
+
 // ---- the committed peak (Task 3) ---------------------------------------------------------------
 //
 // predicted_peak is the job's LARGEST SINGLE device allocation, and the pipeline HANDS IT TO THE STAGE THAT
@@ -1243,12 +1371,19 @@ static void test_the_cert_device_scopes_print_their_billed_terms() {
               std::to_string(edit.text_tower_activations));
     // The term is a component of the route's admission, never an eighth charge beside it: reported on the
     // struct so the cert can read it, summed exactly once, inside latent_and_velocity.
-    check(edit.total() == edit.dit_activations + edit.latent_and_velocity + edit.resident_weights +
-                              edit.vae_peak + edit.rope_and_tables + edit.vision_peak +
-                              edit.reference_encode_peak &&
-              edit.text_tower_activations < edit.latent_and_velocity,
+    // The invariant this row exists for is that the tower's bytes join ONCE, inside latent_and_velocity. The
+    // total() side states the same expression the ledger prices (item 8, 2026-12-02): the resident inventory
+    // plus the wider of the encode's window and the job's transient terms.
+    const std::uint64_t transient_job = edit.dit_activations + edit.latent_and_velocity + edit.vae_peak +
+                                        edit.rope_and_tables + edit.vision_peak;
+    const std::uint64_t maxed = edit.resident_weights +
+                                (edit.reference_encode_peak > transient_job ? edit.reference_encode_peak
+                                                                            : transient_job);
+    check(edit.total() == maxed && edit.text_tower_activations < edit.latent_and_velocity,
           "the reported tower figure is inside latent_and_velocity and joins total() exactly once",
-          "total " + std::to_string(edit.total()) + " vs the seven terms, tower share " +
+          "total " + std::to_string(edit.total()) + " vs resident " + std::to_string(edit.resident_weights) +
+              " plus max(encode " + std::to_string(edit.reference_encode_peak) + ", job transient " +
+              std::to_string(transient_job) + ") = " + std::to_string(maxed) + ", tower share " +
               std::to_string(edit.text_tower_activations) + " inside latent_and_velocity " +
               std::to_string(edit.latent_and_velocity));
     // What the cert's gates will demand of each scope: the scope's own term, cleared by the serving layer's
@@ -2287,11 +2422,19 @@ const CitedPipelineRange kCitedPipelineRanges[] = {
     // whole streamed block plan, allocated in the job's own scope. The needle is the statement beside the
     // alloc that survives a change to the alloc's own form.
     {140, 156, "slot_p[i] = slot[i].d;"},
+    // tests/models/qwen_image/test_image_need_ledger_real.cu:800: the VaeGraph's resident weight map, the
+    // map the reference encode's lazy upload fills (item 8's certification names it as the reason the
+    // encode's peak is not a purely isolated phase).
+    {182, 182, "std::map<std::string, Uploaded> va;"},
     // src/models/qwen_image/image_pipeline.h:170
     {220, 238, "void* alloc(std::size_t bytes) {"},
     {220, 238, "peak->observe(bytes);"},
     {220, 238, "if (void* p = peak->take(bytes, PeakClaimSite::kDecodePlane)) {"},
     {220, 238, "b.alloc(bytes);"},
+    // tests/models/qwen_image/test_image_need_ledger_real.cu:800, tests/models/qwen_image/
+    // test_image_need_ledger_real.cu:885: the lazy upload, d3 / dl emplacing each name into `va` on first
+    // use -- the site the encode's resident upload (assertion C) runs through, once per operand.
+    {268, 283, "it = va.emplace(name, upload_ref(reader, vae.by_name.at(name), peak, PeakClaimSite::kDecodeOperand)).first;"},
     // tests/test_image_device_need.cpp:501
     {286, 298, "void* pm = alloc(tot * 2);"},
     {286, 298, "void* po = alloc(tot * 2);"},
@@ -2734,6 +2877,8 @@ int main() {
     test_final_latent_upload_is_billed();
     test_prompt_text_tower_activations_are_billed();
     test_reference_vae_encode_is_billed();
+    // Item 8: the encode is a sequential window, so its peak joins the admission by max, not by addition.
+    test_reference_encode_peak_joins_the_admission_as_a_maximum();
     test_the_cert_device_scopes_print_their_billed_terms();
     test_predicted_peak_is_the_largest_single_allocation();
     // The same safety property at the canvas where the job's widest single allocation is a buffer it UPLOADS
@@ -2817,20 +2962,34 @@ int main() {
           "total " + std::to_string(need.total()) + ", the seven summed " + std::to_string(seven_sum) +
               ", committed_peak (not an addend) " + std::to_string(need.predicted_peak));
     check(need.vae_peak > 0 && need.dit_activations > 0 && need.resident_weights > 0, "every term is set");
-    // The same invariant over a row that exercises all seven: an edit, whose reference encode is the seventh.
+    // The same coverage over a row that exercises all seven: an edit, whose reference encode is the seventh.
     // A term added to the struct and quietly left out of total() fails here and not on the text-to-image
-    // row, where it is zero.
+    // row, where it is zero. Since item 8 (certified on the card 2026-12-02, gate E MAX_LICENSED) the
+    // invariant is stated per window: the six job terms join the sum, the encode is the max's OTHER window,
+    // and the resident inventory joins both -- so the price is at least resident plus the encode (a term
+    // dropped from total() cannot hide) and at most the additive sum (the max never over-prices the additive
+    // form it replaced).
     const auto seven = need_struct(768, 32U + 1024U, 0, 4096U, 1024U, true);
-    const std::uint64_t seven_sum_edit = seven.dit_activations + seven.latent_and_velocity +
-                                         seven.resident_weights + seven.vae_peak + seven.rope_and_tables +
-                                         seven.vision_peak + seven.reference_encode_peak;
-    check(seven.total() == seven_sum_edit && seven.reference_encode_peak > 0 && seven.vision_peak > 0 &&
-              seven.predicted_peak > 0,
-          "an edit row: total() equals the sum of its seven term fields",
+    const std::uint64_t seven_job_edit = seven.dit_activations + seven.latent_and_velocity + seven.vae_peak +
+                                        seven.rope_and_tables + seven.vision_peak;
+    const std::uint64_t seven_sum_edit = seven_job_edit + seven.resident_weights +
+                                        seven.reference_encode_peak;
+    check(seven.total() == seven.resident_weights +
+                               (seven.reference_encode_peak > seven_job_edit
+                                    ? seven.reference_encode_peak
+                                    : seven_job_edit) &&
+              seven.total() >= seven.resident_weights + seven.reference_encode_peak &&
+              seven.total() <= seven_sum_edit && seven.reference_encode_peak > 0 &&
+              seven.vision_peak > 0 && seven.predicted_peak > 0,
+          "an edit row: the six job terms join the sum and the encode is the max's other window",
           "total " + std::to_string(seven.total()) + ", the seven summed " +
-              std::to_string(seven_sum_edit) + ", reference_encode " +
-              std::to_string(seven.reference_encode_peak) + ", vision " +
-              std::to_string(seven.vision_peak) + ", committed_peak (not an addend) " +
+              std::to_string(seven_sum_edit) + ", resident " + std::to_string(seven.resident_weights) +
+              " plus max(job transient " + std::to_string(seven_job_edit) + ", reference_encode " +
+              std::to_string(seven.reference_encode_peak) + ") = " +
+              std::to_string(seven.resident_weights + (seven.reference_encode_peak > seven_job_edit
+                                                           ? seven.reference_encode_peak
+                                                           : seven_job_edit)) +
+              ", vision " + std::to_string(seven.vision_peak) + ", committed_peak (not an addend) " +
               std::to_string(seven.predicted_peak));
 
     // ---- the edit route's ledger (M7) ----
@@ -2879,25 +3038,33 @@ int main() {
             11ULL * kRef * test_vision().hidden * qi::kImageElementBytes;
         check(declared.vision_peak >= eleven_at_ref && declared.vision_peak < 2ULL * eleven_at_ref,
               "the ViT lane reserves its live set over the reference plane this job declares");
-        // The vision term is purely additive: the same request with NO lane, with the two joint-shaped
-        // terms shrunk by exactly what declaring the pad rows saved, plus the vision term, the tower's
-        // image-row planes (the pad indexes and the three deepstack taps the conditioned entry holds,
-        // which a request that declares no vision tokens does not) and the reference encode the lane's
-        // row is the only one of the two to hand the encoder (its reference_patches is the plane; a row
-        // that declares no lane has no picture to encode, so the term is summed, never maxed, exactly
-        // like the lane's own), reproduces total() byte for byte. Nothing else in the ledger moved.
+        // The vision term is purely additive -- the same request with NO lane, with the two joint-shaped
+        // terms shrunk by exactly what declaring the pad rows saved, plus the vision term and the tower's
+        // image-row planes (the pad indexes and the three deepstack taps the conditioned entry holds, which
+        // a request that declares no vision tokens does not), reproduces total() byte for byte. Nothing else
+        // in the ledger moved. What is NOT an addend beside this identity is the reference encode the lane's
+        // row hands the encoder: it is the max's OTHER window (item 8, gate E of the cert, MAX_LICENSED on the
+        // card 2026-12-02), and on this row the job's window is the wider one, so it adds nothing to the
+        // price. The guard below says that out loud: a row where the encode wins the max takes this identity
+        // down with it, by name.
         const auto nolid = need_struct(768, kNonPad + kVis, 0, kRef, 0, false);
+        const std::uint64_t declared_job = declared.dit_activations + declared.latent_and_velocity +
+                                           declared.vae_peak + declared.rope_and_tables +
+                                           declared.vision_peak;
+        check(declared.reference_encode_peak <= declared_job,
+              "this row's job window is the wider one, which is what the identity below assumes",
+              "reference_encode " + std::to_string(declared.reference_encode_peak) +
+                  " bytes vs the job's transient " + std::to_string(declared_job) + " bytes");
         check(declared.total() ==
                   nolid.total() - (nolid.dit_activations - declared.dit_activations) -
                       (nolid.rope_and_tables - declared.rope_and_tables) + declared.vision_peak +
-                      tower_image_rows + declared.reference_encode_peak,
-              "the vision term is summed like vae_peak, never maxed",
+                      tower_image_rows,
+              "the vision term is summed like vae_peak, never maxed (the encode is the max's other window)",
               "the lane's row is " + std::to_string(declared.total()) +
                   ", the sum of the no-lane row with its own terms is " +
                   std::to_string(nolid.total() - (nolid.dit_activations - declared.dit_activations) -
                                  (nolid.rope_and_tables - declared.rope_and_tables) +
-                                 declared.vision_peak + tower_image_rows +
-                                 declared.reference_encode_peak));
+                                 declared.vision_peak + tower_image_rows));
         // The row the plan asks for in MiB: the same 768^2 target as the certified route plus a
         // reference and the ViT lane. The 4096 extra latent tokens at ~0.2 MiB per joint row plus the
         // ~178 MiB the lane is charged for THAT reference's plane -- this is the row whose predicted

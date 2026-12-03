@@ -1,8 +1,8 @@
 # Image lane: open defects (2026-11-29)
 
-Status document for the seven items in the image lane, written so a reader with no context can
+Status document for the eight items in the image lane, written so a reader with no context can
 judge each one. Branch `image-generation`. Items 1, 6 and 7 were measured closed on 2026-11-29;
-items 2-5 are open, and 2-4 need one window with a free card.
+items 2-5 and 8 are open, and 2-4 and 8 need one window with a free card.
 
 Environment: RTX 5090 (32 GB), `sm_120a`, CUDA 13, one GPU with one resident model. Image lane
 artifact `Qwen-Image-2.1-FP8-v5.infernix`; resident chat model Qwen3.8-Flash-Next (NVFP4/MXFP8);
@@ -228,6 +228,67 @@ Deployed: the running `infernix-serve.exe` (mtime 09:36:43) postdates the `promp
 Related behaviour worth knowing, not a defect: `watch_parent()`'s idle timer logs `idle past 180s;
 unloading` every 5 s while a rewrite is in flight because `unload()` defers - it reads like a failure
 loop and is not one.
+
+## 8. The edit route bills the reference encode's peak on top of the job's peak (RESOLVED 2026-12-02)
+
+`total()` (`src/models/qwen_image/image_device_need.h:546-549`) sums seven terms, and the seventh,
+`reference_encode_peak` (`:459`, its formula at `:982-986`), is added to the six that price the job. The same
+header excludes the encode from the peak `max()` precisely because it is its own device scope (`:504-510`,
+"a reservation nobody hands over is a dead hoard, not a promise"); `encode_reference_image` frees every device
+allocation before it returns, success or throw alike, and only host-side floats leave it
+(`include/infernix/image/job_helpers.h:55-56`); and it runs before the ViT, the conditioned tower and the loop
+(`plugins/image/families/qwen_image_2_1.cpp:596`, before `:604`). Sequential scopes, summed price.
+
+Measured on the card (cert, 2026-11-30): the encode's own peak is **960 MiB** against the **1028 MiB** it
+bills, the other six terms sum to **6211 MiB**, so the edit row books **7239 MiB** on a 32 GB card with
+**1220 MiB** of clearance over its floor. The term therefore costs admission **headroom** today (bigger
+references, canvas, CFG), not accepted requests: nothing is refused because of it.
+
+Ruling (independent read of this document, ChatGPT 2026-12-02, confirming the 2026-11-30 ruling): additive is
+**not defensible as a measurement-based peak estimate**, and `max()` is **not safe yet** - the encode lazily
+uploads encoder weights into the resident weight map (`image_pipeline.cu:204-219`, item 3's inventory), so its
+peak is not a purely isolated phase. `max(1028, 6211) = 6211` is safe only if the resident term already counts
+every persistent encode allocation and no temporary survives into the job's peak.
+
+The certification that licenses `max()` must assert:
+
+- **A complete peak coverage** - the measured footprint includes every device allocation attributable to the
+  encode and to the job, allocator-retained memory included where the ledger prices such memory;
+- **B transition completeness** - the measurement spans the whole encode-to-job transition, including the
+  instant the encode frees, the resident weights upload, and the job's allocations begin;
+- **C resident accounting completeness** - every byte uploaded into the resident weight map during the encode
+  is counted exactly once in the resident term;
+- **D no unaccounted persistent carryover** - no encode-created device allocation survives into the job
+  unrepresented in the six terms;
+- **E the simultaneous-live bound** - the maximum simultaneous live footprint over the whole transition is
+  bounded by `max(P_encode, P_job)`, persistent resident bytes counted once;
+- **F workload coverage** - A-E hold across the supported edit configurations (reference dimensions, canvas
+  sizes, CFG settings, lazy-initialization states); one configuration certifies nothing general.
+
+Disposition (2026-12-02): **FLIPPED, on the card.** A-F were certified in the sanctioned window of 2026-12-02
+(`.agent/_cardwindow_cert.log`; the cert is `tests/models/qwen_image/test_image_need_ledger_real.cu`, whose
+gate E is mechanical at `:1207-1230`: `licensed = p_transition <= max(p_encode, p_job) + resident_slack`).
+Gate E printed **MAX_LICENSED on all five configs**: the certified 1024^2 reference with CFG (encode 960, job
+3652, transition 3652, bound 3801 MiB), the same reference without CFG (960/3634/3634, bound 3783), a 768^2
+reference (540/3245/3245, bound 3393), the t2i row with the gates inert (0/2746/2746, bound 2895) and the
+encode run twice, cold and warm (960/960/3634). Gate C: the encode's lazy upload restated from the operand
+table is 155,833,408 bytes, equal to `ResidentLedger::vae_encoder_bytes` and to the binder's own derivation,
+so the resident bytes enter the resident term exactly once. Gate D: no image allocation survives the encode
+into the job. `max()` is therefore authorized by the measured bound, and `total()` now prices
+`resident_weights + max(reference_encode_peak, dit_activations + latent_and_velocity + vae_peak +
+rope_and_tables + vision_peak)`. The owner authorized the change to the plan's frozen seven-term sum on
+2026-12-02 ("Landar item 8").
+
+Effect: the certified edit row (768x768, a 1024^2 reference, the ViT lane) books **6211 MiB** where it booked
+**7239 MiB** -- the encode's 1028 MiB sits inside the job's 2723 MiB transient window, so the row pays nothing
+for a concurrency the card measured as absent, and the clearance over the 512 MiB floor rises by the same
+1028 MiB. The max's other arm is priced by
+`tests/test_image_device_need.cpp::test_reference_encode_peak_joins_the_admission_as_a_maximum` (an encode
+wider than the job is what the admission pays, and the resident inventory joins both windows), and the nine
+real edit rows from 256^2 to 1024^2 at the 1024/4096/8192-patch reference planes stay inside
+`[max(six, resident+encode), six+encode]`. The remaining over-estimate against the certified bound (6211
+against 3783 MiB) is the resident term's 3488 MiB: the safe direction, and item 3's inventory account, not
+this item's.
 
 ## Measured healthy, so nobody proposes fixing these
 

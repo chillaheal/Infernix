@@ -458,12 +458,13 @@ struct ImageDeviceNeed {
     std::uint64_t vision_peak         = 0; // the ViT lane: one streamed block + its live set
     std::uint64_t reference_encode_peak = 0; // #75: the reference VAE encode's own live set
 
-    // ---- REPORTED FIGURES, not addends: total() above sums the seven terms and only those ----
+    // ---- REPORTED FIGURES, not addends: total() above prices the resident inventory plus the wider of the
+    // job's terms and the encode's window, and only those ----
     //
     // What follows is broken out of the terms above for one reason: a device scope that has no peak
     // reservation of its own can only be checked against the term that bills it, and a reader needs the
-    // figure to read. Neither field joins total(), and the invariant in tests/test_image_device_need.cpp
-    // ("total() is the sum of the seven terms") is what refuses it.
+    // figure to read. Neither field joins total(), and the invariants in tests/test_image_device_need.cpp --
+    // total() on a row with no reference, and both arms of the encode's max -- are what refuse it.
     //
     // The prompt text tower's share of latent_and_velocity, exactly as the block that prices the tower's
     // nineteen buffers assembles it (see text_tower_activations below, beside tower_forward's sites at
@@ -507,7 +508,9 @@ struct ImageDeviceNeed {
     // :152, :189; text_tower.cu's tower_forward frees its planes inside its own call), the ViT runs there too,
     // and the encoder is its own call (encode_reference_image), each inside its own device scope, and a
     // reservation nobody hands over is a dead hoard, not a promise. Their bytes are their own terms'
-    // (vision_peak, latent_and_velocity's text_tower_activations, reference_encode_peak), which total() sums.
+    // (vision_peak, latent_and_velocity's text_tower_activations, reference_encode_peak). Of those three,
+    // vision_peak joins the job's sum (the tower's lane is live with the loop's), the tower's share is inside
+    // latent_and_velocity, and the encode is the OTHER window of the max total() takes -- see total().
     //
     // WHERE THE BYTES GO. The max has two handable arms, and the pipeline hands the buffer to the one that won:
     // a plane of the DECODE (VaeGraph::alloc -- xup, sc, tfin of the winning stage at :384, :388, :392), and the
@@ -540,12 +543,32 @@ struct ImageDeviceNeed {
     // floor-canvas row with the long joint sequence.
     PeakClaimSite predicted_peak_site = PeakClaimSite::kNone;
 
-    // The seven terms, and only they: what the job's own high-water costs. The committed reservation is not an
-    // eighth addend -- it is one of the planes vae_peak bills for the decode stage that writes it (see the
-    // field), so summing it here would bill the same bytes twice.
+    // THE ADMISSION'S PRICE, and the shape of the request it prices. A request runs TWO windows: the
+    // reference VAE encode, and the job. Six of the terms are simultaneous allocations inside the job's own
+    // device scope and sum; the reference encode is a device scope of its own that runs first
+    // (encode_reference_image, before the ViT, the conditioned tower and the loop at
+    // plugins/image/families/qwen_image_2_1.cpp:596, before :604) and frees every allocation before it
+    // returns, success or throw alike (include/infernix/image/job_helpers.h:55-56), so it COMPETES with the
+    // job's transient terms instead of standing beside them. resident_weights joins both: the weights are
+    // bound before the encode runs, and the encoder bytes the encode lazily uploads are the ledger's
+    // vae_encoder_bytes, which the resident term bills exactly once.
+    //
+    // Licensed by the card, not by the ordering: gate E of the cert
+    // (tests/models/qwen_image/test_image_need_ledger_real.cu:1207-1230) measures the maximum simultaneous
+    // live footprint across the whole encode-to-job transition and asserts it under
+    // max(P_encode, P_job) with the resident bytes counted once. The sanctioned window of 2026-12-02 printed
+    // MAX_LICENSED on all five edit configs (.agent/_cardwindow_cert.log: the certified 1024^2 reference with
+    // and without CFG, a 768^2 reference, the t2i inertness, and the encode run twice cold and warm), on the
+    // row this header prices: encode 960, job 3634, transition 3634 MiB, bound 3783 MiB. The additive form
+    // this replaces booked that row at 7239 MiB (docs/research/2026-11-29-image-lane-open-defects.md item 8),
+    // and tests/test_image_device_need.cpp pins both arms of the max beside that row.
+    //
+    // The committed reservation is not an addend -- it is one of the planes vae_peak bills for the decode
+    // stage that writes it (see the field), so summing it here would bill the same bytes twice.
     [[nodiscard]] std::uint64_t total() const noexcept {
-        return dit_activations + latent_and_velocity + resident_weights + vae_peak + rope_and_tables +
-               vision_peak + reference_encode_peak;
+        const std::uint64_t job =
+            dit_activations + latent_and_velocity + vae_peak + rope_and_tables + vision_peak;
+        return resident_weights + (reference_encode_peak > job ? reference_encode_peak : job);
     }
 };
 
