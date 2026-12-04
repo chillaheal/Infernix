@@ -351,7 +351,7 @@ constexpr int kGateThreads         = 256;
 __global__ void __launch_bounds__(kGateThreads)
     upload_pinned_when_kernel(uint4* __restrict__ dst, const uint4* __restrict__ src, std::size_t vectors,
                               const std::uint32_t* ready, const std::uint32_t* expected, std::uint64_t* stats,
-                              const std::int32_t* row) {
+                              const std::int32_t* row, std::uint64_t timeout_ns) {
     if (threadIdx.x == 0) {
         const std::uint32_t want = *expected;
         const auto* word         = reinterpret_cast<const volatile std::uint32_t*>(ready);
@@ -361,7 +361,7 @@ __global__ void __launch_bounds__(kGateThreads)
             do {
                 __nanosleep(200);
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-                if (now - start > kPinnedGateTimeoutNs) { asm volatile("trap;"); }
+                if (now - start > timeout_ns) { asm volatile("trap;"); }
             } while (*word != want);
             if (stats != nullptr && blockIdx.x == 0) {
                 std::uint64_t* at = stats + 2 * (row != nullptr ? *row : 0);
@@ -394,16 +394,18 @@ __global__ void __launch_bounds__(kGateThreads)
 
 void upload_pinned_when(void* device_dst, const void* pinned_src, std::size_t bytes, const std::uint32_t* pinned_ready,
                         const std::uint32_t* device_expected, std::uint64_t* wait_stats, const std::int32_t* wait_row,
-                        cudaStream_t stream) {
+                        std::uint64_t timeout_ns, cudaStream_t stream) {
     if (bytes == 0) { return; }
     if (bytes % 16 != 0 || (reinterpret_cast<std::uintptr_t>(device_dst) | reinterpret_cast<std::uintptr_t>(pinned_src)) % 16 != 0) {
         throw std::invalid_argument("upload_pinned_when: bytes and buffers must be 16-byte multiples");
     }
+    if (timeout_ns == 0) { throw std::invalid_argument("upload_pinned_when: timeout_ns must be positive"); }
     const auto ctas = static_cast<unsigned int>(
         std::min<std::size_t>((bytes + kGateCtaBytes - 1) / kGateCtaBytes, kGateMaxCtas));
     upload_pinned_when_kernel<<<ctas, kGateThreads, 0, stream>>>(static_cast<uint4*>(device_dst),
                                                                  static_cast<const uint4*>(pinned_src), bytes / 16,
-                                                                 pinned_ready, device_expected, wait_stats, wait_row);
+                                                                 pinned_ready, device_expected, wait_stats, wait_row,
+                                                                 timeout_ns);
     CUDA_CHECK(cudaGetLastError());
 }
 

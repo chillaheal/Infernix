@@ -151,6 +151,7 @@ struct NgramRowGate {
     const std::uint32_t* expected  = nullptr; // device
     std::uint64_t* wait_stats      = nullptr; // device U64 [rows, 2]: wait ns and waits, per row
     const std::int32_t* wait_row   = nullptr; // device: the row to add to
+    std::uint64_t timeout_ns       = kPinnedGateTimeoutNs; // the gate node's device-side bound
 };
 
 struct ForwardBatch {

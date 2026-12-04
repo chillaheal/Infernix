@@ -550,7 +550,7 @@ Tensor Forward::ple_embedding(const PleParameters& p, const ForwardBatch& batch)
     if (const NgramRowGate* gate = batch.ngram_gate) {
         // ple_embed is a plain launch (no PDL), so stream order holds it behind the copy.
         upload_pinned_when(batch.ngram_rows.data, gate->pinned_rows, batch.ngram_rows.bytes(), gate->ready,
-                           gate->expected, gate->wait_stats, gate->wait_row, s);
+                           gate->expected, gate->wait_stats, gate->wait_row, gate->timeout_ns, s);
     }
     const NgramRowFormat format = batch.ngram_format.value_or(config_.ple.table.format);
     Tensor e;

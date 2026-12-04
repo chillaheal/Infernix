@@ -67,12 +67,15 @@ void upload_pinned(void* device_dst, const void* pinned_src, std::size_t bytes, 
 // host's values must strictly increase, so a word left from an earlier round never matches.
 // `bytes` and both buffers are 16-byte multiples/aligned. When `wait_stats` (device U64) is set,
 // a wait that found the word unpublished adds its nanoseconds and 1 to the two words at
-// `wait_stats + 2 * *wait_row` (row 0 when `wait_row` is null). A wait longer than
-// kPinnedGateTimeoutNs traps (the context is lost): it bounds a producer bug, not a slow read.
+// `wait_stats + 2 * *wait_row` (row 0 when `wait_row` is null). A wait longer than `timeout_ns`
+// traps (the context is lost): it bounds a producer bug, not a slow read.
+// kPinnedGateTimeoutNs is the production bound; a caller may pass a shorter one, which is how a
+// host test reaches the trap in seconds instead of minutes.
 inline constexpr std::uint64_t kPinnedGateTimeoutNs = 120ULL * 1000 * 1000 * 1000;
 void upload_pinned_when(void* device_dst, const void* pinned_src, std::size_t bytes,
                         const std::uint32_t* pinned_ready, const std::uint32_t* device_expected,
-                        std::uint64_t* wait_stats, const std::int32_t* wait_row, cudaStream_t stream);
+                        std::uint64_t* wait_stats, const std::int32_t* wait_row, std::uint64_t timeout_ns,
+                        cudaStream_t stream);
 
 // Releases the gates waiting for `value`: orders every earlier store to pinned memory (including
 // non-temporal ones) before the word's store.

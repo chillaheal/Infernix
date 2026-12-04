@@ -84,6 +84,19 @@ constexpr Registration kSwitches[] = {
     // chunks read on a worker while its first chunk runs (prefill_walk.cpp). Same bits.
     {"INFERNIX_TMP_NGRAM_PARALLEL_GATHER", Scope::Qwen4Exp, Kind::Flag},
     {"INFERNIX_TMP_NGRAM_FIRST_SPAN_ASYNC", Scope::Qwen4Exp, Kind::Flag},
+    // Debug diagnostic: prints a gated decode round's boundaries (the word staged, the graph enqueued,
+    // the sampler queued, the publish) from models/qwen4_exp/program/program_impl.h, so the last line
+    // before a gate that never released names the boundary the host did not cross.
+    {"INFERNIX_TMP_GATE_WINDOW", Scope::Qwen4Exp, Kind::Flag},
+    // Debug diagnostic: milliseconds the host stands inside read_behind_gate() (models/qwen4_exp/program/
+    // program_impl.h) between the gated launch and the publish, so the gate node's device-side spin can be
+    // made to reach kPinnedGateTimeoutNs on demand and the crash's signature be reproduced deliberately.
+    {"INFERNIX_TMP_GATE_PUBLISH_DELAY_MS", Scope::Qwen4Exp, Kind::Value},
+    // The pinned gate's bound in milliseconds (0 = kPinnedGateTimeoutNs): the device-side deadline of the
+    // gate node AND the host watchdog that publishes the round's word over zeroed rows before it traps,
+    // so a host stall inside the round's launch window fails the request recoverably (core/device.cu,
+    // models/qwen4_exp/program/program_impl.h). A short value is what makes the trap reachable in a test.
+    {"INFERNIX_TMP_GATE_TIMEOUT_MS", Scope::Qwen4Exp, Kind::Value},
     // Debug diagnostic: the prefill projection inputs' FP16 headroom scan, written to this path
     // (models/qwen4_exp/execution/activation_scan.cpp).
     {"INFERNIX_TMP_ACTIVATION_SCAN", Scope::Qwen4Exp, Kind::Value},

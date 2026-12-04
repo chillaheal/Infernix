@@ -46,6 +46,7 @@
 #include "models/qwen3_5/program/vision_control.h"
 #include "ops/offloaded_sparse_moe/cpu/fetch_channel.h"
 #include "ops/offloaded_sparse_moe/cpu/miss_service.h"
+#include "runtime/contract/execution.h"
 #include "infernix/ops/argmax.h"
 #include "infernix/ops/cast.h"
 #include "infernix/ops/gdn_replay.h"
@@ -249,6 +250,9 @@ struct IoLayout {
 // A request's verification rounds whose rows were read behind the n-gram gate, and those reads.
 struct GateTraffic {
     std::uint64_t rounds = 0, reads = 0, read_ns = 0;
+    // The widest gate window of the request's gated rounds: from the round's gate word existing (its
+    // GateRelease) to the publish. The device's mean spin (gate_stats_) hides a single long host stall.
+    std::uint64_t max_window_ns = 0;
 };
 inline constexpr std::size_t kGateStatsBytes     = 16;          // per lane: U64 wait ns, U64 waits
 inline constexpr std::uint64_t kSlowGatedReadNs  = 100000000;   // a gated round's reads warn past 100 ms
@@ -446,6 +450,14 @@ public:
     // right after its gated kernel is enqueued, from inside the launch window the GateRelease must
     // cover (tests/models/qwen4_exp/test_gate_launch_window_real.cpp).
     inline static std::exception_ptr gate_launch_window_fault;
+    // Test-only: nanoseconds the host stands inside the launch window once, at the same boundary the
+    // fault above rethrows from, so a stall past the gate's bound is reproducible on demand (the
+    // watchdog's contract; tests/models/qwen4_exp/test_gate_launch_window_real.cpp).
+    inline static std::uint64_t gate_launch_window_stall_ns = 0;
+
+    // The gate watchdog's thread must not outlive the program: its firing publishes through this
+    // program's pinned rows.
+    ~ProgramImpl() { stop_gate_watchdog(); }
 
     enum class Phase : std::uint8_t { Free, Prefill, Decode, Finishable };
 
@@ -956,6 +968,9 @@ public:
         }
         walk_step_tokens_ = walk_step_tokens_from_environment();
         ngram_agree_         = temporary_switches::flag("INFERNIX_TMP_NGRAM_AGREE");
+        gate_window_debug_   = temporary_switches::flag("INFERNIX_TMP_GATE_WINDOW");
+        gate_publish_delay_ms_ = temporary_switches::integer("INFERNIX_TMP_GATE_PUBLISH_DELAY_MS", 0, 0, 300000);
+        gate_timeout_ms_       = temporary_switches::integer("INFERNIX_TMP_GATE_TIMEOUT_MS", 0, 0, 600000);
         ngram_process_stats_ = temporary_switches::flag("INFERNIX_TMP_NGRAM_PROCESS_STATS");
         ngram_first_span_async_ = temporary_switches::flag("INFERNIX_TMP_NGRAM_FIRST_SPAN_ASYNC");
         ngram_process_accept_ = kNgramAcceptancePriors;
@@ -2547,6 +2562,7 @@ public:
         const bool gated    = graph.executable.ready() && !decode_rows_cached(round_lanes, round_positions);
         stage_decode(round_lanes, round_positions);
         const std::uint32_t word = next_gate_word();
+        gate_window_log("word staged", word, batch);
         // The round's gate word exists from here, and run_decode below enqueues the gated kernel:
         // the guard that publishes `word` is constructed before that launch window, so an error in
         // it publishes the gate (over zeroed rows), the stream drains and the error keeps its
@@ -2555,8 +2571,10 @@ public:
         if (!gated) {
             stage_decode_rows(round_lanes, round_positions);
             publish_pinned_word(gate_ready(), word);
+            gate_window_log("published before the launch", word, batch);
         }
         run_decode(batch, round_positions[0], graph, screened);
+        gate_window_log("run_decode returned", word, batch);
         for (std::int32_t b = 0; b < batch; ++b) { ++lanes_[lanes[b]].state_tokens; }
         sample(round_lanes, round_positions, [&] {
             if (!gated) { return; }
@@ -3461,7 +3479,7 @@ private:
     void report_ngram(const Lane& lane) noexcept {
         try {
             const auto& n = lane.ngram;
-            char text[192];
+            char text[256];
             std::snprintf(text, sizeof(text),
                           "n-gram rows: %llu requested, %.1f%% host-cache hits, %llu NVMe reads, %.1f ms of reads",
                           static_cast<unsigned long long>(n.rows),
@@ -3475,10 +3493,11 @@ private:
                 device_.synchronize();
                 std::snprintf(text, sizeof(text),
                               "; %llu gated rounds: %llu NVMe reads (%.1f ms) behind the gate, the GPU waited in %llu "
-                              "(mean %.1f us)",
+                              "(mean %.1f us), host window max %.1f ms",
                               static_cast<unsigned long long>(g.rounds), static_cast<unsigned long long>(g.reads),
                               static_cast<double>(g.read_ns) * 1e-6, static_cast<unsigned long long>(waits[1]),
-                              waits[1] ? static_cast<double>(waits[0]) * 1e-3 / static_cast<double>(waits[1]) : 0.0);
+                              waits[1] ? static_cast<double>(waits[0]) * 1e-3 / static_cast<double>(waits[1]) : 0.0,
+                              static_cast<double>(g.max_window_ns) * 1e-6);
                 line += text;
             }
             diagnostic(line, DiagnosticLevel::Debug);
@@ -3487,6 +3506,16 @@ private:
 
     std::uint32_t* gate_ready() const { return static_cast<std::uint32_t*>(gate_host_.data()); }
 
+    // INFERNIX_TMP_GATE_WINDOW: a gate whose host publisher never runs traps the context at
+    // kPinnedGateTimeoutNs (core/device.cu). The last line before the trap names the boundary the
+    // host never crossed, which is the round's window the producer bug sits in.
+    void gate_window_log(const char* site, std::uint32_t word, std::int32_t batch) {
+        if (!gate_window_debug_) { return; }
+        char text[128];
+        std::snprintf(text, sizeof(text), "gate window | %s | word %u | batch %d", site, word, batch);
+        diagnostic(text, DiagnosticLevel::Warning);
+    }
+
     // The n-gram gate of a decode or verification graph: the pinned rows behind the round's word.
     execution::NgramRowGate row_gate() const {
         auto* io_device = static_cast<std::byte*>(io_device_.p);
@@ -3494,7 +3523,8 @@ private:
                 .ready       = gate_ready(),
                 .expected    = reinterpret_cast<const std::uint32_t*>(io_device + io_layout_.gate),
                 .wait_stats  = static_cast<std::uint64_t*>(gate_stats_.p),
-                .wait_row    = reinterpret_cast<const std::int32_t*>(io_device + io_layout_.slots)};
+                .wait_row    = reinterpret_cast<const std::int32_t*>(io_device + io_layout_.slots),
+                .timeout_ns  = gate_timeout_ns()};
     }
 
     std::uint32_t lane_index(const Lane& lane) const noexcept {
@@ -3507,18 +3537,130 @@ private:
         ProgramImpl* owner = nullptr;
         std::uint32_t word = 0;
         std::size_t bytes  = 0;
-        GateRelease(ProgramImpl* o, std::uint32_t w, std::size_t b) : owner(o), word(w), bytes(b) {}
+        // Arming the watchdog belongs to constructing the guard: from here the round's word must be
+        // published -- by the publish site, or by the watchdog -- before the gate node traps.
+        GateRelease(ProgramImpl* o, std::uint32_t w, std::size_t b) : owner(o), word(w), bytes(b) {
+            if (owner != nullptr) { owner->arm_gate_watchdog(word, bytes); }
+        }
         GateRelease(const GateRelease&)            = delete;
         GateRelease& operator=(const GateRelease&) = delete;
         ~GateRelease() {
             if (owner == nullptr) { return; }
             std::memset(owner->host_io() + owner->io_layout_.ngram, 0, bytes);
             publish_pinned_word(owner->gate_ready(), word);
+            owner->gate_window_log("guard published over zeroed rows", word, 0);
         }
     };
 
+    // The pinned gate's bound: INFERNIX_TMP_GATE_TIMEOUT_MS, else kPinnedGateTimeoutNs. It is both the
+    // gate node's device-side deadline and the host's own bound on the round's publish.
+    std::uint64_t gate_timeout_ns() const {
+        return gate_timeout_ms_ > 0 ? static_cast<std::uint64_t>(gate_timeout_ms_) * 1000000ULL
+                                    : kPinnedGateTimeoutNs;
+    }
+
+    // The gate node traps kPinnedGateTimeoutNs after the round's launch, and the only thing that keeps
+    // it from firing is the host publishing the round's word. A host stall inside the round's launch
+    // window (a cold page cache, an SSD read, a preempted thread) is exactly that, and the trap is what
+    // kills the serve: every CUDA call after it answers cudaErrorLaunchFailure and the process
+    // fastfails. So the host bounds its own window. This thread publishes the word over zeroed rows --
+    // what the GateRelease does for a round that ends early -- before the deadline, and the round fails
+    // as a RecoverableExecutionError at the host's next checkpoint: the request is lost, the context is
+    // not. The WARN is written by the checkpoint, never from this thread.
+    void arm_gate_watchdog(std::uint32_t word, std::size_t bytes) {
+        const std::uint64_t timeout = gate_timeout_ns();
+        // Fire with a margin so the publish lands before the node's own deadline: a quarter of the
+        // bound, at most five seconds.
+        const std::uint64_t margin = std::min(timeout / 4, 5ULL * 1000 * 1000 * 1000);
+        std::unique_lock lock(gate_watchdog_.mutex);
+        gate_watchdog_.armed    = true;
+        gate_watchdog_.word     = word;
+        gate_watchdog_.bytes    = bytes;
+        gate_watchdog_.fault    = nullptr;
+        gate_watchdog_.deadline = Clock::now() +
+                                  std::chrono::nanoseconds(timeout > margin ? timeout - margin : timeout / 2);
+        gate_window_open_ = Clock::now();
+        if (!gate_watchdog_.running) {
+            gate_watchdog_.running = true;
+            gate_watchdog_.thread  = std::thread([this] { gate_watchdog_loop(); });
+        }
+        gate_watchdog_.cv.notify_all();
+    }
+
+    void disarm_gate_watchdog() {
+        std::unique_lock lock(gate_watchdog_.mutex);
+        gate_watchdog_.armed = false;
+    }
+
+    void gate_watchdog_loop() {
+        std::unique_lock lock(gate_watchdog_.mutex);
+        while (!gate_watchdog_.stop) {
+            if (!gate_watchdog_.armed) {
+                gate_watchdog_.cv.wait(lock);
+                continue;
+            }
+            if (gate_watchdog_.cv.wait_until(lock, gate_watchdog_.deadline) == std::cv_status::timeout &&
+                gate_watchdog_.armed) {
+                // The host never published. Zero the rows and release the word: host memory only, so no
+                // CUDA call runs on this thread. The enqueued gate passes and the context survives.
+                gate_watchdog_.fired_word = gate_watchdog_.word;
+                gate_watchdog_.armed      = false;
+                std::memset(host_io() + io_layout_.ngram, 0, gate_watchdog_.bytes);
+                publish_pinned_word(gate_ready(), gate_watchdog_.fired_word);
+                gate_watchdog_.fault = std::make_exception_ptr(runtime::RecoverableExecutionError(
+                    "the pinned gate's host publisher stalled past " +
+                    std::to_string(gate_timeout_ns() / 1000000ULL) +
+                    " ms: the round's word was published over zeroed rows"));
+            }
+        }
+    }
+
+    // The round's gate window closed: keep the max (a single long stall is invisible in the mean the
+    // request's report prints) and warn past the slow-read bound.
+    void close_gate_window(Lane& lane) {
+        const std::uint64_t window = elapsed_ns(gate_window_open_);
+        lane.gate.max_window_ns    = std::max(lane.gate.max_window_ns, window);
+        if (window > kSlowGatedReadNs) {
+            diagnostic("gate window " + std::to_string(window / 1000000ULL) +
+                           " ms from the launch to the publish (the bound is " +
+                           std::to_string(gate_timeout_ns() / 1000000ULL) + " ms)",
+                       DiagnosticLevel::Warning);
+        }
+    }
+
+    // The host's checkpoint after a stall inside the window: reports and rethrows the watchdog's
+    // error once. The gate already published, so the round's own GateRelease is a no-op publish.
+    void check_gate_watchdog() {
+        std::exception_ptr fault;
+        std::uint32_t word = 0;
+        {
+            std::unique_lock lock(gate_watchdog_.mutex);
+            fault       = std::exchange(gate_watchdog_.fault, nullptr);
+            word        = gate_watchdog_.fired_word;
+        }
+        if (fault == nullptr) { return; }
+        gate_window_log("watchdog published over zeroed rows", word, 0);
+        diagnostic("gate watchdog: published the round's word over zeroed rows after the host stalled"
+                       " inside the launch window (the request fails; the context is intact)",
+                   DiagnosticLevel::Warning);
+        std::rethrow_exception(fault);
+    }
+
+    void stop_gate_watchdog() {
+        {
+            std::unique_lock lock(gate_watchdog_.mutex);
+            gate_watchdog_.stop = true;
+        }
+        gate_watchdog_.cv.notify_all();
+        if (gate_watchdog_.thread.joinable()) { gate_watchdog_.thread.join(); }
+    }
+
     // Test-only: rethrows the injected gate launch-window fault once (gate_launch_window_fault).
     void check_gate_launch_window_fault() {
+        if (gate_launch_window_stall_ns > 0) {
+            const std::uint64_t ns = std::exchange(gate_launch_window_stall_ns, 0ULL);
+            std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+        }
         if (gate_launch_window_fault == nullptr) { return; }
         auto fault = std::move(gate_launch_window_fault);
         gate_launch_window_fault = nullptr;
@@ -3862,11 +4004,27 @@ private:
     // After a gated launch: submits the queued work, reads the rows (`read`), releases the gate and
     // counts the reads toward `lane` (the round's first row).
     void read_behind_gate(Lane& lane, std::uint32_t word, const std::function<void()>& read) {
+        gate_window_log("reading rows behind the gate", word, 0);
+        // INFERNIX_TMP_GATE_PUBLISH_DELAY_MS: stand between the gated launch and the publish, so the gate
+        // node's device-side spin reaches kPinnedGateTimeoutNs on demand: the context dies, the host's next
+        // CUDA call reports cudaErrorLaunchFailure, and the process fastfails 0xc0000409. Debug only.
+        if (gate_publish_delay_ms_ > 0) {
+            diagnostic("gate publish delayed " + std::to_string(gate_publish_delay_ms_) +
+                           " ms before reading the rows (the gate node traps at " +
+                           std::to_string(kPinnedGateTimeoutNs / 1000000000ULL) + " s)",
+                       DiagnosticLevel::Warning);
+            std::this_thread::sleep_for(std::chrono::milliseconds(gate_publish_delay_ms_));
+        }
+        check_gate_watchdog(); // the stall above is the stall the watchdog bounds
         device_.flush();
         const NgramVolume::Counters before = volume_.counters();
         read();
+        check_gate_watchdog(); // the reads themselves stalled past the bound: the rows are zeroed
         const NgramVolume::Counters& after = volume_.counters();
         publish_pinned_word(gate_ready(), word);
+        disarm_gate_watchdog();
+        gate_window_log("published", word, 0);
+        close_gate_window(lane);
         ++lane.gate.rounds;
         lane.gate.reads += after.reads - before.reads;
         lane.gate.read_ns += after.read_ns - before.read_ns;
@@ -4189,6 +4347,7 @@ private:
         upload_pinned(io_device_.p, io_host_.data(), io_layout_.ngram, s);
         if (cpu_service_) { cpu_service_->wake(); } // its first request comes within this round
         residency_->before_round(s, /*landing=*/true, /*walking=*/walk_.active);
+        gate_window_log("launch window open", 0, batch);
         const execution::NgramRowGate gate = row_gate();
         const auto body = [&] {
             forward_call(batch, 1, batch, nullptr, nullptr, nullptr, &gate, false, /*decode_round=*/true, screened);
@@ -4199,8 +4358,10 @@ private:
         } else {
             replay(graph, body);
         }
+        gate_window_log("graph enqueued", 0, batch);
         check_gate_launch_window_fault(); // the gate is enqueued: inside the window the guard covers
         residency_->enqueue_route_download(s, batch);
+        gate_window_log("route download queued", 0, batch);
     }
 
     // screened-lm-head: whether a round of these rows and `columns` logit columns takes the screened head.
@@ -5616,7 +5777,9 @@ private:
             ops::sample(logits, out, token_domain_, static_cast<const ops::SamplingConfig*>(configs_.p), logical,
                         ops::kSamplePurposeDecode, *work_, s);
         }
+        gate_window_log("sampler queued", 0, batch);
         CUDA_CHECK(cudaMemcpyAsync(host_sampled_.data(), sampled_.p, 4ULL * batch, cudaMemcpyDeviceToHost, s));
+        gate_window_log("sample queued", 0, batch);
         if (before_wait) { before_wait(); }
         device_.synchronize();
         check_expert_error();
@@ -7051,6 +7214,30 @@ private:
     // published value (strictly increasing, never 0) and per-lane device wait statistics.
     PinnedHostBuffer gate_host_{64};
     std::uint32_t gate_sequence_ = 0;
+    // INFERNIX_TMP_GATE_WINDOW: prints a gated round's boundaries (gate_window_log).
+    bool gate_window_debug_ = false;
+    // INFERNIX_TMP_GATE_PUBLISH_DELAY_MS: milliseconds the host stands inside read_behind_gate() before it
+    // publishes, so the gate node's device-side 120 s trap can be provoked on demand (0 = off).
+    std::int64_t gate_publish_delay_ms_ = 0;
+    std::int64_t gate_timeout_ms_       = 0; // INFERNIX_TMP_GATE_TIMEOUT_MS; 0 = kPinnedGateTimeoutNs
+
+    // One gated round's watchdog: the armed deadline of the round whose gate word must be published, and
+    // the fault it raises when the host did not. The thread is created on the first armed round.
+    struct GateWatchdogState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::thread thread;
+        bool running = false;
+        bool stop    = false;
+        bool armed   = false;
+        Clock::time_point deadline{};
+        std::uint32_t word       = 0;
+        std::uint32_t fired_word = 0;
+        std::size_t bytes        = 0;
+        std::exception_ptr fault;
+    };
+    GateWatchdogState gate_watchdog_;
+    Clock::time_point gate_window_open_{}; // the armed round's window, for close_gate_window
     DeviceBuffer gate_stats_;
     // BF16 [1]: NgramTableConfig::fp8_scale, or FP32 [1]: NgramTableConfig::nvfp4_scale, when another
     // volume records it
