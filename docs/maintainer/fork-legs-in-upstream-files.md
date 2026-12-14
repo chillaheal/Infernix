@@ -16286,13 +16286,13 @@ Sekvens-sorterna (deletion / reorder / duplication) ar INTE buckets langre; de s
 som bevislinjer i raden: raw- och -w-numstat for F->ours och for F->tag, samt
 raw-line inversions och excess multiplicity for bada riktningarna mot F.
 
-Summa: 1334 rader + 1221 filer i `## Uteslutna filer` + 41 filer i `## Manifest 3` = 2596 (scope: 2596).
+Summa: 1334 rader + 1222 filer i `## Uteslutna filer` + 59 filer i `## Manifest 3` = 2615 (scope: 2615). Adderingen av 18 keep-ours-poster (namnbyte qwen4_exp->qwen4) och 1 UPSTREAM_ONLY-linje matt 2026-12-14.
 
 Buckets (t2_classify4.py):
 - HISTORY_UNRESOLVED   456
-- UPSTREAM_ONLY        1222
+- UPSTREAM_ONLY        1223
 - FORK_ONLY            8
-- BOTH_SIDES_MODIFIED  910
+- BOTH_SIDES_MODIFIED  928
 
 Tolkning av kategori i bucket 4: regel 4 sager `fork-leg` (handunion). For
 dokument- och datafiltyper (.md, .json, .py, .txt, NOTICE, .clangd) och
@@ -17767,10 +17767,28 @@ vara; manifest 2 ager filen; drivaren porterar den som keep-ours med SHA-256-ide
 - tools/artifact/codecs/ggml_tables.py :: HISTORY_UNRESOLVED :: our-only-rader 0 :: F->ours 384/0 :: F->tag 582 added
 - tools/quality/__init__.py :: HISTORY_UNRESOLVED :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0 added
 - tools/quality/shadow/__init__.py :: HISTORY_UNRESOLVED :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0 added
+- src/models/qwen4_exp/config.h :: BOTH_SIDES_MODIFIED :: our-only-rader 22 :: F->ours 81/1 :: F->tag 0/157 :: T-motsvarighet src/models/qwen4/config.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/execution/forward.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 407 :: F->ours 781/223 :: F->tag 0/785 :: T-motsvarighet src/models/qwen4/execution/forward.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/execution/forward.h :: BOTH_SIDES_MODIFIED :: our-only-rader 49 :: F->ours 155/21 :: F->tag 0/309 :: T-motsvarighet src/models/qwen4/execution/forward.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/execution/parameters.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 19 :: F->ours 213/20 :: F->tag 0/228 :: T-motsvarighet src/models/qwen4/execution/parameters.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/execution/parameters.h :: BOTH_SIDES_MODIFIED :: our-only-rader 11 :: F->ours 59/6 :: F->tag 0/109 :: T-motsvarighet src/models/qwen4/execution/parameters.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/load.h :: BOTH_SIDES_MODIFIED :: our-only-rader 11 :: F->ours 9/0 :: F->tag 0/54 :: T-motsvarighet src/models/qwen4/load.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/model.h :: BOTH_SIDES_MODIFIED :: our-only-rader 6 :: F->ours 6/10 :: F->tag 0/90 :: T-motsvarighet src/models/qwen4/model.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/program/prefill_walk.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 123 :: F->ours 290/39 :: F->tag 0/353 :: T-motsvarighet src/models/qwen4/program/prefill_walk.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/program/prefix/prefix_cache.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 88 :: F->ours 108/23 :: F->tag 0/555 :: T-motsvarighet src/models/qwen4/program/prefix/prefix_cache.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- src/models/qwen4_exp/program/program.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 244 :: F->ours 292/14 :: F->tag 0/161 :: T-motsvarighet src/models/qwen4/program/program.cpp (namnbyte qwen4_exp->qwen4, git parerar den som rename F->tag med likhet 055)
+- src/models/qwen4_exp/program/program_impl.h :: BOTH_SIDES_MODIFIED :: our-only-rader 1778 :: F->ours 3364/390 :: F->tag 0/4337 :: T-motsvarighet src/models/qwen4/program/program_impl.h (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_expert_fault_real.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 13 :: F->ours 3/4 :: F->tag 0/130 :: T-motsvarighet tests/models/qwen4/test_expert_fault_real.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_host_expert_tier.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 15 :: F->ours 388/13 :: F->tag 0/378 :: T-motsvarighet tests/models/qwen4/test_host_expert_tier.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_host_tier.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 8 :: F->ours 43/2 :: F->tag 0/477 :: T-motsvarighet tests/models/qwen4/test_host_tier.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_preemption_real.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 24 :: F->ours 46/14 :: F->tag 0/164 :: T-motsvarighet tests/models/qwen4/test_preemption_real.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_prefix_cache_real.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 17 :: F->ours 147/33 :: F->tag 0/350 :: T-motsvarighet tests/models/qwen4/test_prefix_cache_real.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/test_memory_plan.cpp :: BOTH_SIDES_MODIFIED :: our-only-rader 103 :: F->ours 189/4 :: F->tag 0/400 :: T-motsvarighet tests/models/qwen4/test_memory_plan.cpp (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
+- tests/models/qwen4_exp/tests.cmake :: BOTH_SIDES_MODIFIED :: our-only-rader 69 :: F->ours 84/2 :: F->tag 0/102 :: T-motsvarighet tests/models/qwen4/tests.cmake (namnbyte qwen4_exp->qwen4, git parerar den inte som rename (<50% traskel); namnbytet foljer slakten)
 
 ## Undantagna fran ankare
 
-De 41 filerna i `## Manifest 3`: filer med en rad-behovande bucket men utan
+De 59 filerna i `## Manifest 3`: filer med en rad-behovande bucket men utan
 radbyggbar token, sa ingen ankarbar rad kan byggas for dem. De ar INTE en del av
 manifest 3:s inventarium (matt: 0/41 i den tillagda listan T..R, 0/41 i copy-set,
 41/41 narvarande i bade T och R), sa manifest 2 ager dem. Varje post ar pins med
@@ -17780,7 +17798,7 @@ undantag ar ett pastand om en uppstroms agd fil. En avvikelse ar exit 1, aldrig
 en tyst urgroning. Faltet `copy-set: nej` ar dokumenterat: lane-listan bar aldrig
 en uppstroms agd fil, och `anchors:` ar en sentinel, inte ett ankare grinden sog.
 
-Antal poster: 41. Bucket: BOTH_SIDES_MODIFIED x 6, HISTORY_UNRESOLVED x 35.
+Antal poster: 59. Bucket: BOTH_SIDES_MODIFIED x 24, HISTORY_UNRESOLVED x 35.  fran 2026-12-14: 18 av posterna ar filer forlagget bar under ett namn som uppstromen bytte ut (`src/models/qwen4_exp/` -> `src/models/qwen4/`, `tests/models/qwen4_exp/` -> `tests/models/qwen4/`); for dem ar T-motsvarigheten matt i stallet for en ordgrank T-traff.
 
 Drivaren porterar varje post som keep-ours med SHA-256-identitet: basens text
 ersatts av var, och hashen ovan ar den identitet uppfyllelsen kontrolleras mot.
@@ -18194,6 +18212,223 @@ ersatts av var, och hashen ovan ar den identitet uppfyllelsen kontrolleras mot.
     does: upstroms agd fil utan radbyggbar token; 0 bytes och 0 rader i R, manifest 2 ager filen
       R: present, T: present, F: absent; SHA-256 matt av git show R:tools/quality/shadow/__init__.py
       HISTORY_UNRESOLVED :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0 added
+
+    file: src/models/qwen4_exp/config.h
+    category: fork-leg
+    anchors: HyperConnectionConfig, NgramTableConfig, AttentionConfig, DFlash2Config
+    reason: BOTH_SIDES_MODIFIED
+    sha256: c9fa8d3712b5e53d038fd8da52b29a8ddcb3d3ac301bb8c1951f33759c098851
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/config.h (present i taggen)
+      F->ours 81/1 :: F->tag 0/157 :: our-only-rader 22 mot bas-blobben src/models/qwen4/config.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/config.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/config.h
+
+    file: src/models/qwen4_exp/execution/forward.cpp
+    category: fork-leg
+    anchors: gated_delta_net_workspace_capacity_bytes, screened_text_head_logits, capture_draft_features, moe_workspace_bytes
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 5ca5751e5fc2f5ad3e25c03b88a57a605c618a4fa4ff013bc3346afae20f3441
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/execution/forward.cpp (present i taggen)
+      F->ours 781/223 :: F->tag 0/785 :: our-only-rader 407 mot bas-blobben src/models/qwen4/execution/forward.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/execution/forward.cpp
+      SHA-256 matt av git show R:src/models/qwen4_exp/execution/forward.cpp
+
+    file: src/models/qwen4_exp/execution/forward.h
+    category: fork-leg
+    anchors: Forward, ForwardExperts, ForwardVerify, ForwardBatch
+    reason: BOTH_SIDES_MODIFIED
+    sha256: d3d6313e80fdb0be395c6a3e21349ec555113e5dc8a4ee8db6d1a57f0247398d
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/execution/forward.h (present i taggen)
+      F->ours 155/21 :: F->tag 0/309 :: our-only-rader 49 mot bas-blobben src/models/qwen4/execution/forward.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/execution/forward.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/execution/forward.h
+
+    file: src/models/qwen4_exp/execution/parameters.cpp
+    category: fork-leg
+    anchors: prepare_attn_input_proj_weights, with_context, ggml_linear, joined_bias
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 468a6dbd017e75c0206fd1807f59894993083a8da142d88cae8bba0049d744d4
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/execution/parameters.cpp (present i taggen)
+      F->ours 213/20 :: F->tag 0/228 :: our-only-rader 19 mot bas-blobben src/models/qwen4/execution/parameters.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/execution/parameters.cpp
+      SHA-256 matt av git show R:src/models/qwen4_exp/execution/parameters.cpp
+
+    file: src/models/qwen4_exp/execution/parameters.h
+    category: fork-leg
+    anchors: HyperConnectionParameters, DFlash2LayerParameters, AttentionParameters, DraftHeadParameters
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 51e9865258179f4b37b615d3e228668c6ab9d5534baa45783cdfd99aea91c7b4
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/execution/parameters.h (present i taggen)
+      F->ours 59/6 :: F->tag 0/109 :: our-only-rader 11 mot bas-blobben src/models/qwen4/execution/parameters.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/execution/parameters.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/execution/parameters.h
+
+    file: src/models/qwen4_exp/load.h
+    category: fork-leg
+    anchors: LoadPlan, expert_profile_message
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 83e54a01378398ca4430c6c3d35f50ae5b3fef0a7488dfebf70b85d8208bf854
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/load.h (present i taggen)
+      F->ours 9/0 :: F->tag 0/54 :: our-only-rader 11 mot bas-blobben src/models/qwen4/load.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/load.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/load.h
+
+    file: src/models/qwen4_exp/model.h
+    category: fork-leg
+    anchors: MaterializationStats, InstanceInfo, LoadPlan
+    reason: BOTH_SIDES_MODIFIED
+    sha256: aa4a39072b0f5fb1bdb89666facacf893bcac5cd08a6368b6130e1ee4e6f14cc
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/model.h (present i taggen)
+      F->ours 6/10 :: F->tag 0/90 :: our-only-rader 6 mot bas-blobben src/models/qwen4/model.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/model.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/model.h
+
+    file: src/models/qwen4_exp/program/prefill_walk.cpp
+    category: fork-leg
+    anchors: INFERNIX_TMP_DECODE_SHARE_WALK_TOKENS, walk_step_tokens_from_environment, moe_workspace_bytes, walk_prefetch_rows
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 35484a25e4d67098202524877095f28776aa902dce24e1c717286935d8531a7a
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/program/prefill_walk.cpp (present i taggen)
+      F->ours 290/39 :: F->tag 0/353 :: our-only-rader 123 mot bas-blobben src/models/qwen4/program/prefill_walk.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/program/prefill_walk.cpp
+      SHA-256 matt av git show R:src/models/qwen4_exp/program/prefill_walk.cpp
+
+    file: src/models/qwen4_exp/program/prefix/prefix_cache.cpp
+    category: fork-leg
+    anchors: drop_snapshot_device_image, await_extended_endpoint, plan_prefix_host_layout, abandon_staged_capture
+    reason: BOTH_SIDES_MODIFIED
+    sha256: f58df2c29cc0045310dd046f39c211e9193757c5c420b117998f1e2f5ef7c218
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/program/prefix/prefix_cache.cpp (present i taggen)
+      F->ours 108/23 :: F->tag 0/555 :: our-only-rader 88 mot bas-blobben src/models/qwen4/program/prefix/prefix_cache.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/program/prefix/prefix_cache.cpp
+      SHA-256 matt av git show R:src/models/qwen4_exp/program/prefix/prefix_cache.cpp
+
+    file: src/models/qwen4_exp/program/program.cpp
+    category: fork-leg
+    anchors: INGEN_RADBYGGBAR_TOKEN
+    reason: BOTH_SIDES_MODIFIED
+    sha256: e99efaedbd826e521e393b171c5bf58db18852e58775d30ad82a1277824fe5de
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/program/program.cpp (present i taggen)
+      F->ours 292/14 :: F->tag 0/161 :: our-only-rader 244 mot bas-blobben src/models/qwen4/program/program.cpp
+      git parerar den som rename F->tag med likhet 055; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/program/program.cpp
+      SHA-256 matt av git show R:src/models/qwen4_exp/program/program.cpp
+
+    file: src/models/qwen4_exp/program/program_impl.h
+    category: fork-leg
+    anchors: INGEN_RADBYGGBAR_TOKEN
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 49c3f6fa8edae0b6702bb79080d5c8a0e9ef9e35d624436f95b1e5f4db2aa74c
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet src/models/qwen4/program/program_impl.h (present i taggen)
+      F->ours 3364/390 :: F->tag 0/4337 :: our-only-rader 1778 mot bas-blobben src/models/qwen4/program/program_impl.h
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:src/models/qwen4_exp/program/program_impl.h
+      SHA-256 matt av git show R:src/models/qwen4_exp/program/program_impl.h
+
+    file: tests/models/qwen4_exp/test_expert_fault_real.cpp
+    category: fork-leg
+    anchors: infernix_qwen4_exp_expert_fault_real_test
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 89a67ae5f5e5d361a514db71aa40d8cf12d650b4fcbbfdbf28c046df7a566826
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_expert_fault_real.cpp (present i taggen)
+      F->ours 3/4 :: F->tag 0/130 :: our-only-rader 13 mot bas-blobben tests/models/qwen4/test_expert_fault_real.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_expert_fault_real.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_expert_fault_real.cpp
+
+    file: tests/models/qwen4_exp/test_host_expert_tier.cpp
+    category: fork-leg
+    anchors: infernix_host_tier_mixed, test_fetch_unpinned, test_mixed_strides, test_stream_reads
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 34fcde2deaf5e85b3d34e11c4fc5bfc4f4bd457bb19b294b8dea1e48d37ba696
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_host_expert_tier.cpp (present i taggen)
+      F->ours 388/13 :: F->tag 0/378 :: our-only-rader 15 mot bas-blobben tests/models/qwen4/test_host_expert_tier.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_host_expert_tier.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_host_expert_tier.cpp
+
+    file: tests/models/qwen4_exp/test_host_tier.cpp
+    category: fork-leg
+    anchors: replenish_demotion_list, test_stream_pins, test_transitions, test_warm_fill
+    reason: BOTH_SIDES_MODIFIED
+    sha256: a8fb33a2ced433b2cf773d76a36d9b12642f6c75afbad52341156ed56f4bc83f
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_host_tier.cpp (present i taggen)
+      F->ours 43/2 :: F->tag 0/477 :: our-only-rader 8 mot bas-blobben tests/models/qwen4/test_host_tier.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_host_tier.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_host_tier.cpp
+
+    file: tests/models/qwen4_exp/test_preemption_real.cpp
+    category: fork-leg
+    anchors: infernix_qwen4_exp_preemption_real_test, synthetic_tokens, common_prefix, run_mode
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 0ad140e9fb85b4fc2348a861e539b6b5f9eea474a722ffde3ac426f2d4e4d6f7
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_preemption_real.cpp (present i taggen)
+      F->ours 46/14 :: F->tag 0/164 :: our-only-rader 24 mot bas-blobben tests/models/qwen4/test_preemption_real.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_preemption_real.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_preemption_real.cpp
+
+    file: tests/models/qwen4_exp/test_prefix_cache_real.cpp
+    category: fork-leg
+    anchors: infernix_qwen4_exp_prefix_cache_real_test, run_identical_burst, first_difference, synthetic_tokens
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 5f33689e95fcc06422a8a507e8dba5695cf929fbb89dff2e98feefea8e0b3dad
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_prefix_cache_real.cpp (present i taggen)
+      F->ours 147/33 :: F->tag 0/350 :: our-only-rader 17 mot bas-blobben tests/models/qwen4/test_prefix_cache_real.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_prefix_cache_real.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_prefix_cache_real.cpp
+
+    file: tests/models/qwen4_exp/test_memory_plan.cpp
+    category: fork-leg
+    anchors: INGEN_RADBYGGBAR_TOKEN
+    reason: BOTH_SIDES_MODIFIED
+    sha256: dc81668aaf178089dbf77c758ad50c62d0f46ac333c66087bcd0a9f5dcd9935d
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/test_memory_plan.cpp (present i taggen)
+      F->ours 189/4 :: F->tag 0/400 :: our-only-rader 103 mot bas-blobben tests/models/qwen4/test_memory_plan.cpp
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/test_memory_plan.cpp
+      SHA-256 matt av git show R:tests/models/qwen4_exp/test_memory_plan.cpp
+
+    file: tests/models/qwen4_exp/tests.cmake
+    category: fork-leg
+    anchors: INGEN_RADBYGGBAR_TOKEN
+    reason: BOTH_SIDES_MODIFIED
+    sha256: 5ba93c63c00b83ad7dbc578fd6b75da6b32788ede1cd71c6b9aa942b3fcd8ca3
+    copy-set: nej
+    does: uppstroms agd fil under forlaggets namn; manifest 2 ager den som keep-ours med SHA-256-identitet
+      R: present, T: absent (ordgrant), F: present; T-motsvarighet tests/models/qwen4/tests.cmake (present i taggen)
+      F->ours 84/2 :: F->tag 0/102 :: our-only-rader 69 mot bas-blobben tests/models/qwen4/tests.cmake
+      git parerar den inte som rename (<50% traskel); namnbytet foljer slakten; ankaren arvade fran manifest 3:raden, matta i git show R:tests/models/qwen4_exp/tests.cmake
+      SHA-256 matt av git show R:tests/models/qwen4_exp/tests.cmake
+
 
 
 ## Uteslutna filer (basversionen tas)
@@ -19424,4 +19659,5 @@ ar inte buckets.
 - tools/streaming_http/__init__.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
 - tools/streaming_http/sse.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
 - tools/upgrade_ninfer_v2_to_v3.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
+- src/models/qwen4_exp/program/prefix/persist.cpp :: UPSTREAM_ONLY :: our-only-rader 304 :: F->ours 0/0 :: F->tag 0/415 :: T-motsvarighet src/models/qwen4/program/prefix/persist.cpp (namnbyte qwen4_exp->qwen4; grenen rorde aldrig filen, sa basens version galler)
 

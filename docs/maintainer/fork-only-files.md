@@ -28,21 +28,23 @@ merge pa 1676 filer):
   git diff --diff-filter=A --name-only T R                 = 456 tillagda filer (matt)
   git ls-tree -r --name-only R                             = 3111 filer
   git ls-tree -r --name-only T                             = 3615 filer
-  manifest 1: `### <path>`-sektioner                       = 61 unika (matt)
-  varav filer som ocksa ar tillagda                        = 22 (COVERED_BY_MANIFEST_1)
+  manifest 1: `### <path>`-sektioner                       = 63 unika (matt 2026-12-14, efter att lane-seam-raden for tests.cmake flyttade till taggens sokvag)
+  varav filer som ocksa ar tillagda                        = 21 (matt: snittet manifest 1-headings x tillagda listan; varav COVERED_BY_MANIFEST_1 18, KEEP_OURS_IN_MANIFEST_2 3, SUPERSEDED_BY_CURRENT_IMPLEMENTATION 0, ingen egen post 0)
   varav filer som finns i T (uppstroms agda, ej tillagda)  = 39
 
 Klassificering per kod (sluten mangd, en post per sokvag, inga wildcard-poster):
 
-  SPIKE_EXPERIMENTAL                       175
-  DESIGN_DOC                               31
-  COVERED_BY_MANIFEST_1                    22
-  RESEARCH_NOTE                            5
+  SPIKE_EXPERIMENTAL                   175
+  DESIGN_DOC                           31
+  COVERED_BY_MANIFEST_1                18
+  KEEP_OURS_IN_MANIFEST_2              18
+  SUPERSEDED_BY_CURRENT_IMPLEMENTATION 1
+  RESEARCH_NOTE                        5
 
 Redovisning (matt av detta skript, ej asiktat):
 
-  rader (221) + undantag (233) + ankare-undantag (2) = 456 (tillagda: 456)
-  parvisa snitt: rader x undantag = 0, rader x ankare-undantag = 0, undantag x ankare-undantag = 0
+  rader (206) + undantag (248) + ankare-undantag (2) = 456 (tillagda: 456). Flyttade 2026-12-14: 15 rader ur slakten blev undantag med bucket (14 KEEP_OURS_IN_MANIFEST_2, 1 SUPERSEDED_BY_CURRENT_IMPLEMENTATION), 4 filer redan undantagna bytte bara anledning
+  parvisa snitt: rader x undantag = 0, rader x ankare-undantag = 0, undantag x ankare-undantag = 0 (dubletter i filen: 0)
   union = den tillagda listan: ja (symmetrisk differens 0)
 
 Flaggor och avikelser:
@@ -379,6 +381,7 @@ inventariet ur grinden.
       storlek 2837 bytes, 62 rader, SHA-256 6aaa7d260c70d931
 
     file: src/models/qwen4_exp/program/calibrated_order.h
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: calibrated_expert_order
@@ -388,8 +391,10 @@ inventariet ur grinden.
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
       ovriga referenser fran R: src/models/qwen4_exp/program/calibrated_order.cpp, src/models/qwen4_exp/program/program_impl.h, tests/models/qwen4_exp/test_expert_cache.cpp
       storlek 912 bytes, 21 rader, SHA-256 0434390c3a21958b
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har src/models/qwen4/program/calibrated_order.h, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- src/models/qwen4/program/calibrated_order.h`)
 
     file: src/models/qwen4_exp/program/cpu_rates.cpp
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: INFERNIX_TMP_MACHINE_CALIBRATION, measure_cpu_rate
@@ -400,6 +405,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/qwen3_8-flash-next-design.md, src/models/qwen4_exp/program/program.h, src/models/qwen4_exp/program/program_impl.h, tools/image_lane_copy_set.py
       genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj
       storlek 12824 bytes, 211 rader, SHA-256 d6ae0a7d8a676d6b
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har src/models/qwen4/program/cpu_rates.cpp, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- src/models/qwen4/program/cpu_rates.cpp`)
 
     file: tests/test_machine_calibration.cpp
     category: ours-only
@@ -450,7 +456,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, tools/port_lane.ps1
       storlek 10345 bytes, 205 rader, SHA-256 a0561b93abbd2455
 
-## Familj: qwen4_exp (32 filer)
+## Familj: qwen4_exp (17 filer)
 
     file: include/infernix/image/device_lease.h
     category: ours-only
@@ -463,19 +469,9 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, docs/maintainer/image-lane.copy-set.json, docs/superpowers/plans/2026-11-14-image-family-plugin.md, include/infernix/image/yield_types.h, src/models/qwen4_exp/program/program_impl.h
       storlek 14325 bytes, 196 rader, SHA-256 eaf43524f44eb182
 
-    file: src/models/qwen4_exp/config.h
-    category: ours-only
-    hunks: 1
-    anchors: HyperConnectionConfig, NgramTableConfig, AttentionConfig, DFlash2Config
-    does: header for config.h; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/config.h (HyperConnectionConfig=2 forekomster; NgramTableConfig=2 forekomster; AttentionConfig=3 forekomster; DFlash2Config=3 forekomster)
-      ankartier B (T-forekomster 1,8,11,16, R-spridning 1,8,8,9)
-      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/maintainer/artifact-container.md, docs/maintainer/qwen3_8-flash-next-design.md, eval/corpora/decode-4m/data/sglang/00.txt, eval/corpora/iqs-1/data/code/code-0.txt, eval/corpora/iqs-1/data/code/code-2.txt
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 11419 bytes, 237 rader, SHA-256 c9fa8d3712b5e53d
 
     file: src/models/qwen4_exp/execution/fast_path_flags.h
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: kRouterMmaMinColumns, ForwardFastPaths
@@ -485,82 +481,16 @@ inventariet ur grinden.
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
       ovriga referenser fran R: src/models/qwen4_exp/execution/forward.h, src/models/qwen4_exp/program/fast_paths.h, src/models/qwen4_exp/program/program.h
       storlek 2170 bytes, 37 rader, SHA-256 bd7e7ecbdbe5a68c
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har src/models/qwen4/execution/fast_path_flags.h, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- src/models/qwen4/execution/fast_path_flags.h`)
 
-    file: src/models/qwen4_exp/execution/forward.cpp
-    category: ours-only
-    hunks: 1
-    anchors: gated_delta_net_workspace_capacity_bytes, screened_text_head_logits, capture_draft_features, moe_workspace_bytes
-    does: kallfil for forward.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/execution/forward.cpp (gated_delta_net_workspace_capacity_bytes=1 forekomster; screened_text_head_logits=2 forekomster; capture_draft_features=2 forekomster; moe_workspace_bytes=3 forekomster)
-      ankartier B (T-forekomster 6,1,3,8, R-spridning 6,1,3,11)
-      referenser fran inkluderade targets: src/models/qwen4_exp/program_sources.cmake, tests/models/qwen_image/tests.cmake
-      ovriga referenser fran R: docs/maintainer/dflash.md, docs/maintainer/image-lane.copy-set.json, docs/maintainer/qwen3_8-flash-next-design.md, src/core/temporary_switches.cpp
-      genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj, tests/infernix_image_forward_test.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 81861 bytes, 1343 rader, SHA-256 5ca5751e5fc2f5ad
 
-    file: src/models/qwen4_exp/execution/forward.h
-    category: ours-only
-    hunks: 1
-    anchors: Forward, ForwardExperts, ForwardVerify, ForwardBatch
-    does: header for forward.h; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/execution/forward.h (Forward=44 forekomster; ForwardExperts=5 forekomster; ForwardVerify=2 forekomster; ForwardBatch=24 forekomster)
-      ankartier B (T-forekomster 97,7,4,14, R-spridning 54,6,3,11)
-      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/maintainer/qwen3_8-flash-next-design.md, src/models/qwen4_exp/execution/forward.cpp, src/models/qwen4_exp/execution/forward_lossless.cpp, src/models/qwen4_exp/program/program_impl.h, tests/models/qwen4_exp/test_forward_real.cpp
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 27894 bytes, 443 rader, SHA-256 d3d6313e80fdb0be
 
-    file: src/models/qwen4_exp/execution/parameters.cpp
-    category: ours-only
-    hunks: 1
-    anchors: prepare_attn_input_proj_weights, with_context, ggml_linear, joined_bias
-    does: kallfil for parameters.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/execution/parameters.cpp (prepare_attn_input_proj_weights=1 forekomster; with_context=10 forekomster; ggml_linear=2 forekomster; joined_bias=2 forekomster)
-      ankartier B (T-forekomster 7,5,50,2, R-spridning 6,2,24,2)
-      referenser fran inkluderade targets: src/models/qwen3_5/execution_sources.cmake, src/models/qwen4_exp/program_sources.cmake
-      ovriga referenser fran R: docs/maintainer/qwen3_5-122b-offload-design.md, docs/maintainer/qwen3_8-flash-next-design.md
-      genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 22571 bytes, 421 rader, SHA-256 468a6dbd017e75c0
 
-    file: src/models/qwen4_exp/execution/parameters.h
-    category: ours-only
-    hunks: 1
-    anchors: HyperConnectionParameters, DFlash2LayerParameters, AttentionParameters, DraftHeadParameters
-    does: header for parameters.h; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/execution/parameters.h (HyperConnectionParameters=4 forekomster; DFlash2LayerParameters=2 forekomster; AttentionParameters=3 forekomster; DraftHeadParameters=2 forekomster)
-      ankartier B (T-forekomster 6,2,15,1, R-spridning 5,2,13,1)
-      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/maintainer/qwen3_8-flash-next-design.md, src/models/qwen3_5/execution/attention.h, src/models/qwen3_5/execution/ffn.h, src/models/qwen3_5/execution/gdn.h, src/models/qwen3_5/execution/linear.h
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 7441 bytes, 162 rader, SHA-256 51e9865258179f4b
 
-    file: src/models/qwen4_exp/load.h
-    category: ours-only
-    hunks: 1
-    anchors: LoadPlan, expert_profile_message
-    does: header for load.h; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/load.h (LoadPlan=11 forekomster; expert_profile_message=1 forekomster)
-      ankartier A/B (T-forekomster 21,0, R-spridning 12,3)
-      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: bench/inference/infernix_bench_support.cpp, docs/maintainer/qwen3_8-flash-next-design.md, eval/corpora/perplexity-1m/data/ninfer/01.txt, packaging/windows/THIRD_PARTY_NOTICES.md, src/core/host_load.cpp
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 2929 bytes, 63 rader, SHA-256 83e54a01378398ca
 
-    file: src/models/qwen4_exp/model.h
-    category: ours-only
-    hunks: 1
-    anchors: MaterializationStats, InstanceInfo, LoadPlan
-    does: header for model.h; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/model.h (MaterializationStats=1 forekomster; InstanceInfo=4 forekomster; LoadPlan=2 forekomster)
-      ankartier B (T-forekomster 7,16,21, R-spridning 6,5,12)
-      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/research/2026-11-24-image-edit-port-assessment.md, src/models/qwen3_5/execution/parameters.h, src/models/qwen3_5/execution/vision_overlay.cpp, src/models/qwen3_5/load.h, src/models/qwen3_5/measurement.h
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 3892 bytes, 86 rader, SHA-256 aa4a39072b0f5fb1
 
     file: src/models/qwen4_exp/program/fast_paths.cpp
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: select_fast_paths, BatchedA4ResidualDecode, fast_path_configuration, fast_path_qualified
@@ -571,8 +501,10 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/model-quality.md, docs/maintainer/qwen3_5-122b-offload-design.md
       genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj, tests/infernix_qwen3_5_fast_paths_test.vcxproj, tests/infernix_qwen4_exp_fast_paths_test.vcxproj, tests/infernix_qwen4_fast_paths_test.vcxproj
       storlek 57631 bytes, 681 rader, SHA-256 febce5407c8eaa6f
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har src/models/qwen4/program/fast_paths.cpp, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- src/models/qwen4/program/fast_paths.cpp`)
 
     file: src/models/qwen4_exp/program/fast_paths.h
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: fast_path_configuration, FastPathConfiguration, FastPathSelection, DenseKernels
@@ -582,46 +514,14 @@ inventariet ur grinden.
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
       ovriga referenser fran R: docs/maintainer/op-development.md, src/models/qwen3_5/program/decode.cpp, src/models/qwen3_5/program/planning/fast_paths.cpp, src/models/qwen3_5/program/planning/startup.cpp, src/models/qwen3_5/program/planning/startup.h
       storlek 3099 bytes, 66 rader, SHA-256 597947cf1695993f
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har src/models/qwen4/program/fast_paths.h, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- src/models/qwen4/program/fast_paths.h`)
 
-    file: src/models/qwen4_exp/program/prefill_walk.cpp
-    category: ours-only
-    hunks: 1
-    anchors: INFERNIX_TMP_DECODE_SHARE_WALK_TOKENS, walk_step_tokens_from_environment, moe_workspace_bytes, walk_prefetch_rows
-    does: kallfil for prefill_walk.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/program/prefill_walk.cpp (INFERNIX_TMP_DECODE_SHARE_WALK_TOKENS=1 forekomster; walk_step_tokens_from_environment=1 forekomster; moe_workspace_bytes=1 forekomster; walk_prefetch_rows=2 forekomster)
-      ankartier A/B (T-forekomster 0,0,8,2, R-spridning 4,2,11,2)
-      referenser fran inkluderade targets: src/models/qwen4_exp/program_sources.cmake
-      ovriga referenser fran R: docs/maintainer/dflash.md, src/core/temporary_switches.cpp, src/models/qwen4_exp/program/prefix/call_plan.h, src/models/qwen4_exp/program/prefix/prefix_cache.h, src/models/qwen4_exp/program/program_impl.h
-      genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 32477 bytes, 604 rader, SHA-256 35484a25e4d67098
 
-    file: src/models/qwen4_exp/program/prefix/persist.cpp
-    category: ours-only
-    hunks: 1
-    anchors: PersistResult, read_state_image_header, SavedSnapshot, seconds_since
-    does: kallfil for persist.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/program/prefix/persist.cpp (PersistResult=5 forekomster; read_state_image_header=1 forekomster; SavedSnapshot=6 forekomster; seconds_since=3 forekomster)
-      ankartier B (T-forekomster 23,4,4,6, R-spridning 6,4,5,7)
-      referenser fran inkluderade targets: src/models/qwen3_5/program_sources.cmake, src/models/qwen4_exp/program_sources.cmake
-      ovriga referenser fran R: docs/maintainer/hybrid-prefix-cache-spec.md, docs/maintainer/qwen3_8-flash-next-design.md, src/models/qwen3_5/program/prefix/hybrid_cache.h, src/models/qwen4_exp/program/prefix/prefix_cache.h
-      genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj, src/runtime/infernix_runtime_support.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 19148 bytes, 415 rader, SHA-256 fe4c13489187872c
 
-    file: src/models/qwen4_exp/program/prefix/prefix_cache.cpp
-    category: ours-only
-    hunks: 1
-    anchors: drop_snapshot_device_image, await_extended_endpoint, plan_prefix_host_layout, abandon_staged_capture
-    does: kallfil for prefix_cache.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:src/models/qwen4_exp/program/prefix/prefix_cache.cpp (drop_snapshot_device_image=1 forekomster; await_extended_endpoint=1 forekomster; plan_prefix_host_layout=2 forekomster; abandon_staged_capture=2 forekomster)
-      ankartier A/B (T-forekomster 6,0,5,3, R-spridning 6,3,2,3)
-      referenser fran inkluderade targets: src/models/qwen4_exp/program_sources.cmake
-      genererad CMake-metadata: src/models/infernix_model_runtime.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 29714 bytes, 640 rader, SHA-256 f58df2c29cc00453
 
     file: src/runtime/engine/qwen4_exp_instance.cpp
+    bucket: HISTORY_UNRESOLVED
+    renamed-from: src/runtime/engine/qwen4_instance.cpp
     category: ours-only
     hunks: 1
     anchors: qwen4_exp_instance, available_after_startup_bytes, artifact_is_qwen4_exp, construct_qwen4_exp
@@ -632,8 +532,12 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/qwen3_8-flash-next-design.md, docs/superpowers/specs/2026-10-22-image-timing-design.md, docs/superpowers/specs/2026-12-02-selective-dense-task-vector-design.md, tests/models/qwen4_exp/test_image_yield_real.cpp
       F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
       storlek 30311 bytes, 480 rader, SHA-256 ddaabf198cfbdf80
+      bucket HISTORY_UNRESOLVED, paralet namns av en manniska: taggen har src/runtime/engine/qwen4_instance.cpp (1637 tillagda rader mot F), git parerar det INTE som rename (inte heller med --find-renames=30%), sa kopplingen ar ett manniskt beslut i avvantan pa porten, inte ett matt namnbyte
+      bevis: F->ours 214/102, F->tag 0/368, R: present, T: absent for orden src/runtime/engine/qwen4_exp_instance.cpp
 
     file: src/runtime/engine/qwen4_exp_instance.h
+    bucket: HISTORY_UNRESOLVED
+    renamed-from: src/runtime/engine/qwen4_instance.h
     category: ours-only
     hunks: 1
     anchors: kv_capacity_resolution, ConstructedQwen4Exp, Qwen4ExpInstance
@@ -644,20 +548,12 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/research/2026-11-24-image-edit-port-assessment.md, src/runtime/engine/engine.cpp, src/runtime/engine/qwen4_exp_instance.cpp
       F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
       storlek 1750 bytes, 51 rader, SHA-256 08a3ceb133f4c2e7
+      bucket HISTORY_UNRESOLVED, paralet namns av en manniska: taggen har src/runtime/engine/qwen4_instance.h (1637 tillagda rader mot F), git parerar det INTE som rename (inte heller med --find-renames=30%), sa kopplingen ar ett manniskt beslut i avvantan pa porten, inte ett matt namnbyte
+      bevis: F->ours 2/1, F->tag 0/50, R: present, T: absent for orden src/runtime/engine/qwen4_exp_instance.h
 
-    file: tests/models/qwen4_exp/test_expert_fault_real.cpp
-    category: ours-only
-    hunks: 1
-    anchors: infernix_qwen4_exp_expert_fault_real_test
-    does: kallfil for test_expert_fault_real.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:tests/models/qwen4_exp/test_expert_fault_real.cpp (infernix_qwen4_exp_expert_fault_real_test=1 forekomster)
-      ankartier A (T-forekomster 0, R-spridning 4)
-      referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
-      genererad CMake-metadata: tests/infernix_qwen4_exp_expert_fault_real_test.vcxproj, tests/infernix_qwen4_real_cases.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 5362 bytes, 129 rader, SHA-256 89a67ae5f5e5d361
 
     file: tests/models/qwen4_exp/test_fast_paths.cpp
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: ExpertA4ResidualDecode
@@ -667,6 +563,7 @@ inventariet ur grinden.
       referenser fran inkluderade targets: tests/models/qwen3_5/tests.cmake, tests/models/qwen4_exp/tests.cmake
       genererad CMake-metadata: tests/infernix_qwen3_5_fast_paths_test.vcxproj, tests/infernix_qwen4_exp_fast_paths_test.vcxproj, tests/infernix_qwen4_fast_paths_test.vcxproj
       storlek 32771 bytes, 429 rader, SHA-256 34ad7b3188a8030e
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har tests/models/qwen4/test_fast_paths.cpp, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- tests/models/qwen4/test_fast_paths.cpp`)
 
     file: tests/models/qwen4_exp/test_gate_launch_window_real.cpp
     category: ours-only
@@ -679,30 +576,9 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, src/models/qwen4_exp/program/program_impl.h
       genererad CMake-metadata: tests/infernix_qwen4_exp_gate_launch_window_real_test.vcxproj
       storlek 14879 bytes, 281 rader, SHA-256 37efbe3ae0726b03
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_gate_launch_window_real.cpp eller tests/models/qwen4/test_gate_launch_window_real.cpp finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
-    file: tests/models/qwen4_exp/test_host_expert_tier.cpp
-    category: ours-only
-    hunks: 1
-    anchors: infernix_host_tier_mixed, test_fetch_unpinned, test_mixed_strides, test_stream_reads
-    does: kallfil for test_host_expert_tier.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:tests/models/qwen4_exp/test_host_expert_tier.cpp (infernix_host_tier_mixed=1 forekomster; test_fetch_unpinned=2 forekomster; test_mixed_strides=2 forekomster; test_stream_reads=2 forekomster)
-      ankartier B (T-forekomster 1,1,1,1, R-spridning 1,1,1,1)
-      referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
-      genererad CMake-metadata: tests/infernix_qwen4_exp_host_expert_tier_test.vcxproj, tests/infernix_qwen4_host_expert_tier_test.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 40214 bytes, 753 rader, SHA-256 34fcde2deaf5e85b
 
-    file: tests/models/qwen4_exp/test_host_tier.cpp
-    category: ours-only
-    hunks: 1
-    anchors: replenish_demotion_list, test_stream_pins, test_transitions, test_warm_fill
-    does: kallfil for test_host_tier.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:tests/models/qwen4_exp/test_host_tier.cpp (replenish_demotion_list=2 forekomster; test_stream_pins=2 forekomster; test_transitions=2 forekomster; test_warm_fill=2 forekomster)
-      ankartier B (T-forekomster 5,1,1,1, R-spridning 4,1,1,1)
-      referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
-      genererad CMake-metadata: tests/infernix_qwen4_exp_host_tier_test.vcxproj, tests/infernix_qwen4_host_tier_test.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 23505 bytes, 518 rader, SHA-256 a8fb33a2ced433b2
 
     file: tests/models/qwen4_exp/test_image_interlude_dit_real.cpp
     category: ours-only
@@ -715,6 +591,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_interlude_dit_real_test.vcxproj
       storlek 26769 bytes, 483 rader, SHA-256 fca757ff32fc25d9
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_interlude_dit_real.cpp eller tests/models/qwen4/test_image_interlude_dit_real.cpp finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_interlude_dit_real.cu
     category: ours-only
@@ -727,6 +604,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, docs/maintainer/qwen-image-2-1-variables.md, src/models/qwen_image/image_pipeline.h, src/models/qwen_image/image_weights.cpp, tests/models/qwen4_exp/test_image_interlude_prod_real.cu
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_interlude_full_real_test.vcxproj
       storlek 51215 bytes, 856 rader, SHA-256 0dc7b4176f4f6551
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_interlude_dit_real.cu eller tests/models/qwen4/test_image_interlude_dit_real.cu finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_interlude_failures_real.cu
     category: ours-only
@@ -739,6 +617,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, docs/maintainer/qwen-image-2-1-variables.md, docs/superpowers/plans/2026-10-21-image-memory-admission.md
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_interlude_failures_real_test.vcxproj
       storlek 20962 bytes, 398 rader, SHA-256 548079d1d2d58070
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_interlude_failures_real.cu eller tests/models/qwen4/test_image_interlude_failures_real.cu finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_interlude_op_real.cpp
     category: ours-only
@@ -751,6 +630,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, tests/models/qwen4_exp/test_image_interlude_dit_real.cpp
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_interlude_op_real_test.vcxproj
       storlek 14835 bytes, 279 rader, SHA-256 bef15248b181eec0
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_interlude_op_real.cpp eller tests/models/qwen4/test_image_interlude_op_real.cpp finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_interlude_prod_real.cu
     category: ours-only
@@ -763,6 +643,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, docs/maintainer/qwen-image-2-1-variables.md, docs/superpowers/plans/2026-10-21-image-memory-admission.md, tests/models/qwen_image/test_image_stream_device_real.cpp
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_interlude_prod_real_test.vcxproj
       storlek 23544 bytes, 404 rader, SHA-256 5bc7b484d021da9a
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_interlude_prod_real.cu eller tests/models/qwen4/test_image_interlude_prod_real.cu finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_queue_deadline_real.cu
     category: ours-only
@@ -775,6 +656,7 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_queue_deadline_real_test.vcxproj
       storlek 12076 bytes, 258 rader, SHA-256 ecbd51618bf2bb76
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_queue_deadline_real.cu eller tests/models/qwen4/test_image_queue_deadline_real.cu finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
     file: tests/models/qwen4_exp/test_image_yield_real.cpp
     category: ours-only
@@ -787,33 +669,12 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, tests/models/qwen4_exp/test_image_interlude_op_real.cpp
       genererad CMake-metadata: tests/infernix_qwen4_exp_image_yield_real_test.vcxproj
       storlek 8483 bytes, 152 rader, SHA-256 bddda43c869b0b6d
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/test_image_yield_real.cpp eller tests/models/qwen4/test_image_yield_real.cpp finns i taggen), filen ar skapad av grenen: raden far sta som ours-only utan bucket (matt med `git ls-tree -r --name-only windows-2026.12.11 -- <path>`)
 
-    file: tests/models/qwen4_exp/test_preemption_real.cpp
-    category: ours-only
-    hunks: 1
-    anchors: infernix_qwen4_exp_preemption_real_test, synthetic_tokens, common_prefix, run_mode
-    does: kallfil for test_preemption_real.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:tests/models/qwen4_exp/test_preemption_real.cpp (infernix_qwen4_exp_preemption_real_test=1 forekomster; synthetic_tokens=3 forekomster; common_prefix=4 forekomster; run_mode=4 forekomster)
-      ankartier A/B (T-forekomster 0,14,13,4, R-spridning 3,6,11,5)
-      referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
-      genererad CMake-metadata: tests/infernix_inkling2_preemption_real_test.vcxproj, tests/infernix_qwen4_exp_preemption_real_test.vcxproj, tests/infernix_qwen4_real_cases.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 10863 bytes, 196 rader, SHA-256 0ad140e9fb85b4fc
 
-    file: tests/models/qwen4_exp/test_prefix_cache_real.cpp
-    category: ours-only
-    hunks: 1
-    anchors: infernix_qwen4_exp_prefix_cache_real_test, run_identical_burst, first_difference, synthetic_tokens
-    does: kallfil for test_prefix_cache_real.cpp; familj qwen4_exp
-      R: present, T: absent, F: present; ankaret matt i git show R:tests/models/qwen4_exp/test_prefix_cache_real.cpp (infernix_qwen4_exp_prefix_cache_real_test=1 forekomster; run_identical_burst=2 forekomster; first_difference=7 forekomster; synthetic_tokens=9 forekomster)
-      ankartier A/B (T-forekomster 0,1,11,14, R-spridning 3,1,6,6)
-      referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
-      ovriga referenser fran R: docs/maintainer/qwen3_8-flash-next-design.md
-      genererad CMake-metadata: tests/infernix_inkling2_prefix_cache_real_test.vcxproj, tests/infernix_qwen4_exp_prefix_cache_real_test.vcxproj, tests/infernix_qwen4_real_cases.vcxproj
-      F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
-      storlek 27299 bytes, 464 rader, SHA-256 5f33689e95fcc064
 
     file: tests/models/qwen4_exp/test_resume_cold_real.cpp
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: infernix_qwen4_exp_resume_cold_real_test, engine_options, Setup
@@ -823,8 +684,10 @@ inventariet ur grinden.
       referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
       genererad CMake-metadata: tests/infernix_qwen4_exp_resume_cold_real_test.vcxproj, tests/infernix_qwen4_real_cases.vcxproj
       storlek 6421 bytes, 125 rader, SHA-256 a98efc7657b2c165
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har tests/models/qwen4/test_resume_cold_real.cpp, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- tests/models/qwen4/test_resume_cold_real.cpp`)
 
     file: tests/models/qwen4_exp/test_score_real.cpp
+    bucket: HISTORY_UNRESOLVED
     category: ours-only
     hunks: 1
     anchors: infernix_qwen4_exp_forward_real_test, partial_sort, read_ids
@@ -834,6 +697,7 @@ inventariet ur grinden.
       referenser fran inkluderade targets: tests/models/qwen4_exp/tests.cmake
       genererad CMake-metadata: tests/infernix_qwen4_exp_score_real_test.vcxproj, tests/infernix_qwen4_score_real_test.vcxproj
       storlek 7310 bytes, 135 rader, SHA-256 faba6356cfe68dde
+      bucket HISTORY_UNRESOLVED (matt): filen finns inte pa F, och taggen har tests/models/qwen4/test_score_real.cpp, tillagd av uppstroms commit 817f4395b (matt: `git log --format=%h --diff-filter=A -1 windows-2026.12.11 -- tests/models/qwen4/test_score_real.cpp`)
 
 ## Familj: image_models (66 filer)
 
@@ -2750,17 +2614,19 @@ Antal poster: 233.
 
     file: src/models/qwen4_exp/program/program.cpp
     category: ours-only
-    reason: COVERED_BY_MANIFEST_1
+    reason: KEEP_OURS_IN_MANIFEST_2
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 e99efaedbd826e52 (git show R:src/models/qwen4_exp/program/program.cpp)
       exakt matchande manifest 1-post: `### src/models/qwen4_exp/program/program.cpp` i docs/maintainer/image-integration-points.md
+      T-motsvarighet src/models/qwen4/program/program.cpp (taggen har ingen src/models/qwen4_exp/program/program.cpp-sokvag; namnbyte qwen4_exp->qwen4), keep-ours-post i manifest 2 `## Undantagna fran ankare`
 
     file: src/models/qwen4_exp/program/program_impl.h
     category: ours-only
-    reason: COVERED_BY_MANIFEST_1
+    reason: KEEP_OURS_IN_MANIFEST_2
     does: header; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 49c3f6fa8edae0b6 (git show R:src/models/qwen4_exp/program/program_impl.h)
       exakt matchande manifest 1-post: `### src/models/qwen4_exp/program/program_impl.h` i docs/maintainer/image-integration-points.md
+      T-motsvarighet src/models/qwen4/program/program_impl.h (taggen har ingen src/models/qwen4_exp/program/program_impl.h-sokvag; namnbyte qwen4_exp->qwen4), keep-ours-post i manifest 2 `## Undantagna fran ankare`
 
     file: src/runtime/expert_offload/device_lease.cpp
     category: ours-only
@@ -2852,20 +2718,23 @@ Antal poster: 233.
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 51ce265d316232f4 (git show R:tests/models/qwen4_exp/image_lane_tests.cmake)
       exakt matchande manifest 1-post: `### tests/models/qwen4_exp/image_lane_tests.cmake` i docs/maintainer/image-integration-points.md
+      ingen T-motsvarighet (varken tests/models/qwen4_exp/image_lane_tests.cmake eller tests/models/qwen4/image_lane_tests.cmake finns i taggen), filen ar skapad av grenen (F: absent, matt): undantaget far sta som ours-only utan bucket
 
     file: tests/models/qwen4_exp/test_memory_plan.cpp
     category: ours-only
-    reason: COVERED_BY_MANIFEST_1
+    reason: KEEP_OURS_IN_MANIFEST_2
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 dc81668aaf178089 (git show R:tests/models/qwen4_exp/test_memory_plan.cpp)
       exakt matchande manifest 1-post: `### tests/models/qwen4_exp/test_memory_plan.cpp` i docs/maintainer/image-integration-points.md
+      T-motsvarighet tests/models/qwen4/test_memory_plan.cpp (taggen har ingen tests/models/qwen4_exp/test_memory_plan.cpp-sokvag; namnbyte qwen4_exp->qwen4), keep-ours-post i manifest 2 `## Undantagna fran ankare`
 
     file: tests/models/qwen4_exp/tests.cmake
     category: ours-only
-    reason: COVERED_BY_MANIFEST_1
+    reason: KEEP_OURS_IN_MANIFEST_2
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 5ba93c63c00b83ad (git show R:tests/models/qwen4_exp/tests.cmake)
-      exakt matchande manifest 1-post: `### tests/models/qwen4_exp/tests.cmake` i docs/maintainer/image-integration-points.md
+      exakt matchande manifest 1-post: `### tests/models/qwen4/tests.cmake` i docs/maintainer/image-integration-points.md (seam-raden flttad till taggens sokvag 2026-12-14, raden behaller `our path: tests/models/qwen4_exp/tests.cmake`)
+      T-motsvarighet tests/models/qwen4/tests.cmake (taggen har ingen tests/models/qwen4_exp/tests.cmake-sokvag; namnbyte qwen4_exp->qwen4), keep-ours-post i manifest 2 `## Undantagna fran ankare`
 
     file: tests/ops/image_lane.tests.cmake
     category: ours-only
@@ -4910,6 +4779,126 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata (435 project filer i build-windows/)
       ingen produktmotsvarighet i R per filstam
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
+    file: src/models/qwen4_exp/config.h
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 81/1 :: F->tag 0/157 :: T-motsvarighet src/models/qwen4/config.h :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/config.h = c9fa8d3712b5e53d038fd8da52b29a8ddcb3d3ac301bb8c1951f33759c098851
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/execution/forward.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 781/223 :: F->tag 0/785 :: T-motsvarighet src/models/qwen4/execution/forward.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/execution/forward.cpp = 5ca5751e5fc2f5ad3e25c03b88a57a605c618a4fa4ff013bc3346afae20f3441
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/execution/forward.h
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 155/21 :: F->tag 0/309 :: T-motsvarighet src/models/qwen4/execution/forward.h :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/execution/forward.h = d3d6313e80fdb0be395c6a3e21349ec555113e5dc8a4ee8db6d1a57f0247398d
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/execution/parameters.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 213/20 :: F->tag 0/228 :: T-motsvarighet src/models/qwen4/execution/parameters.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/execution/parameters.cpp = 468a6dbd017e75c0206fd1807f59894993083a8da142d88cae8bba0049d744d4
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/execution/parameters.h
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 59/6 :: F->tag 0/109 :: T-motsvarighet src/models/qwen4/execution/parameters.h :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/execution/parameters.h = 51e9865258179f4b37b615d3e228668c6ab9d5534baa45783cdfd99aea91c7b4
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/load.h
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 9/0 :: F->tag 0/54 :: T-motsvarighet src/models/qwen4/load.h :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/load.h = 83e54a01378398ca4430c6c3d35f50ae5b3fef0a7488dfebf70b85d8208bf854
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/model.h
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 6/10 :: F->tag 0/90 :: T-motsvarighet src/models/qwen4/model.h :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/model.h = aa4a39072b0f5fb1bdb89666facacf893bcac5cd08a6368b6130e1ee4e6f14cc
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/program/prefill_walk.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 290/39 :: F->tag 0/353 :: T-motsvarighet src/models/qwen4/program/prefill_walk.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/program/prefill_walk.cpp = 35484a25e4d67098202524877095f28776aa902dce24e1c717286935d8531a7a
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/program/prefix/prefix_cache.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 108/23 :: F->tag 0/555 :: T-motsvarighet src/models/qwen4/program/prefix/prefix_cache.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/program/prefix/prefix_cache.cpp = f58df2c29cc0045310dd046f39c211e9193757c5c420b117998f1e2f5ef7c218
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: tests/models/qwen4_exp/test_expert_fault_real.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 3/4 :: F->tag 0/130 :: T-motsvarighet tests/models/qwen4/test_expert_fault_real.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:tests/models/qwen4_exp/test_expert_fault_real.cpp = 89a67ae5f5e5d361a514db71aa40d8cf12d650b4fcbbfdbf28c046df7a566826
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: tests/models/qwen4_exp/test_host_expert_tier.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 388/13 :: F->tag 0/378 :: T-motsvarighet tests/models/qwen4/test_host_expert_tier.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:tests/models/qwen4_exp/test_host_expert_tier.cpp = 34fcde2deaf5e85b3d34e11c4fc5bfc4f4bd457bb19b294b8dea1e48d37ba696
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: tests/models/qwen4_exp/test_host_tier.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 43/2 :: F->tag 0/477 :: T-motsvarighet tests/models/qwen4/test_host_tier.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:tests/models/qwen4_exp/test_host_tier.cpp = a8fb33a2ced433b2cf773d76a36d9b12642f6c75afbad52341156ed56f4bc83f
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: tests/models/qwen4_exp/test_preemption_real.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 46/14 :: F->tag 0/164 :: T-motsvarighet tests/models/qwen4/test_preemption_real.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:tests/models/qwen4_exp/test_preemption_real.cpp = 0ad140e9fb85b4fc2348a861e539b6b5f9eea474a722ffde3ac426f2d4e4d6f7
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: tests/models/qwen4_exp/test_prefix_cache_real.cpp
+    category: ours-only
+    reason: KEEP_OURS_IN_MANIFEST_2
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours 147/33 :: F->tag 0/350 :: T-motsvarighet tests/models/qwen4/test_prefix_cache_real.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:tests/models/qwen4_exp/test_prefix_cache_real.cpp = 5f33689e95fcc06422a8a507e8dba5695cf929fbb89dff2e98feefea8e0b3dad
+      posten som ager filen: manifest 2 `## Undantagna fran ankare` (keep-ours med SHA-256-identitet)
+
+    file: src/models/qwen4_exp/program/prefix/persist.cpp
+    category: ours-only
+    reason: SUPERSEDED_BY_CURRENT_IMPLEMENTATION
+    does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
+      F: present :: F->ours -/- :: F->tag 0/415 :: T-motsvarighet src/models/qwen4/program/prefix/persist.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
+      SHA-256 av git show R:src/models/qwen4_exp/program/prefix/persist.cpp = fe4c13489187872cb297409aea84cff305618df4155a457ec5995f9331cb94ec
+      posten som ager filen: manifest 2 `## Uteslutna filer (basversionen tas)` (basversionen tas, ingen keep-ours)
+
 
 ## Undantagna fran ankare
 
