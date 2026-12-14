@@ -202,7 +202,11 @@ import subprocess
 import sys
 
 DEFAULT_MANIFEST = os.path.join("docs", "maintainer", "image-integration-points.md")
-DEFAULT_UPSTREAM = "origin/main"
+# The upstream the gate measures by default: the release tag the current port is cut from
+# (windows-2026.12.11 = 3c059182da80d2079b2fcb172880497d454b3c36). A bare
+# `py -3.13 -I tools/check_image_seams.py` is therefore the same audit as writing the tag out,
+# and tools/port_lane.ps1's -Upstream default names the same tag, so driver and gate cannot drift.
+DEFAULT_UPSTREAM = "windows-2026.12.11"
 
 FORK_CATEGORIES = ("fork-leg", "fork-owns", "fork-adds")
 VALID_CATEGORIES = ("must-port", "port-if-missing", "ours-only", "seam") + FORK_CATEGORIES
