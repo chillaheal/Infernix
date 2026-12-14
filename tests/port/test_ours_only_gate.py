@@ -217,6 +217,27 @@ def run(root, manifest, copy_set=None, ours="ours", upstream="upstream",
     return code, buf.getvalue()
 
 
+def run_cli(root, manifest, argv_extra=(), build_dir="build-absent"):
+    """Invoke the gate's COMMAND LINE (tool.main with an argv list), not the in-process
+    check. Round 3 measured that `--ours` was parsed in `main()` and never forwarded, so
+    every `ours-only` verdict was read off `--repo-root`'s HEAD no matter what the command
+    said - a bug invisible to every in-process call, which passes `ours=` directly. These
+    tests therefore go through the argv path, with HEAD and `--ours` set apart.
+    """
+    import contextlib
+    import io
+    buf = io.StringIO()
+    argv = ["--manifest", str(manifest), "--offline", "--repo-root", str(root),
+            "--upstream", "upstream", "--no-copy-set",
+            "--build-dir", build_dir] + list(argv_extra)
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = tool.main(argv)
+    except SystemExit as exc:                      # fail() reports by raising
+        code = exc.code if isinstance(exc.code, int) else tool.EXIT_MANIFEST_UNUSABLE
+    return code, buf.getvalue()
+
+
 GREEN_ROWS = row(FORK_FILE, "rope_c64_launch") + row(DEPENDENCY, "rope_c64_host")
 GREEN_EXEMPT = exempt_entry("README.md")
 GREEN_ANCHOR_EXEMPT = anchor_exempt_entry(FIXTURE_FILE, sha_of(FIXTURE_TEXT))
@@ -795,6 +816,66 @@ def main():
         check(code == tool.EXIT_MANIFEST_UNUSABLE,
               "a keep-ours entry with no `category:` key is a structural defect (2), got "
               "%d: %s" % (code, out))
+
+        # -- 34. R3-1: the CLI's --ours flag IS the ref the ours side is measured at ----
+        # Round 2's evidence all ran in a detached worktree checked out at the sha the
+        # command named, so HEAD == --ours and the dropped flag could not show. Set the two
+        # apart: the fixture's HEAD carries our content, the branch `upstream` does not.
+        write()
+        code, out = run_cli(root, m, ["--ours", "no-such-ref"])
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "`--ours no-such-ref` on the command line must be exit 2 - an unresolved "
+              "ours ref makes every ours-only row read as absent, got %d: %s" % (code, out))
+        check("no-such-ref" in out,
+              "the failure must name the ref it could not resolve, it printed: %s" % out)
+        code, out = run_cli(root, m, ["--ours", "upstream"])
+        check(code == tool.EXIT_MISSING_ANCHOR,
+              "`--ours upstream`, where the 2 fork-only files are absent, must fail (1) - "
+              "the flag was parsed and never forwarded, so this measured HEAD and passed, "
+              "got %d: %s" % (code, out))
+        check("ours-only       ok=0 missing=2 skipped=0" in out,
+              "the category table must report BOTH ours-only rows missing at that ref, it "
+              "printed: %s" % out)
+        check("ours     : upstream ->" in out,
+              "the header must print the ref the run actually used, it printed: %s" % out)
+        code, out = run_cli(root, m)
+        check(code == tool.EXIT_OK,
+              "with --ours omitted the default HEAD is the fixture's own content and the "
+              "run must be green, got %d: %s" % (code, out))
+        check("ours-only       ok=2 missing=0 skipped=0" in out,
+              "the forwarded flag must not change a correct run, it printed: %s" % out)
+        check("ours     : HEAD ->" in out,
+              "the header must print HEAD when --ours is not given, it printed: %s" % out)
+
+        # -- 35. R3-2: the shape rule is keyed on content, not on the file name ---------
+        m2 = write(rows=GREEN_ROWS, exempt=GREEN_EXEMPT,
+                   anchor_exempt=GREEN_ANCHOR_EXEMPT, contract_text=GREEN_CONTRACT,
+                   name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "manifest 3's content filed under manifest 2's name, unmutated, must be "
+              "judged by its content and stay green, got %d: %s" % (code, out))
+        m2 = write(rows=GREEN_ROWS, exempt=GREEN_EXEMPT, family="## Flyttad: rope_c64",
+                   anchor_exempt=GREEN_ANCHOR_EXEMPT, contract_text="",
+                   name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "the round-2 escape - manifest 3's content under manifest 2's filename with "
+              "the contracts deleted AND the families renamed - must be exit 2, not "
+              "`VERDICT: OK` over an inventory nobody closed, got %d: %s" % (code, out))
+        check("clamp" in out and "image" in out,
+              "the defect must name the contracts that disappeared, it printed: %s" % out)
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt=prov_entry(UPSTREAM_FILE, sha_of(UPSTREAM_TEXT)),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "manifest 2's real content (keep-ours rows only, no `## Familj:`, no "
+              "contracts, no `## Undantagna filer` rows) must stay exit 0 by CONTENT, with "
+              "no basename exemption at all, got %d: %s" % (code, out))
+        check("clamp" not in out,
+              "the shape defect must not be reported for a manifest that carries no rows in "
+              "the signature sections: %s" % out)
 
     if fails:
         print()

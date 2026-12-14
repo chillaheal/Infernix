@@ -146,9 +146,12 @@ Checks added for that inventory, all on refs (never on a working-tree copy):
      feature name in `EXPECTED_CONTRACT_FEATURES` (`clamp`, `image`). Controls 2-5 run on
      those sections, so deleting them must not be a way to a green run: round 1 measured
      contract deletion, and contract deletion plus a family rename, both ending `VERDICT: OK`
-     with `inventory : SKIP stangningskontroll`. Manifest 2 is exempt from the shape rule by
-     its file name (`MANIFEST_2_BASENAME`): its canonical shape carries no families and no
-     contracts, and it never claimed to be the inventory.
+     with `inventory : SKIP stangningskontroll`. The trigger is content, not the file name
+     (`MANIFEST_3_SIGNATURE_SECTIONS`): `## Undantagna filer` and `## Featurekontrakt` are
+     manifest 3's own sections (233 + 2 rows), while `## Undantagna fran ankare` is shared
+     with manifest 2's keep-ours list and decides nothing. Manifest 2 therefore carries no
+     signature and is never held to the shape - and filing manifest 3's content under
+     manifest 2's name does not exempt it, which is how round 2's rule could be bypassed.
 
 `--no-copy-set` switches the copy set off for the WHOLE run, these controls included: the
 exempt membership check, the copy-set completeness check and the copy-set half of the
@@ -284,12 +287,13 @@ ROW_SEPARATORS = ("file", "our path", "feature")
 # is checked here instead of assumed by the closure.
 MIN_CONTRACT_ROWS = 2
 EXPECTED_CONTRACT_FEATURES = ("clamp", "image")
-# The name manifest 2 is filed under. Its canonical shape is legs plus a keep-ours list:
-# no `## Familj:` sections and no `## Featurekontrakt`, and it carries rows in an inventory
-# section (`## Undantagna fran ankare`) without owing anybody's inventory. The shape rule is
-# manifest 3's, so it exempts that name - the same way the closure already declines to be
-# manifest 2's verdict.
-MANIFEST_2_BASENAME = "fork-legs-in-upstream-files.md"
+# The signature that says "this manifest IS the added-file inventory", read from CONTENT and
+# not from the file name (R3-2): `## Undantagna filer` and `## Featurekontrakt` are manifest
+# 3's own sections - it carries 233 + 2 rows there, manifest 2 carries 0 - while
+# `## Undantagna fran ankare` is shared (manifest 2's 41 keep-ours entries live in a section
+# of that name), so it cannot decide anything. A basename exemption would let the same
+# content escape the rule by being filed under the other manifest's name.
+MANIFEST_3_SIGNATURE_SECTIONS = (EXEMPT_FILE_SECTION, CONTRACT_SECTION)
 # A build input: the port must physically carry it, so it has to be in the copy set or
 # already upstream. Everything else (Python, plugins, scripts) is UNCHECKED, not passed.
 BUILD_INPUT_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".h", ".hh", ".hpp",
@@ -739,9 +743,11 @@ def sanctioned_categories(section, keys):
 
 
 def carries_inventory_signature(rows):
-    """True when the manifest states inventory claims the gate audits: a row in one of
-    manifest 3's inventory sections. That claim is what obliges the rest of its shape."""
-    return any(r.get("section") in INVENTORY_SECTIONS for r in rows)
+    """True when the manifest states the claims that make it THE inventory: a row in one of
+    `MANIFEST_3_SIGNATURE_SECTIONS` (`## Undantagna filer`, `## Featurekontrakt`). That claim
+    is what obliges the rest of its shape, and it is read from the rows, never from the file
+    name - filing manifest 3 under manifest 2's name is a rename, not a different document."""
+    return any(r.get("section") in MANIFEST_3_SIGNATURE_SECTIONS for r in rows)
 
 
 def contract_feature_names(rows):
@@ -756,12 +762,10 @@ def manifest_shape_problems(path, rows):
     binds when it is present. Round 1 measured both being removable by editing the manifest:
     the rows stayed ref-verified, so nothing was lost, but the gate printed `VERDICT: OK`
     over an inventory it had stopped closing. A shape the gate demands cannot be deleted on
-    the way to a green run.
+    the way to a green run, and it cannot be escaped by renaming the file: the trigger is
+    `carries_inventory_signature`, which reads the rows.
     """
     if not carries_inventory_signature(rows):
-        return []
-    base = os.path.basename(str(path).replace("\\", "/")).lower()
-    if base == MANIFEST_2_BASENAME:
         return []
     problems = []
     if not declares_inventory(rows):
@@ -770,14 +774,14 @@ def manifest_shape_problems(path, rows):
             "med rader som stanger inventariet - familjerubrikerna ar inventariet av "
             "de tillagda filerna, och ett manifest 3 som tappar dem ska faila som "
             "strukturellt fel (2), inte trycka stangningskontrollen som SKIP"
-            % (path, ", ".join(sorted(INVENTORY_SECTIONS))))
+            % (path, ", ".join(sorted(MANIFEST_3_SIGNATURE_SECTIONS))))
     features = contract_feature_names(rows)
     if len(features) < MIN_CONTRACT_ROWS:
         problems.append(
-            "%s: manifestet bar inventariesektionerna men bara %d featurekontrakt - "
+            "%s: manifestet bar inventariesektionerna (%s) men bara %d featurekontrakt - "
             "manifest 3 kraver minst %d, med featurenamnen %s"
-            % (path, len(features), MIN_CONTRACT_ROWS,
-               ", ".join(EXPECTED_CONTRACT_FEATURES)))
+            % (path, ", ".join(sorted(MANIFEST_3_SIGNATURE_SECTIONS)), len(features),
+               MIN_CONTRACT_ROWS, ", ".join(EXPECTED_CONTRACT_FEATURES)))
     for name in EXPECTED_CONTRACT_FEATURES:
         if name not in features:
             problems.append(
@@ -1601,10 +1605,15 @@ def main(argv=None):
         manifests.extend(part.strip() for part in item.split(",") if part.strip())
     if args.emit_plan and len(manifests) > 1:
         fail("--emit-plan writes a plan for ONE manifest; run it once per manifest")
+    # `--ours` has to be forwarded: it was parsed here and dropped, so every `ours-only`
+    # verdict was measured off --repo-root's HEAD no matter which ref the command named.
+    # A run in a worktree checked out at exactly that sha hides it, which is why every
+    # recorded green run was consistent with the bug.
     return check_manifest_paths(manifests, offline=args.offline, upstream=args.upstream,
                                 repo_root=args.repo_root, strict_warnings=args.strict_warnings,
                                 copy_set=args.copy_set, no_copy_set=args.no_copy_set,
-                                build_dir=args.build_dir, emit_plan=args.emit_plan)
+                                build_dir=args.build_dir, emit_plan=args.emit_plan,
+                                ours=args.ours)
 
 
 if __name__ == "__main__":
