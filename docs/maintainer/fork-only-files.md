@@ -45,10 +45,10 @@ Redovisning (matt av detta skript, ej asiktat):
   parvisa snitt: rader x undantag = 0, rader x ankare-undantag = 0, undantag x ankare-undantag = 0
   union = den tillagda listan: ja (symmetrisk differens 0)
 
-Flaggor och flaggadeavikelser:
+Flaggor och avikelser:
 
   F-kontroll: pastaendet `introducerad efter F` ar matt mot F for **alla** poster
-  (kolumnen `F:` i bevisheten). 23 av de tillagda filerna fanns redan pa F - de ar
+  (faltet `F:` i bevisen). 23 av de tillagda filerna fanns redan pa F - de ar
   tillagda mot T for att uppstroms tagit bort dem efter F, inte for att vi skapade
   dem. De ar inte fork-only i historisk mening; raden sager vad som galler nu.
   Avvikelse 1: de 41 filerna i manifest 2:s sektion `## Manifest 3` ar **inte**
@@ -59,23 +59,25 @@ Flaggor och flaggadeavikelser:
   med SHA-256 per fil, och ags av manifest 2. Se rapporten, avsnittet `Beslut som
   strider mot briefen ordagrant`.
   Avvikelse 2: copy-set regenererades med det stodda granssnittet, men generatorn
-  lar sig av arbetstradet. Matt: 8 av dess 187 poster pekar pa `tests/models/qwen4/*
-  som inte finns i R (var trader heter `tests/models/qwen4_exp/*`). De 8 finns i
-  listan fran fore, med R-korrekta namn. Bada mangderna ar kvar (se copy-set-sektionen).
+  laser fran arbetstradet. Matt: 8 av dess 187 poster pekar pa `tests/models/qwen4/*
+  som inte finns i R (vastra trader heter dem `tests/models/qwen4_exp/*`). De 8
+  R-korrekta namnen finns kvar i listan; deviationen ar listad i copy-set-sektionen
+  och i rapporten, inte tyst rensad.
 
 Grindkommandon som verifierar det har manifestet finns i `## Urval` langre ner och i
 Task 3-rapporten.
 
-## Radformatet (bindande, franchise ur Task 1)
+## Radformatet (bindande, ordagrant fran Task 1)
 
-En rad = 4-rummarslycklar `file:`, `category:`, `hunks:`, `anchors:`, `does:`.
-Bevisraden ar 6-indragna fortsattningsrader under `does:`. Det finns ingen `bevis:`-
-nyckel: en okand 4-rummarsnyckel ar ett strukturellt fel (exit 2). `anchors:` har
-minst en token per rad, varje token matt i `git show R:<path>` med antal forekomster
-i bevisheten. `hunks: 1` for en tillagd fil = hela filen ar ett addition mot T (T
-har ingen version av den), vilket ar det matta hunk-antalet for en ny fil.
+En rad = nycklar med exakt fyra ledande blanksteg: `file:`, `category:`, `hunks:`,
+`anchors:`, `does:`. Bevisraden ar 6-indragna fortsattningsrader under `does:`.
+Det finns ingen `bevis:`-nyckel: en okand nyckel pa fyra blanksteg ar ett
+strukturellt fel (exit 2). `anchors:` har minst en token per rad, varje token matt
+i `git show R:<path>` med antal forekomster i bevisen. `hunks: 1` for en tillagd
+fil = hela filen ar ett addition mot T (T har ingen version av den), vilket ar det
+matta hunk-antalet for en ny fil.
 
-Ankarare ar kraverde for att vara filunika. Ett ord som `void`, `main` eller
+Ankarna ar kravda pa att vara filunika. Ett ord som `void`, `main` eller
 `check` finns i 800-2600 filer i R och skulle lata grinden godkanna en fil vars
 innehall bytts ut. Varje ankare har difor mattats mot hela tradet: tier A = token
 forekommer inte i T nagonstans (fork-introducerad text, starkaste faset), tier B =
@@ -4653,7 +4655,7 @@ Antal poster: 233.
 
 Tillagda filer som ingen filunik token kan nata: hela innehallet ar prose, data
 eller maskinspecifika kommandorader, och ett generiskt ord (tier C) skulle lata
-grinden godkanna en fil vars innehall bytts ut. De ar inte fraintagna: varje fil
+grinden godkanna en fil vars innehall bytts ut. De ar inte fria fran kontroll: varje fil
 ar pins med SHA-256 pa sin blob i R och maste finnas i copy-set, vilket ar det
 enda som flyttar den. Grinden kontrollerar existens i R, franvaro i T, SHA-256
 match och copy-set-medlemskap per post.
