@@ -217,7 +217,7 @@ FORK_REQUIRED_KEYS = ("file", "category", "anchors", "does")
 SEAM_EXTRA_KEYS = ("residue", "lines")
 # Every key the parser recognises at four-space indentation; anything else there is a defect.
 RECOGNIZED_KEYS = set(REQUIRED_KEYS) | set(FORK_REQUIRED_KEYS) | {"file", "does", "companions"} \
-    | set(SEAM_EXTRA_KEYS)
+    | set(SEAM_EXTRA_KEYS) | {"bucket", "renamed-from"}
 
 # --- manifest 3: the fork's own inventory, checked on refs ------------------------------
 # The sections are named by their '## ' heading, normalised (lowercase, punctuation dropped).
@@ -256,6 +256,7 @@ EXEMPT_REASONS = ("SPIKE_EXPERIMENTAL",
                   "GENERATED_REPRODUCIBLE",
                   "BUILD_ARTIFACT",
                   "COVERED_BY_MANIFEST_1",
+                  "KEEP_OURS_IN_MANIFEST_2",
                   "DUPLICATE_OF",
                   "OUT_OF_SCOPE_TOOLING",
                   "SUPERSEDED_FIXTURE",
@@ -268,6 +269,22 @@ POSITIVE_CLASSES = ("REQUIRED_BUILD_SUPPORT", "REQUIRED_TEST_SUPPORT")
 # as keep-ours, and its SHA-256 at R is its identity. `copy-set:` is inert for these - the
 # lane's copy set never carries an upstream-owned file, and 0/41 of them are in it.
 PROVENANCE_REASONS = ("BOTH_SIDES_MODIFIED", "HISTORY_UNRESOLVED")
+# The renamed dirs of this port. Upstream renamed the model family between the fork point
+# and the tag (measured 2026-12-14: `git diff -M --name-status F T` gives 14 rename pairs under
+# src and 9 under tests, similarity 050-095; the tag has src/models/qwen4/ with 63 files and
+# tests/models/qwen4/ with 64, and NO file under either `qwen4_exp` name). An `ours-only` row
+# naming a path under the fork's retired name therefore has a correspondent upstream, and a
+# row that asserts "no upstream counterpart at all" about such a path has to say what it is.
+RENAMED_DIR_MAP = (("src/models/qwen4_exp/", "src/models/qwen4/"),
+                   ("tests/models/qwen4_exp/", "tests/models/qwen4/"))
+# The plan's F-anchored bucket vocabulary. The gate never DECIDES a bucket from an R-vs-T set
+# comparison; the comparison only detects that a correspondent exists, and the row's own
+# `bucket:` is what is checked. Two of the four are compatible with `category: ours-only` (a
+# file the fork created, upstream never had); the other two say upstream owns it, which is a
+# manifest 2 verdict and is rejected here, not quietly accepted.
+PROVENANCE_BUCKETS = ("FORK_ONLY", "UPSTREAM_ONLY", "BOTH_SIDES_MODIFIED",
+                      "HISTORY_UNRESOLVED")
+OURS_ONLY_COMPATIBLE_BUCKETS = ("FORK_ONLY", "HISTORY_UNRESOLVED")
 # Manifest 3 inventories its added files in `## Familj: <name>` sections: that claim is what
 # makes it THE inventory, and the closure check is scoped to the manifest that makes it.
 # Manifests 1 and 2 keep their own headings, so for them the closure prints as skipped.
@@ -677,6 +694,28 @@ def ref_tree_paths(repo_root, ref):
     return set(ln.strip() for ln in out.splitlines() if ln.strip()), ""
 
 
+def t_correspondent(repo_root, upstream, our_path, keys):
+    """The tag's name for a fork path, by the dir map or a human-named `renamed-from:`.
+
+    Detection ONLY: it answers "does a correspondent exist in the base", never "which bucket
+    is this file". A row naming a path outside the map with an explicit `renamed-from:` is a
+    human pairing (the driver must not invent it), and is honoured on the same terms.
+    """
+    candidates = []
+    named = (keys.get("renamed-from") or "").strip()
+    if named:
+        candidates.append(norm_path(named))
+    for fork_pref, up_pref in RENAMED_DIR_MAP:
+        if our_path.startswith(fork_pref):
+            candidates.append(up_pref + our_path[len(fork_pref):])
+            break
+    for cand in candidates:
+        present, _ = ref_file_exists(repo_root, upstream, cand)
+        if present:
+            return cand
+    return None
+
+
 def added_paths(repo_root, t_ref, r_ref):
     """Paths the port ADDS between the two refs.
 
@@ -692,6 +731,29 @@ def added_paths(repo_root, t_ref, r_ref):
     if code != 0:
         return None, (err.strip() or "git diff exited %d" % code)
     return set(ln.strip() for ln in out.splitlines() if ln.strip()), ""
+
+
+def file_key_paths(manifest_paths, exclude_basename=None):
+    """Every `    file: <path>` value in the given manifests, normalised.
+
+    Used to check a `KEEP_OURS_IN_MANIFEST_2` classification against reality: the code
+    claims manifest 2 carries the file as keep-ours, so some manifest OTHER THAN the one
+    being checked has to declare it as a row. Excluding the current manifest by basename is
+    what stops the claim from being satisfied by its own entry.
+    """
+    out = set()
+    for mp in manifest_paths:
+        name = os.path.basename(str(mp).replace("\\", "/")).lower()
+        if exclude_basename and name == exclude_basename:
+            continue
+        try:
+            with open(mp, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("    file: "):
+                        out.add(norm_path(line[len("    file: "):].strip()))
+        except OSError:
+            continue
+    return out
 
 
 def heading_paths(manifest_paths, only_basename=None):
@@ -894,7 +956,7 @@ def load_copy_set(repo_root, copy_set):
 
 
 def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, build_dir,
-                       manifest_set, verified_rows):
+                       manifest_set, verified_rows, current_manifest=None):
     """Verify manifest 3's inventory claims against the two refs. -> (failures, defects, errors)
 
     Manifest 1 and manifest 2 carry none of these sections, so for them this returns
@@ -981,12 +1043,26 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
                             % (p, upstream_sha[:12], ours_sha[:12]))
             print("UNEXPECTED inventory      %s" % p)
 
+    keep_partners = file_key_paths(manifest_set,
+                                   exclude_basename=os.path.basename(
+                                       str(current_manifest or "").replace("\\", "/")).lower()
+                                   or None)
     for r in exempt_rows:
         code = r["keys"]["reason"].strip().split()[0].upper()
         if code == "UNRESOLVED":
             failures.append("UNRESOLVED: %s har ingen defensbar klassificering annu - ett "
                             "groent manifest 3 far inte goma en fil ingen klassificerat"
                             % norm_path(r["keys"].get("file")))
+        elif code == "KEEP_OURS_IN_MANIFEST_2":
+            p = norm_path(r["keys"].get("file"))
+            if p not in keep_partners:
+                failures.append("EXEMPT_NOKEEP: %s klassificeras som KEEP_OURS_IN_MANIFEST_2 men "
+                                "ingen annan manifest i saten namner den som en `file:`-post - "
+                                "klassificeringen har ingen keep-ours-post bak sig" % p)
+            elif not (r["keys"].get("does") or "").strip():
+                failures.append("EXEMPT_NOKEEP: %s klassificeras som KEEP_OURS_IN_MANIFEST_2 "
+                                "utan `does:` - klassificeringen maste saga vilken post som ager "
+                                "filen och var renames bevis star" % p)
 
     # --- ## Undantagna fran ankare: pinned by hash, and it has to travel ----------------
     cs_doc, cs_path, cs_problem = load_copy_set(repo_root, copy_set)
@@ -1022,10 +1098,21 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
                 errors.append("cat-file failed for %s at %s: %s"
                               % (p, upstream_sha[:12], err))
             elif keep_ours and not in_t:
-                local.append("EXEMPT_NOT_IN_T: %s star i manifest 2:s keep-ours-lista men "
-                             "finns inte i uppstromsrefen %s - ett keep-ours-undantag ar ett "
-                             "pastand om en uppstroms agd fil, och den ar det inte"
-                             % (p, upstream_sha[:12]))
+                # A keep-ours entry for a file the fork carries under a RETIRED directory name is
+                # still a claim about an upstream-owned file: upstream has it, under its own name
+                # (this port: src/models/qwen4_exp/ -> src/models/qwen4/, 14 + 9 rename pairs).
+                # Resolve the correspondent the same way the ours-only branch does, and print it:
+                # an entry that survives only because the path literal is absent is exactly the
+                # blindness this round exists to close.
+                corr = t_correspondent(repo_root, upstream_sha, p, r["keys"])
+                if corr is None:
+                    local.append("EXEMPT_NOT_IN_T: %s star i manifest 2:s keep-ours-lista men "
+                                 "finns inte i uppstromsrefen %s - ett keep-ours-undantag ar ett "
+                                 "pastand om en uppstroms agd fil, och den ar det inte"
+                                 % (p, upstream_sha[:12]))
+                else:
+                    print("            keep-ours for en namnbytt fil: %s har sin motsvarighet "
+                          "som %s i %s" % (p, corr, upstream_sha[:12]))
             elif in_t and not keep_ours:
                 local.append("EXEMPT_NOTOURS: %s finns i uppstromsrefen %s - ett "
                              "ankare-undantag ar ett pastand om en fork-only-fil, och den ar "
@@ -1252,18 +1339,29 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
              "anchors to get a green run" % len(problems))
 
     if emit_plan:
-        plan = [{"our_path": (r["keys"].get("our path") or r["keys"]["file"]).strip(),
+        # The plan is the driver's port list: it is the CATEGORY rows, the same set the checker
+        # itself loops over. Manifest 3's `## Featurekontrakt` rows carry neither `file:` nor
+        # `category:` (they name a feature), and its inventory entries are checked by
+        # run_inventory_gate, not by the driver - reading their keys with [] used to raise
+        # KeyError: 'file', which broke `port_lane.ps1` step 1 for the very manifest whose rows
+        # ARE the keep-ours list.
+        plan = [{"our_path": (r["keys"].get("our path") or r["keys"].get("file") or "").strip(),
                  "upstream_path": (r["keys"].get("upstream path")
                                    or r["keys"].get("file")
-                                   or r["keys"].get("our path")).strip(),
-                 "category": r["keys"]["category"].strip().lower(),
+                                   or r["keys"].get("our path") or "").strip(),
+                 "category": (r["keys"].get("category") or "").strip().lower(),
                  "hunks": (int(r["keys"]["hunks"].strip()) if r["keys"].get("hunks") else None),
                  "anchors": split_anchors(r["keys"].get("anchors", "")),
                  "residue": split_anchors(r["keys"].get("residue", "")),
                  "companions": split_anchors(r["keys"].get("companions", "")),
                  "lines": (int(r["keys"]["lines"].strip()) if r["keys"].get("lines") else None),
+                 "bucket": (r["keys"].get("bucket") or "").strip().upper(),
+                 "renamed_from": (r["keys"].get("renamed-from") or "").strip(),
                  "does": (r["keys"].get("does") or "").strip()}
-                for r in rows]
+                for r in rows
+                if r.get("section") not in INVENTORY_SECTIONS
+                and (r["keys"].get("file") or r["keys"].get("our path"))
+                and (r["keys"].get("category") or "").strip()]
         with open(emit_plan, "w", encoding="utf-8") as handle:
             json.dump({"upstream": resolved[:12], "rows": plan}, handle, indent=2,
                       ensure_ascii=False)
@@ -1327,6 +1425,47 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
                 print("BROKEN  ours-only       %-46s present at upstream %s"
                       % (our_path, upstream[:12]))
                 continue
+            # The literal absence test above is rename-blind: in this port the tag carries the
+            # model family under a name the fork no longer uses, so 36 rows passed on a path
+            # literal. Detect the correspondent (never classify from it) and demand the row's
+            # own verdict, in the shape of the existing EXEMPT_NOTOURS handling.
+            correspondent = t_correspondent(repo_root, upstream, our_path, keys)
+            if correspondent is not None:
+                bucket = (keys.get("bucket") or "").strip().upper()
+                if not bucket:
+                    counts["ours-only"]["missing"] += 1
+                    failures.append(
+                        "%s: the tag has a correspondent of this path at %s (the port's renamed "
+                        "dirs), so the row may not assert 'no upstream counterpart at all' "
+                        "without a `bucket:` - name one of %s; a row that stays `ours-only` takes "
+                        "%s, and a BOTH_SIDES_MODIFIED/UPSTREAM_ONLY verdict belongs in manifest 2 "
+                        "as a keep-ours entry"
+                        % (our_path, correspondent, ", ".join(PROVENANCE_BUCKETS),
+                           ", ".join(OURS_ONLY_COMPATIBLE_BUCKETS)))
+                    print("BROKEN  ours-only       %-46s correspondent at %s, no bucket"
+                          % (our_path, correspondent))
+                    continue
+                if bucket not in PROVENANCE_BUCKETS:
+                    counts["ours-only"]["missing"] += 1
+                    failures.append("%s: bucket %r is not one of %s - a bucket comes from the "
+                                    "plan's vocabulary, it is not invented on the spot"
+                                    % (our_path, bucket, ", ".join(PROVENANCE_BUCKETS)))
+                    print("BROKEN  ours-only       %-46s unknown bucket %s"
+                          % (our_path, bucket))
+                    continue
+                if bucket not in OURS_ONLY_COMPATIBLE_BUCKETS:
+                    counts["ours-only"]["missing"] += 1
+                    failures.append(
+                        "%s: bucket %s says upstream owns this file (it exists at %s as %s), so "
+                        "the row cannot be `ours-only` - carry it in manifest 2 as a keep-ours "
+                        "entry with its SHA-256"
+                        % (our_path, bucket, upstream[:12], correspondent))
+                    print("BROKEN  ours-only       %-46s bucket %s contradicts ours-only"
+                          % (our_path, bucket))
+                    continue
+                print("PASS    ours-only       %-46s bucket=%s, correspondent %s (renamed "
+                      "family; the row states its own verdict)"
+                      % (our_path, bucket, correspondent))
             row_missing = []
             for anchor in anchors:
                 total_anchors += 1
@@ -1458,7 +1597,7 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         # caller had just switched off - and exited 1 over it.
         copy_set=(None if no_copy_set else copy_set),
         build_dir=build_dir, manifest_set=(manifest_set or [manifest]),
-        verified_rows=inv_verified)
+        verified_rows=inv_verified, current_manifest=manifest)
     failures.extend(inv_failures)
     errors.extend(inv_errors)
     if inv_defects:

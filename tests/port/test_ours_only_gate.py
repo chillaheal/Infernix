@@ -82,6 +82,68 @@ def make_repo(root):
     git(root, "branch", "ours")
 
 
+# The rename this port measured (fix round 1, F2): upstream renamed the model family
+# `src/models/qwen4_exp/` -> `src/models/qwen4/` between the fork point and the tag, so a
+# fork-side path is ABSENT at the tag by literal path while its correspondent sits there.
+# The dir map in the checker is the port's own (tools/check_image_seams.py RENAMED_DIR_MAP),
+# so the fixture has to use those two prefixes - nothing else is rename-detected.
+RENAMED_T_FILE = "src/models/qwen4/lane_renamed.cpp"
+RENAMED_T_TEXT = "// upstream side of the renamed family\nvoid lane_renamed_base() {}\n"
+RENAMED_R_FILE = "src/models/qwen4_exp/lane_renamed.cpp"
+RENAMED_R_TEXT = ("// fork side of the renamed family\n"
+                  "void lane_renamed_kernel() {}\n"
+                  "void rope_c64_host();\n")
+
+
+def make_repo_renamed(root):
+    """make_repo plus the renamed pair: `RENAMED_T_FILE` only at upstream, `RENAMED_R_FILE`
+    only at ours. The fork-side file names a rope symbol on purpose: a row over it has to
+    carry anchors that are measured in OUR blob, which is what the gate checks."""
+    p = root / UPSTREAM_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(UPSTREAM_TEXT, encoding="utf-8")
+    t_only = root / T_ONLY_FILE
+    t_only.parent.mkdir(parents=True, exist_ok=True)
+    t_only.write_text(T_ONLY_TEXT, encoding="utf-8")
+    rt = root / RENAMED_T_FILE
+    rt.parent.mkdir(parents=True, exist_ok=True)
+    rt.write_text(RENAMED_T_TEXT, encoding="utf-8")
+    git(root, "init", "--quiet", "-b", "main")
+    git(root, "add", ".")
+    git(root, "-c", "user.name=port-test", "-c", "user.email=port-test@example.invalid",
+        "commit", "--quiet", "--no-gpg-sign", "-m", "upstream fixture")
+    git(root, "branch", "upstream")
+    for rel, text in ((FORK_FILE, FORK_TEXT), (FIXTURE_FILE, FIXTURE_TEXT),
+                      (DEPENDENCY, DEPENDENCY_TEXT), (T_ONLY_FILE, None),
+                      (RENAMED_R_FILE, RENAMED_R_TEXT)):
+        q = root / rel
+        if text is None:
+            q.unlink()
+            continue
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=port-test", "-c", "user.email=port-test@example.invalid",
+        "commit", "--quiet", "--no-gpg-sign", "-m", "our fixture")
+    git(root, "branch", "ours")
+
+
+def prov_row(path, anchors, bucket=None, renamed_from=None, category="ours-only"):
+    """An `ours-only` row that states its own provenance. The keys are the two the checker
+    sanctions for this (RECOGNIZED_KEYS: `bucket`, `renamed-from`), on four spaces."""
+    lines = ["    file: %s" % path,
+             "    category: %s" % category,
+             "    hunks: 1"]
+    if bucket:
+        lines.append("    bucket: %s" % bucket)
+    if renamed_from:
+        lines.append("    renamed-from: %s" % renamed_from)
+    lines.append("    anchors: %s" % anchors)
+    lines.append("    does: fork-only fil for testet")
+    lines.append("      R: present, T: absent (orden); bevis rad for testet")
+    return "\n".join(lines) + "\n"
+
+
 def sha_of(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -92,7 +154,7 @@ def row(path, anchors, category="ours-only"):
              "    hunks: 1"]
     if anchors is not None:
         lines.append("    anchors: %s" % anchors)
-    lines.append("    does: fork-only fila for testet")
+    lines.append("    does: fork-only fil for testet")
     lines.append("      R: present, T: absent; ankaret matt i git show R:%s (1 forekomst)"
                  % path)
     return "\n".join(lines) + "\n"
@@ -876,6 +938,138 @@ def main():
         check("clamp" not in out,
               "the shape defect must not be reported for a manifest that carries no rows in "
               "the signature sections: %s" % out)
+
+    # -- F2 (fix round 1): the ours-only branch must see a renamed correspondent -------
+    # The literal absence test at the tag is rename-blind: 36 of manifest 3's family rows
+    # passed on it. These cases pin the new rule - the correspondent is DETECTED, the
+    # row's own `bucket:` is what gets checked, and a row that names no bucket over a
+    # correspondent fails.
+    with tempfile.TemporaryDirectory() as tmp2:
+        root2 = Path(tmp2)
+        make_repo_renamed(root2)
+        cs2 = write_copy_set(root2, ALL_FORK_FILES + [RENAMED_R_FILE])
+        build2 = make_build_metadata(root2, [TARGET, IMAGE_TARGET])
+        m3b = root2 / "m3.md"
+
+        def write2(rows):
+            m3b.write_text(manifest_text(rows=rows, exempt=GREEN_EXEMPT,
+                                         anchor_exempt=GREEN_ANCHOR_EXEMPT,
+                                         contract_text=GREEN_CONTRACT),
+                           encoding="utf-8")
+            return m3b
+
+        base = (row(FORK_FILE, "rope_c64_launch") + row(DEPENDENCY, "rope_c64_host"))
+
+        def run2(rows):
+            return run(root2, write2(rows), cs2, build_dir=build2)
+
+        # F2-1: the unmutated inventory, plus an ours-only row over a path the tag renamed
+        # under another name, with no bucket: the row asserts a T-absence it cannot own.
+        code, out = run2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel"))
+        check(code == tool.EXIT_MISSING_ANCHOR,
+              "an ours-only row whose path the tag renamed must fail (1) without a bucket, "
+              "got %d: %s" % (code, out))
+        check("correspondent" in out and RENAMED_T_FILE in out,
+              "the failure must name the correspondent it found at the tag (%s): %s"
+              % (RENAMED_T_FILE, out))
+
+        # F2-2: the sanctioned buckets keep the row.
+        for good in ("FORK_ONLY", "HISTORY_UNRESOLVED"):
+            code, out = run2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                             bucket=good))
+            check(code == tool.EXIT_OK,
+                  "an ours-only row with bucket %s (ours-only-compatible) must exit 0, got "
+                  "%d: %s" % (good, code, out))
+            check("bucket=%s" % good in out,
+                  "the PASS line must echo the bucket it accepted (%s): %s" % (good, out))
+
+        # F2-3: a bucket that contradicts `ours-only` is a failure that sends the file to
+        # manifest 2's keep-ours vocabulary.
+        for bad in ("BOTH_SIDES_MODIFIED", "UPSTREAM_ONLY"):
+            code, out = run2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                             bucket=bad))
+            check(code == tool.EXIT_MISSING_ANCHOR,
+                  "bucket %s says upstream owns the file, so the row may not stay ours-only "
+                  "(1), got %d: %s" % (bad, code, out))
+            check("manifest 2" in out,
+                  "the failure must say where %s belongs (manifest 2, keep-ours): %s"
+                  % (bad, out))
+
+        # F2-4: a bucket outside the plan's vocabulary is refused, not invented.
+        code, out = run2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                         bucket="SOMETHING_ELSE"))
+        check(code == tool.EXIT_MISSING_ANCHOR,
+              "an unknown bucket must fail (1), got %d: %s" % (code, out))
+        check("not one of" in out,
+              "the failure must list the sanctioned buckets: %s" % out)
+
+        # F2-5: detection only. A fork-created file (no correspondent at all) keeps its
+        # row with no bucket, and a bucket on it changes nothing - the comparison never
+        # classifies, so an R-vs-T set difference cannot decide a verdict.
+        code, out = run2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                        bucket="FORK_ONLY"))
+        check(code == tool.EXIT_OK,
+              "the unmutated renamed fixture (no correspondent for the rope files) must "
+              "exit 0, got %d: %s" % (code, out))
+        # (the bucketed row's own PASS line quotes its correspondent, so the test asks
+        # for the absence of a DEMAND, not of the word)
+        check("BROKEN  ours-only" not in out and "no bucket" not in out,
+              "a row over a file the tag does not have at all must not be asked for a "
+              "bucket: %s" % out)
+        code, out = run2(row(FORK_FILE, "rope_c64_launch")
+                         + prov_row(DEPENDENCY, "rope_c64_host", bucket="FORK_ONLY")
+                         + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                    bucket="FORK_ONLY"))
+        check(code == tool.EXIT_OK,
+              "a sanctioned bucket on a row with no correspondent must stay exit 0, got "
+              "%d: %s" % (code, out))
+
+        # F2-6: `renamed-from:` is the second way a correspondent is found - here for a
+        # path the dir map does not cover, paired with a file the tag has under its name.
+        code, out = run2(row(FORK_FILE, "rope_c64_launch")
+                         + prov_row(DEPENDENCY, "rope_c64_host",
+                                    renamed_from=T_ONLY_FILE)
+                         + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                    bucket="FORK_ONLY"))
+        check(code == tool.EXIT_MISSING_ANCHOR,
+              "a row whose `renamed-from:` exists at the tag must demand a bucket (1), got "
+              "%d: %s" % (code, out))
+        check(T_ONLY_FILE in out,
+              "the failure must name the `renamed-from:` target as the correspondent: %s"
+              % out)
+        code, out = run2(row(FORK_FILE, "rope_c64_launch")
+                         + prov_row(DEPENDENCY, "rope_c64_host", renamed_from=T_ONLY_FILE,
+                                    bucket="HISTORY_UNRESOLVED")
+                         + prov_row(RENAMED_R_FILE, "lane_renamed_kernel",
+                                    bucket="FORK_ONLY"))
+        check(code == tool.EXIT_OK,
+              "the same row with its bucket must exit 0, got %d: %s" % (code, out))
+
+        # -- F4 (fix round 1): --emit-plan must survive manifest 3's contract rows -------
+        # Manifest 3's `## Featurekontrakt` rows carry no `file:` and no `category:`; the
+        # old plan builder read r["keys"]["file"] and raised KeyError, which broke
+        # port_lane.ps1 step 1 for the manifest whose rows ARE the keep-ours list.
+        plan = root2 / "plan.json"
+        write2(base + prov_row(RENAMED_R_FILE, "lane_renamed_kernel", bucket="FORK_ONLY"))
+        code, out = run_cli(root2, m3b, argv_extra=["--emit-plan", str(plan)],
+                            build_dir=build2)
+        check(code == tool.EXIT_OK,
+              "--emit-plan over manifest 3 (two `## Featurekontrakt` rows) must exit 0, got "
+              "%d: %s" % (code, out))
+        check(plan.exists(), "--emit-plan must write the plan file it names: %s" % out)
+        doc = json.loads(plan.read_text(encoding="utf-8"))
+        paths = sorted(r["our_path"] for r in doc["rows"])
+        check(paths == sorted([FORK_FILE, DEPENDENCY, RENAMED_R_FILE]),
+              "the plan must carry the family rows and nothing invented, got %r" % (paths,))
+        check(all(r["category"] for r in doc["rows"]),
+              "no plan row may be a contract (they have no category): %r" % (doc["rows"],))
+        check("clamp" not in json.dumps(doc),
+              "the contract feature names must not leak into the plan: %r" % (doc,))
+        check(doc["rows"][0]["bucket"] in ("", "FORK_ONLY")
+              and "renamed_from" in doc["rows"][0],
+              "the plan must carry the provenance keys the gate reads (bucket, "
+              "renamed_from): %r" % (doc["rows"][0],))
+        check("plan written" in out, "the run must report the plan it wrote: %s" % out)
 
     if fails:
         print()
