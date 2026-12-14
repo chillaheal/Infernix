@@ -140,6 +140,15 @@ Checks added for that inventory, all on refs (never on a working-tree copy):
      in the copy set or in the upstream tree. What static analysis cannot decide (Python
      imports, runtime-loaded plugins, arbitrary scripts) is printed as UNCHECKED with a count,
      never as a pass.
+  6. shape (structural, 2, before any ref is read): a manifest that carries the inventory
+     sections must ALSO have recognised `## Familj:` sections with rows that close the
+     inventory, and at least `MIN_CONTRACT_ROWS` `## Featurekontrakt` rows carrying every
+     feature name in `EXPECTED_CONTRACT_FEATURES` (`clamp`, `image`). Controls 2-5 run on
+     those sections, so deleting them must not be a way to a green run: round 1 measured
+     contract deletion, and contract deletion plus a family rename, both ending `VERDICT: OK`
+     with `inventory : SKIP stangningskontroll`. Manifest 2 is exempt from the shape rule by
+     its file name (`MANIFEST_2_BASENAME`): its canonical shape carries no families and no
+     contracts, and it never claimed to be the inventory.
 
 `--no-copy-set` switches the copy set off for the WHOLE run, these controls included: the
 exempt membership check, the copy-set completeness check and the copy-set half of the
@@ -151,6 +160,13 @@ unreadable copy set named on the command line is a failure (1), not a skip.
 and `UNRESOLVED` fails the run (1) - a file nobody could classify is exactly the file a port
 loses. The positive classes `REQUIRED_BUILD_SUPPORT` and `REQUIRED_TEST_SUPPORT` are not
 exemptions: a builder or a test fixture belongs to the delivery.
+
+`category:` inside the exemption sections is validated there, not ignored: the key is inert
+in those sections (the row loop skips them), which is exactly why a value nobody checks is a
+structural defect (2) - the manifest presents it as a classification verdict.
+`## Undantagna filer` and a fork-only (`ANKARTOM`) `## Undantagna fran ankare` entry must
+carry `category: ours-only`; a keep-ours entry must carry the bucket value its `does:` line
+records (`fork-leg` or `fork-owns`). A missing `category:` key is the same defect.
 
 `lines:` is the count this file's lane-carrying lines had when the seam was landed. The checker
 prints every matching line, so a drift is visible and not just counted; it does not need an
@@ -210,10 +226,19 @@ SECTION_KEYS = {
     CONTRACT_SECTION: {"feature", "required_files", "required anchors", "required target"},
 }
 SECTION_REQUIRED = {
-    EXEMPT_FILE_SECTION: ("file", "reason", "does"),
-    ANCHOR_EXEMPT_SECTION: ("file", "reason", "sha256", "copy-set"),
+    EXEMPT_FILE_SECTION: ("file", "category", "reason", "does"),
+    ANCHOR_EXEMPT_SECTION: ("file", "category", "reason", "sha256", "copy-set"),
     CONTRACT_SECTION: ("feature", "required_files", "required target"),
 }
+# The category an inventory entry must carry (R2-2). The key is inert in those sections -
+# the row loop skips INVENTORY_SECTIONS, so no category check ever runs there - which is
+# precisely why an unvalidated one reads as a green manifest: it documents a verdict the
+# gate never enforces. `## Undantagna filer` and manifest 3's `## Undantagna fran ankare`
+# state a verdict about a file the port ADDS, so their category is `ours-only`; a keep-ours
+# entry of manifest 2 states a bucket verdict about an UPSTREAM-owned file, and the reason
+# code that makes it keep-ours is what decides the sanctioned set.
+EXEMPT_SECTION_CATEGORIES = ("ours-only",)
+KEEP_OURS_CATEGORIES = ("fork-leg", "fork-owns")
 # The closed set from the port plan. An unknown code is a structural defect (2), so a
 # classification cannot be invented on the spot; UNRESOLVED fails the run (1), so an
 # unclassified file is never green.
@@ -249,6 +274,22 @@ MANIFEST_1_BASENAME = "image-integration-points.md"
 # rows carry no `file:` - without it the second contract silently overwrites the first, and
 # a contract can then be deleted from the manifest while the gate stays green.
 ROW_SEPARATORS = ("file", "our path", "feature")
+# Manifest 3's SHAPE, demanded structurally (R2-1). The signature is a row in one of the
+# inventory sections: a manifest that carries them claims to BE the inventory, and then
+# every part of that claim has to be present - the `## Familj:` sections that enumerate the
+# added files and both feature contracts. Measured in round 1: deleting the two
+# `## Featurekontrakt` rows, and doing that AND renaming the 15 `## Familj:` headings, both
+# ended with `VERDICT: OK` while the closure printed `inventory : SKIP stangningskontroll`.
+# Set-completeness is the whole reason manifest 3 is an avtal and not a list, so the shape
+# is checked here instead of assumed by the closure.
+MIN_CONTRACT_ROWS = 2
+EXPECTED_CONTRACT_FEATURES = ("clamp", "image")
+# The name manifest 2 is filed under. Its canonical shape is legs plus a keep-ours list:
+# no `## Familj:` sections and no `## Featurekontrakt`, and it carries rows in an inventory
+# section (`## Undantagna fran ankare`) without owing anybody's inventory. The shape rule is
+# manifest 3's, so it exempts that name - the same way the closure already declines to be
+# manifest 2's verdict.
+MANIFEST_2_BASENAME = "fork-legs-in-upstream-files.md"
 # A build input: the port must physically carry it, so it has to be in the copy set or
 # already upstream. Everything else (Python, plugins, scripts) is UNCHECKED, not passed.
 BUILD_INPUT_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".h", ".hh", ".hpp",
@@ -407,6 +448,21 @@ def parse_manifest(path):
                              % (path, row["line"], row_id, section, key))
         if local:
             return local
+        if section != CONTRACT_SECTION:
+            # A contract names a feature, not a file, and carries no category by design; the
+            # two exemption sections are where the key is expected and enforced.
+            sanctioned = sanctioned_categories(section, keys)
+            if keys.get("category", "").strip().lower() not in sanctioned:
+                # The exemption sections are the inventory's exclusions: the row loop skips
+                # them, so a category there is checked by no one else. An inert key the
+                # documentation presents as a verdict is a defect, not a free annotation.
+                local.append("%s:%d: entry '%s' i sektionen '%s' har category %r, som inte ar "
+                             "nagon av sektionens tillatna varden (%s) - en category-nyckel i "
+                             "en undantagssektion ar inte dekoration: den pastar sig vara ett "
+                             "klassificeringsbeslut, och da maste den ligga i den slutna mangd "
+                             "sektionen tillater"
+                             % (path, row["line"], row_id, section, keys.get("category"),
+                                ", ".join(sanctioned)))
         if section == EXEMPT_FILE_SECTION:
             code = keys["reason"].strip().split()[0].upper()
             if code not in EXEMPT_REASONS:
@@ -507,6 +563,10 @@ def parse_manifest(path):
         if row["heading"] is not None and primary and row["heading"] != primary.strip():
             problems.append("%s:%d: heading '%s' disagrees with 'our path: %s'"
                             % (path, row["line"], row["heading"], primary))
+
+    # The shape of the whole manifest, after every row has been read: the closure and the
+    # contracts are only meaningful if the manifest that carries them is complete.
+    problems.extend(manifest_shape_problems(path, rows))
 
     return rows, problems
 
@@ -661,6 +721,70 @@ def declares_inventory(rows):
     return any(is_family_section(r.get("section", "")) for r in rows
                if r.get("section") not in INVENTORY_SECTIONS
                and (r["keys"].get("file") or r["keys"].get("our path")))
+
+
+def sanctioned_categories(section, keys):
+    """The category values an entry of an exemption section may carry (R2-2).
+
+    The discriminator is the one the gate already uses for these rows: a provenance reason
+    code makes the entry a keep-ours claim about an UPSTREAM-owned file, and such an entry
+    records a bucket verdict (`fork-leg` / `fork-owns`) in its `does:` line. Everything else
+    in those sections is a verdict about a file the port ADDS, whose category is `ours-only`.
+    """
+    if section == ANCHOR_EXEMPT_SECTION:
+        reason = (keys.get("reason") or "").strip().split()[0].upper()
+        if reason in PROVENANCE_REASONS:
+            return KEEP_OURS_CATEGORIES
+    return EXEMPT_SECTION_CATEGORIES
+
+
+def carries_inventory_signature(rows):
+    """True when the manifest states inventory claims the gate audits: a row in one of
+    manifest 3's inventory sections. That claim is what obliges the rest of its shape."""
+    return any(r.get("section") in INVENTORY_SECTIONS for r in rows)
+
+
+def contract_feature_names(rows):
+    return [r["keys"].get("feature", "").strip().lower()
+            for r in rows if r.get("section") == CONTRACT_SECTION]
+
+
+def manifest_shape_problems(path, rows):
+    """The manifest-3 shape, checked structurally (R2-1).
+
+    The closure can only run on a manifest that declares the inventory, and a contract only
+    binds when it is present. Round 1 measured both being removable by editing the manifest:
+    the rows stayed ref-verified, so nothing was lost, but the gate printed `VERDICT: OK`
+    over an inventory it had stopped closing. A shape the gate demands cannot be deleted on
+    the way to a green run.
+    """
+    if not carries_inventory_signature(rows):
+        return []
+    base = os.path.basename(str(path).replace("\\", "/")).lower()
+    if base == MANIFEST_2_BASENAME:
+        return []
+    problems = []
+    if not declares_inventory(rows):
+        problems.append(
+            "%s: manifestet bar inventariesektionerna (%s) men inga `## Familj:`-sektioner "
+            "med rader som stanger inventariet - familjerubrikerna ar inventariet av "
+            "de tillagda filerna, och ett manifest 3 som tappar dem ska faila som "
+            "strukturellt fel (2), inte trycka stangningskontrollen som SKIP"
+            % (path, ", ".join(sorted(INVENTORY_SECTIONS))))
+    features = contract_feature_names(rows)
+    if len(features) < MIN_CONTRACT_ROWS:
+        problems.append(
+            "%s: manifestet bar inventariesektionerna men bara %d featurekontrakt - "
+            "manifest 3 kraver minst %d, med featurenamnen %s"
+            % (path, len(features), MIN_CONTRACT_ROWS,
+               ", ".join(EXPECTED_CONTRACT_FEATURES)))
+    for name in EXPECTED_CONTRACT_FEATURES:
+        if name not in features:
+            problems.append(
+                "%s: kontraktet for feature %r saknas - ett manifest 3 utan bada kontrakten "
+                "ar inte ett avtal om features, bara en lista filer"
+                % (path, name))
+    return problems
 
 
 def normalise_section(text):

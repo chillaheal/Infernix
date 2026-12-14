@@ -98,18 +98,22 @@ def row(path, anchors, category="ours-only"):
     return "\n".join(lines) + "\n"
 
 
-def exempt_entry(path, reason="DESIGN_DOC"):
-    return ("    file: %s\n    reason: %s\n"
+def exempt_entry(path, reason="DESIGN_DOC", category="ours-only"):
+    """An entry of `## Undantagna filer`. The category is not decoration: the gate demands
+    the value the section sanctions (R2-2), so a bogus one is a structural defect."""
+    return ("    file: %s\n    category: %s\n    reason: %s\n"
             "    does: historisk dokumentation, ingen required consumer\n"
-            "      inga referenser fran inkluderade targets\n" % (path, reason))
+            "      inga referenser fran inkluderade targets\n" % (path, category, reason))
 
 
-def anchor_exempt_entry(path, sha, in_copy_set="ja"):
-    return ("    file: %s\n    reason: ANKARTOM\n    sha256: %s\n    copy-set: %s\n"
-            % (path, sha, in_copy_set))
+def anchor_exempt_entry(path, sha, in_copy_set="ja", category="ours-only"):
+    """An entry of manifest 3's `## Undantagna fran ankare`: a FORK-ADDED file with no
+    fil-unique token, so it is pinned by SHA-256 and has to travel in the copy set."""
+    return ("    file: %s\n    category: %s\n    reason: ANKARTOM\n    sha256: %s\n"
+            "    copy-set: %s\n" % (path, category, sha, in_copy_set))
 
 
-def contract(feature="rope_c64", files=(FORK_FILE,), anchors=None, target=TARGET):
+def contract(feature="clamp", files=(FORK_FILE,), anchors=None, target=TARGET):
     """One key per property: the parser keeps only the last value of a repeated key,
     so every list is a separator-delimited value on a single key line."""
     if anchors is None:
@@ -121,16 +125,31 @@ def contract(feature="rope_c64", files=(FORK_FILE,), anchors=None, target=TARGET
             % (feature, ", ".join(files), "; ".join(anchors), target))
 
 
-def prov_entry(path, sha, reason="BOTH_SIDES_MODIFIED"):
+# The two contracts manifest 3's shape demands: the gate names the expected feature
+# values in one place (tool.EXPECTED_CONTRACT_FEATURES), and this is the fixture's copy
+# of that pair. `image` requires an upstream-owned file on purpose: a contract may name
+# an integration point, and that file is never an inventoried row.
+CLAMP_CONTRACT = contract(feature="clamp", files=(FORK_FILE,),
+                          anchors=["%s::rope_c64_launch" % FORK_FILE], target=TARGET)
+IMAGE_CONTRACT = contract(feature="image", files=(UPSTREAM_FILE,),
+                          anchors=["%s::run_image_interlude" % UPSTREAM_FILE],
+                          target=IMAGE_TARGET)
+GREEN_CONTRACT = CLAMP_CONTRACT + IMAGE_CONTRACT
+
+
+def prov_entry(path, sha, reason="BOTH_SIDES_MODIFIED", category="fork-leg"):
     """An entry of manifest 2's `## Undantagna fran ankare`: an UPSTREAM-owned file the
     port carries as keep-ours, pinned by the SHA-256 of `git show R:<path>`. The reason
-    code is what tells the gate which side of the T boundary the entry claims."""
-    return ("    file: %s\n    category: fork-leg\n    anchors: run_image_interlude\n"
+    code is what tells the gate which side of the T boundary the entry claims, and it is
+    what decides the category the entry must carry (R2-2): a provenance entry states a
+    bucket verdict, so its category is the bucket (`fork-leg` / `fork-owns`), while a
+    fork-only anchor exemption states a verdict about an added file (`ours-only`)."""
+    return ("    file: %s\n    category: %s\n    anchors: run_image_interlude\n"
             "    reason: %s\n    sha256: %s\n    copy-set: nej\n"
             "    does: upstroms agd fil, manifest 2 ager den; drivaren porterar den som "
             "keep-ours med SHA-256-identitet\n"
             "      R: present, T: present; SHA-256 matt av git show R:%s\n"
-            % (path, reason, sha, path))
+            % (path, category, reason, sha, path))
 
 
 def manifest_text(rows="", exempt="", anchor_exempt="", contract_text="",
@@ -148,6 +167,10 @@ def manifest_text(rows="", exempt="", anchor_exempt="", contract_text="",
 
 
 MANIFEST_1_NAME = "image-integration-points.md"
+# Manifest 2's real name: the gate's manifest-3 shape rule exempts it by basename (its
+# canonical shape is legs plus a keep-ours list, with no `## Familj:` sections and no
+# `## Featurekontrakt`), so a keep-ours case has to be written under this name.
+MANIFEST_2_NAME = "fork-legs-in-upstream-files.md"
 
 
 def manifest1_text(seam_path):
@@ -197,7 +220,6 @@ def run(root, manifest, copy_set=None, ours="ours", upstream="upstream",
 GREEN_ROWS = row(FORK_FILE, "rope_c64_launch") + row(DEPENDENCY, "rope_c64_host")
 GREEN_EXEMPT = exempt_entry("README.md")
 GREEN_ANCHOR_EXEMPT = anchor_exempt_entry(FIXTURE_FILE, sha_of(FIXTURE_TEXT))
-GREEN_CONTRACT = contract()
 # Every fork-side file accounted for outside the rows, for the single-row cases.
 ALL_EXEMPTED = "".join(exempt_entry(p) for p in ALL_FORK_FILES)
 
@@ -226,11 +248,14 @@ def main():
 
         def write(rows=GREEN_ROWS, exempt=GREEN_EXEMPT,
                   anchor_exempt=GREEN_ANCHOR_EXEMPT, contract_text=GREEN_CONTRACT,
-                  family="## Familj: rope_c64"):
-            m.write_text(manifest_text(rows=rows, exempt=exempt,
-                                       anchor_exempt=anchor_exempt,
-                                       contract_text=contract_text, family=family),
-                         encoding="utf-8")
+                  family="## Familj: rope_c64", name=None):
+            """Write the fixture manifest and return the path the case must run."""
+            target = root / (name or "m3.md")
+            target.write_text(manifest_text(rows=rows, exempt=exempt,
+                                            anchor_exempt=anchor_exempt,
+                                            contract_text=contract_text, family=family),
+                              encoding="utf-8")
+            return target
 
         # -- 1. a green inventory passes, and the rows are CHECKED, not skipped -------
         write()
@@ -244,8 +269,10 @@ def main():
             check(token in out, "the inventory accounting must print '%s': %s" % (token, out))
 
         # -- 2. mutation: no anchors on an ours-only row -> structural (2) ------------
-        write(rows=row(FORK_FILE, None), exempt=ALL_EXEMPTED, anchor_exempt="",
-              contract_text="")
+        # The shape is the unmutated one (family rows, both contracts), so exit 2 can only
+        # come from the row the case broke.
+        write(rows=row(FORK_FILE, None), exempt=exempted_except(FORK_FILE),
+              anchor_exempt="", contract_text=GREEN_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MANIFEST_UNUSABLE,
               "an ours-only row without anchors: is a structural defect (2), got %d: %s"
@@ -253,14 +280,15 @@ def main():
 
         # -- 3. mutation: an anchor that is not in R:<path> -> 1 ----------------------
         write(rows=row(FORK_FILE, "a_token_not_in_this_file"),
-              exempt=exempted_except(FORK_FILE), anchor_exempt="", contract_text="")
+              exempt=exempted_except(FORK_FILE), anchor_exempt="",
+              contract_text=GREEN_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "an anchor absent from R:<path> must fail (1), got %d: %s" % (code, out))
 
         # -- 4. mutation: file: points at a path that exists in T -> 1 ----------------
         write(rows=row(UPSTREAM_FILE, "run_image_interlude"),
-              exempt=ALL_EXEMPTED, anchor_exempt="", contract_text="")
+              exempt=ALL_EXEMPTED, anchor_exempt="", contract_text=GREEN_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "an ours-only row for an upstream-owned file must fail (1): the row claims "
@@ -268,7 +296,7 @@ def main():
 
         # -- 5. mutation: a row whose file is absent in our ref -> 1 ------------------
         write(rows=row("src/ops/ghost/ghost.cu", "ghost_launch"),
-              exempt=ALL_EXEMPTED, anchor_exempt="", contract_text="")
+              exempt=ALL_EXEMPTED, anchor_exempt="", contract_text=GREEN_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "an ours-only row for a file absent in R must fail (1), got %d: %s"
@@ -341,7 +369,8 @@ def main():
         # -- 13. feature contract: the anchor must exist at that path in R ------------
         write(rows=GREEN_ROWS, exempt=GREEN_EXEMPT,
               anchor_exempt=GREEN_ANCHOR_EXEMPT,
-              contract_text=contract(anchors=["%s::no_such_symbol_here" % FORK_FILE]))
+              contract_text=contract(anchors=["%s::no_such_symbol_here" % FORK_FILE])
+              + IMAGE_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a required anchor that is not in R:<path> must fail (1), got %d: %s"
@@ -349,7 +378,8 @@ def main():
 
         # -- 14. feature contract: required_files outside (rows union T) -> 1 ---------
         write(rows=GREEN_ROWS, exempt=GREEN_EXEMPT, anchor_exempt=GREEN_ANCHOR_EXEMPT,
-              contract_text=contract(files=("src/ops/not_in_any_ref.cpp",), anchors=[]))
+              contract_text=contract(files=("src/ops/not_in_any_ref.cpp",), anchors=[])
+              + IMAGE_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a required file in neither the rows nor T must fail (1), got %d: %s"
@@ -363,7 +393,8 @@ def main():
               % (code, out))
 
         # -- 15b. feature contract: a target the metadata does not list -> 1 ----------
-        write(contract_text=contract(target="infernix_target_not_generated"))
+        write(contract_text=contract(target="infernix_target_not_generated")
+              + IMAGE_CONTRACT)
         code, out = run(root, m, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a required target the generated metadata does not list must fail (1), "
@@ -544,7 +575,7 @@ def main():
             else:
                 body = row(FORK_FILE, "rope_c64_launch", category=bad)
             write(rows=body, exempt=exempted_except(FORK_FILE), anchor_exempt="",
-                  contract_text="")
+                  contract_text=GREEN_CONTRACT)
             code, out = run(root, m, cs, build_dir=build)
             check(code == tool.EXIT_MANIFEST_UNUSABLE,
                   "a row with `category: %s` in a `## Familj:` section is a structural "
@@ -559,7 +590,7 @@ def main():
         m_other.write_text(manifest1_text(DEPENDENCY), encoding="utf-8")
         # The rows name only FORK_FILE: DEPENDENCY is excused solely by a manifest 1 heading.
         write(rows=row(FORK_FILE, "rope_c64_launch"), exempt="",
-              anchor_exempt=GREEN_ANCHOR_EXEMPT, contract_text="")
+              anchor_exempt=GREEN_ANCHOR_EXEMPT, contract_text=GREEN_CONTRACT)
         code, out = run(root, m, cs, build_dir=build, extra=[str(m1)])
         check(code == tool.EXIT_OK,
               "a `### <path>` heading in manifest 1 may excuse an added file from the "
@@ -576,10 +607,14 @@ def main():
               "the subtraction must be attributed to manifest 1 alone: %s" % out)
 
         # -- 26. R1: manifest 2's keep-ours entries are checked on the refs -----------
-        write(rows="", exempt="", anchor_exempt=prov_entry(UPSTREAM_FILE,
-                                                           sha_of(UPSTREAM_TEXT)),
-              contract_text="")
-        code, out = run(root, m, cs, build_dir=build)
+        # Written as manifest 2 (its real file name, its own headings, no inventory
+        # sections of manifest 3's): the manifest-2 shape is a keep-ours list WITHOUT
+        # family sections and WITHOUT contracts, so the shape rule must not fire on it and
+        # the closure stays manifest 3's verdict.
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt=prov_entry(UPSTREAM_FILE, sha_of(UPSTREAM_TEXT)),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
         check(code == tool.EXIT_OK,
               "a keep-ours entry for a file present in R and T with the recorded SHA-256 "
               "must pass (0), got %d: %s" % (code, out))
@@ -591,9 +626,10 @@ def main():
               "a verified keep-ours entry must print PASS: %s" % out)
 
         # -- 27. R1: a stale SHA-256 on a keep-ours entry -> 1, never PASS ------------
-        write(rows="", exempt="", anchor_exempt=prov_entry(UPSTREAM_FILE, "f" * 64),
-              contract_text="")
-        code, out = run(root, m, cs, build_dir=build)
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt=prov_entry(UPSTREAM_FILE, "f" * 64),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a keep-ours SHA-256 that does not match `git show R:<path>` must fail (1), "
               "got %d: %s" % (code, out))
@@ -603,24 +639,162 @@ def main():
               "a failing keep-ours entry must never print PASS for its own path: %s" % out)
 
         # -- 28. R1: a keep-ours entry for a file the fork no longer has -> 1 --------
-        write(rows="", exempt="", anchor_exempt=prov_entry(T_ONLY_FILE,
-                                                           sha_of(T_ONLY_TEXT)),
-              contract_text="")
-        code, out = run(root, m, cs, build_dir=build)
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt=prov_entry(T_ONLY_FILE, sha_of(T_ONLY_TEXT)),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a keep-ours entry for a file absent in R must fail (1), got %d: %s"
               % (code, out))
         check("EXEMPT_GONE" in out, "the failure must name EXEMPT_GONE: %s" % out)
 
         # -- 29. R1: a keep-ours entry for a fork-only file (absent in T) -> 1 -------
-        write(rows="", exempt="", anchor_exempt=prov_entry(FIXTURE_FILE,
-                                                           sha_of(FIXTURE_TEXT)),
-              contract_text="")
-        code, out = run(root, m, cs, build_dir=build)
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt=prov_entry(FIXTURE_FILE, sha_of(FIXTURE_TEXT)),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
         check(code == tool.EXIT_MISSING_ANCHOR,
               "a keep-ours entry is a claim about an upstream-OWNED file: absent in T must "
               "fail (1), got %d: %s" % (code, out))
         check("EXEMPT_NOT_IN_T" in out, "the failure must name EXEMPT_NOT_IN_T: %s" % out)
+
+        # -- 30. R2-1: the manifest-3 SHAPE is structural, not a printout -------------
+        # Round 1 measured two edits that left the gate green: deleting both
+        # `## Featurekontrakt` rows, and doing that AND renaming the family headings,
+        # which printed `VERDICT: OK` with `inventory : SKIP stangningskontroll`. The
+        # closure is the whole reason manifest 3 is an avtal, so the shape it reads has to
+        # be demanded, not taken for granted: a manifest that carries the inventory
+        # sections must have recognised family sections AND both feature contracts.
+        write()
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "the unmutated manifest 3 (family sections + both contracts) must stay exit 0, "
+              "got %d: %s" % (code, out))
+        check("inventory : SKIP" not in out,
+              "a well-shaped manifest 3 must never print the closure as SKIP: %s" % out)
+
+        write(contract_text="")
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "deleting both `## Featurekontrakt` rows from a manifest that carries the "
+              "inventory sections is a structural defect (2), got %d: %s" % (code, out))
+        check("clamp" in out and "image" in out,
+              "the defect must name the contracts that disappeared, it printed: %s" % out)
+
+        write(contract_text="", family="## Flyttad: rope_c64")
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "the round-1 defeat (contracts deleted AND the family headings renamed) must "
+              "be exit 2, never `VERDICT: OK` with the closure skipped, got %d: %s"
+              % (code, out))
+        check("inventory : SKIP" not in out,
+              "a manifest whose shape was rejected must never print a skipped closure as "
+              "if the run had been judged: %s" % out)
+
+        write(contract_text=GREEN_CONTRACT, family="## Flyttad: rope_c64")
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "renaming the family headings alone must be exit 2 - pre-round-1 the closure "
+              "was section-agnostic and stayed green through exactly that edit, got %d: %s"
+              % (code, out))
+
+        write(contract_text=contract(feature="rope_a")
+              + contract(feature="rope_b", files=(UPSTREAM_FILE,),
+                         anchors=["%s::run_image_interlude" % UPSTREAM_FILE],
+                         target=IMAGE_TARGET))
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "two contracts with the wrong feature names are the same hole as deleting "
+              "them, got %d: %s" % (code, out))
+
+        write(rows=row(UPSTREAM_FILE, "run_image_interlude", category="must-port"),
+              exempt="", anchor_exempt="", contract_text="", family="## Matta leg: test")
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "a manifest without inventory sections (manifests 1 and 2) must not be held "
+              "to manifest 3's shape, got %d: %s" % (code, out))
+        check("clamp" not in out,
+              "the shape defect must not be reported for a manifest that carries no "
+              "inventory sections: %s" % out)
+
+        # -- 31. R2-2: the category in `## Undantagna filer` is validated --------------
+        for bad in ("seam", "must-port", "fork-leg", "fork-owns", "fork-adds"):
+            write(exempt=exempt_entry("README.md", category=bad))
+            code, out = run(root, m, cs, build_dir=build)
+            check(code == tool.EXIT_MANIFEST_UNUSABLE,
+                  "`category: %s` inside `## Undantagna filer` is a structural defect (2): "
+                  "the exemption sections state a verdict about an added file, and an inert "
+                  "category there is a key the gate never reads, got %d: %s"
+                  % (bad, code, out))
+        write(exempt="    file: README.md\n    reason: DESIGN_DOC\n"
+                    "    does: post utan category-nyckel\n")
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "an exempt entry with no `category:` key at all is a structural defect (2), "
+              "got %d: %s" % (code, out))
+        check("category" in out,
+              "the defect must name the key it demands, it printed: %s" % out)
+        write(exempt=GREEN_EXEMPT)
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "`category: ours-only` is the sanctioned value in `## Undantagna filer`, got "
+              "%d: %s" % (code, out))
+
+        # -- 32. R2-2: the category in manifest 3's `## Undantagna fran ankare` --------
+        for bad in ("seam", "must-port", "fork-leg", "fork-owns", "ours-only-variant"):
+            write(anchor_exempt=anchor_exempt_entry(FIXTURE_FILE, sha_of(FIXTURE_TEXT),
+                                                    category=bad))
+            code, out = run(root, m, cs, build_dir=build)
+            check(code == tool.EXIT_MANIFEST_UNUSABLE,
+                  "`category: %s` inside manifest 3's `## Undantagna fran ankare` is a "
+                  "structural defect (2): an ANKARTOM entry is a fork-only exemption, its "
+                  "category is `ours-only`, got %d: %s" % (bad, code, out))
+        write(anchor_exempt="    file: %s\n    reason: ANKARTOM\n    sha256: %s\n"
+                            "    copy-set: ja\n" % (FIXTURE_FILE, sha_of(FIXTURE_TEXT)))
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "an anchor-exempt entry with no `category:` key is a structural defect (2), "
+              "got %d: %s" % (code, out))
+        write(anchor_exempt=GREEN_ANCHOR_EXEMPT)
+        code, out = run(root, m, cs, build_dir=build)
+        check(code == tool.EXIT_OK,
+              "`category: ours-only` is the sanctioned value in an ANKARTOM entry, got "
+              "%d: %s" % (code, out))
+
+        # -- 33. R2-2: manifest 2's keep-ours entries must carry the bucket value ------
+        for good in ("fork-leg", "fork-owns"):
+            m2 = write(rows="", exempt="", family="## Leg: test",
+                       anchor_exempt=prov_entry(UPSTREAM_FILE, sha_of(UPSTREAM_TEXT),
+                                                category=good),
+                       contract_text="", name=MANIFEST_2_NAME)
+            code, out = run(root, m2, cs, build_dir=build)
+            check(code == tool.EXIT_OK,
+                  "a keep-ours entry carrying the bucket value its `does:` line claims "
+                  "(`category: %s`) must stay green, got %d: %s" % (good, code, out))
+            check("clamp" not in out,
+                  "manifest 2's canonical shape carries no family sections and no "
+                  "contracts, so the shape rule must not fire on it: %s" % out)
+        for bad in ("seam", "must-port", "ours-only", "fork-adds"):
+            m2 = write(rows="", exempt="", family="## Leg: test",
+                       anchor_exempt=prov_entry(UPSTREAM_FILE, sha_of(UPSTREAM_TEXT),
+                                                category=bad),
+                       contract_text="", name=MANIFEST_2_NAME)
+            code, out = run(root, m2, cs, build_dir=build)
+            check(code == tool.EXIT_MANIFEST_UNUSABLE,
+                  "`category: %s` in a keep-ours entry is a structural defect (2): the "
+                  "provenance reason says the file is upstream-owned, and the entry's "
+                  "category must be the bucket verdict the `does:` line records, got %d: %s"
+                  % (bad, code, out))
+        m2 = write(rows="", exempt="", family="## Leg: test",
+                   anchor_exempt="    file: %s\n    anchors: run_image_interlude\n"
+                                 "    reason: BOTH_SIDES_MODIFIED\n    sha256: %s\n"
+                                 "    copy-set: nej\n" % (UPSTREAM_FILE,
+                                                          sha_of(UPSTREAM_TEXT)),
+                   contract_text="", name=MANIFEST_2_NAME)
+        code, out = run(root, m2, cs, build_dir=build)
+        check(code == tool.EXIT_MANIFEST_UNUSABLE,
+              "a keep-ours entry with no `category:` key is a structural defect (2), got "
+              "%d: %s" % (code, out))
 
     if fails:
         print()
