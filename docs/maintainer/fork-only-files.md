@@ -5014,14 +5014,126 @@ skulle granska bevisar ingenting: det ar den cirkelbevis-varningen grinden skydd
 mot. `required anchors:` ar en lista `sokvag::token1,token2; sokvag::token` -
 deklaration, definition, integration. Grinden mater varje token pathavgransat i R.
 
+`does:`-talen ar dokumentation, inte forvantat varde. Grinden mater sjalv varje par i
+R med `git grep -c --fixed-strings` och haller mal-tradet mot den matta siffran, sa
+forvantaningen kommer fran referensen och inte fran den sidan den ska granska. Ett
+`does:`-tal som inte stammer med R ar en namngiven defekt i manifesten
+(`CONTRACT_PIN_R`), inte ett tyst godkannande, och ett par som inte har nagra tal i
+`does:` ar fortfarande matt mot R (det raknas som UNPINNED, sa dokumentationsgapet
+syns i stallet for att gora kontrollen villkorlig).
+
+Ett par har ETT tal. Samma fil och token kan namnas av flera roller (deklaration,
+definition, integration), men da maste alla fragmenten for paret bara samma siffra, och
+den siffran ar den R mater. Grinden jamforer de dokumenterade talen med referensens tal,
+inte som medlemskap i mangden av dem: ett korrekt tal vid sidan av ett felaktigt kan inte
+sona det felaktiga.
+
+Mal-sidan raknar KODRADER. Grinden tar bort C++-kommentarer (en `//`-svans, ett
+`/* */`-spann och varje rad inuti ett sadant block) pa bade referens- och mal-sidan innan
+den jamforar, sa en token som bara forekommer i en kommentar inte raknas. Ett par som R
+bara namner i kommentarrader ar en namngiven defekt (`CONTRACT_ANCHOR_COMMENT_ONLY`) och
+ar inte matt mot mal-tradet alls: det lamnar inget kodbevis for porten, bara dokumentation
+av att nagon har skrivit ordet. Sadana par ar markerade i texten nedan, och de ar verkliga
+fynd, inte brus: token som ska bevisa en bildleg maste namnas av en kodrad.
+
 Antalen ar en del av avtalet: grinden kraver minst tva kontraktrader och bada
 featurenamnen `clamp` och `image` (exit 2), sa listan kan inte krympas till en post for
 att ga i gront. Samma regel kraver att `## Familj:`-sektionerna finns kvar (se
 `## Radformatet`).
 
+Kontraktet kan inte tystnas av en dokumentredigering. Round 2:s mattrande visade att
+det gick: en rad med tom `required anchors:` gav `pairs=0 ok=0 failed=0` utan namnad
+defekt och manifest 3 tryckte `VERDICT: OK`, och att bara ta bort de da atta roda paren
+gav `pairs=16 ok=16 failed=0`, `VERDICT: OK`, med oforandrad exitkod for korningen.
+Grinden kraver darfor, som strukturella fel (exit 2, inte exit 1 - ett manifest som kan
+tystnas ar inte anvandbart, och 2 skiljer "avtalet ar trasigt" fran "porten ar fardig"):
+
+  (a) `required anchors:` ar inte tom: raden maste expandera till minst ett par
+      `sokvag::token`, eftersom bada ankar-kontrollerna itererar exakt den listan;
+  (b) varje `does:`-fragments par `(sokvag, token)` ar ett ankarpar, och varje fil i
+      `required_files:` forekommer som en ankarvag - text utanfor ankarlistan las av
+      ingen kontroll och far inte longer utge sig for att vara ett bevis. Formen som
+      kravs ar roll + token + sokvag (`deklaration|definition|integration for <token>:
+      <sokvag>`), MED ELLER UTAN mattledden `(N forekomster matta i ...)`: ett fragment
+      som hoppar over siffran ar fortfarande en par-plan utanfor ankarlistan, och det
+      var precis sa en odebad text tog sig in (round 3: ett stycke `integration for
+      GhostToken: src/serve/serve_options.cpp (mattas i git show R)` korde exit 1 med 0
+      defekter, medan samma stycke med tal korde exit 2);
+  (c) ett GOLV per kontrakt, matt pa de DISTINKTA paren: `clamp` minst 10, `image`
+      minst 24, matta fran den levererade filen den 2026-12-14 (clamp-raden star i 10
+      distinkta par, 12 `does:`-fragment, 10 pins, 4 `required_files:`; bild-raden i 24
+      distinkta par, 20 fragment, 18 pins, 13 filer) och skrivna i grinden som
+      `CONTRACT_MIN_ANCHOR_PAIRS`, sa talet inte kan sankas fran den sida det ska
+      granska. Ett par till ar tillatet, ett par bort ar en namngiven defekt som
+      raknar upp de kvarvarande paren. Golvet raknar DISTINKTA par, inte listposter, och
+      en DUBBLETT i `required anchors:` ar darfor en egen namngiven defekt: listan ar en
+      mangd par, en kopia av ett par som redan finns mater samma sak en gang till och
+      fyller golvet utan att ta med nagot ankare (round 3: att ta bort
+      `src/serve/serve_options.h::thinking_budget_policy`, dess fragment och lagga till
+      en kopia av `include/infernix/types.h::ThinkingBudgetPolicy` gav exit 1, 0
+      defekter, oforandrade raknare och en logg som skilde sig fran baslinjen bara pa
+      `manifest :`-raden);
+  (d) ett gront par far inte vila pa den sankta R-forvantningen: kodtalen jamfors mot
+      referensens kodantal, och som skydd jamfors paret aven med alla rader (git grep -c
+      utan strippning). Kodtalen stammer men totaltalen gor det inte, ar paret en
+      namngiven rad (`CONTRACT_ANCHOR_LOWERED`, aggregate `contract-target-lowered`) -
+      textstripparen (en `//` i en strang-literal, ett `/*` i ett `R"(...)"`) kan sanka
+      forvantningen tills den moter ett mal-trad som tappat just den kodraden.
+
+  (e) MEDLEMSKAP mot grindens egen lista, matt i inventariepasset
+      (`contract_membership_defects`, exit 2): varje par grinden registrerade for kontraktet
+      (`CONTRACT_RECORDED_ANCHOR_PAIRS`, de 34 levererade paren, matta fran denna fil den
+      2026-12-15 med grindens egen `contract_anchor_pairs`) finns kvar i `required anchors:`.
+      Ett par till ar tillatet, ett par som forsvinner ar en namngiven defekt som namner det
+      bortagna parets sokvag och token. Golvet alest klarar inte detta, for golvet raknar
+      listans STORLEK och inte dess INNEHALL: round 4 mats med tre byten av precis den typen,
+      bland dem ett da token i posten
+      `src/serve/image_generation_service.cpp::prompt_enhancer,ImageJob` byttes mot
+      bas64-alfabetets strang-literal, som samma fil verkigen bar i R:s kod (raw=1, code=1) -
+      korningen blev exit 1 med levererade raknare, 8 namngigna roda rader, domrader
+      8/1018/0+13 och en logg som skilde sig fran baslinjen bara pa `manifest :`-raden; samma
+      klass tog bort `src/serve/serve_options.h::thinking_budget_policy` och bytte ut
+      korningens enda verkliga koddefekt `apps/serve/main.cpp::image_startup` mot
+      `engine_diagnostic_observer`. Listan ligger i grinden for att en kanonisk lista i
+      manifestet vore sjalvrefererande: samma redigering tar bort ankaret och dess varden
+      bredvid. Round 4 avvisade darfor en kanonisk lista, och granskarens round 4 punk 2
+      kallade den grunden en falsk dikotomi - den delen har ratt for sig, en SUBSET-test i
+      grinden varken ar sjalvrefererande eller forbjuder tillvaxt;
+  (f) ANKAREN FINNS I REFERENSENS KOD, matt i samma pass (exit 2): varje par i `required
+      anchors:` forekommer i den R-blob som parets egen sokvag pekar pa, i minst en rad och i
+      minst en ICKE-KOMMENTARRAD (allt: `git grep -c --fixed-strings <token> <ours> -- <path>`,
+      kod: samma blob kommentarstrippad med grindens egen strippare). Ett par vars token filen
+      inte bar alls ar ett fabrikaterat ankare - vanligaste formen ar en symbol fran en ANNAN
+      fils R-blob klistrad pa denna sokvag, och ett ord som aldrig ar en symbol gar samma vag -
+      och ett par som referensen bara namner i kommentarrader kan inte certifiera nagon portad
+      leg. De sju levererade paren som R bara bar i kommentarer ar undantagna genom (e): deras
+      status ar grindens egen matning, var run skriver dem som namngiven rad
+      (`CONTRACT_ANCHOR_COMMENT_ONLY`, aggregerat `contract-target-comment-only pairs=7`), och
+      ingen regel kan krava kod dar referensen inte har nagon. Ett NYTT par som bara finns i
+      kommentarer ar en defekt: flytta ankaret till en fil och symbol som R bar som kod.
+
+Det som ar kvar, och som ingen matning nar: ett par som verkigen finns i den fils R-kod det
+namner men som inte har nagon roll i benet (granskarens `engine_diagnostic_observer` ar ett
+sadant). Det ar kontraktets SEMANTIK, en egenskap alla manifestgrindar i planen delar, och
+sista skyddet ar en manniska som laser `required anchors:` - de matningar som gor den lasningen
+billig ar pinsen (matta mot R), de namngigna roda raderna, golvet pa distinkta par och (e)+(f).
+
+Censussen skrivs ut med `--contract-census` (par, distinkta par, dubbletter, golv,
+fragment, dokumenterade par, pins, filer, antalen utanfor ankare, comment-only och
+lowered per kontrakt, samt en aggregerad rad). Den ar en DISPLAY, inte en grind: den
+trycker tal, den nekar inte korningen att ga igenom. Reglerna som nekar finns i
+`validate_inventory_row`, som kor i den sanktionerade invokationen utan nagon flagga
+alls - (a)-(d) ovan ar exit 2 dar, langre ner an censussen nagon gang, och (e)+(f) ar exit 2 i
+inventariepasset, som ocksa kor i den sanktionerade invokationen utan flagga. Censussen visar
+for (e)+(f) talen `recorded`, `vanished`, `fabricated-R` och `comment-only-R` per kontrakt,
+aldrig som ett beslut. Censussen ar valbar
+for att en ren korning av grinden ar byte-reproducerbar och citerad med sha256 i plan,
+rapporter och granskningar: en rad till i det utskriftslaget skulle gora alla dessa citat
+stalda.
+
     feature: clamp
-    required_files: include/infernix/types.h, src/serve/serve_options.cpp, src/runtime/engine/engine_core.h
-    required anchors: include/infernix/types.h::ThinkingBudgetPolicy,thinking_budget_message,thinking_budget_policy; src/serve/serve_options.cpp::ThinkingBudgetPolicy,thinking_budget_policy,thinking_budget_message; src/runtime/engine/engine_core.h::thinking_budget_policy,ThinkingBudgetPolicy
+    required_files: include/infernix/types.h, src/serve/serve_options.h, src/serve/serve_options.cpp, src/runtime/engine/engine_core.h
+    required anchors: include/infernix/types.h::ThinkingBudgetPolicy,thinking_budget_message,thinking_budget_policy; src/serve/serve_options.h::ThinkingBudgetPolicy,thinking_budget_policy; src/serve/serve_options.cpp::ThinkingBudgetPolicy,thinking_budget_policy,thinking_budget_message; src/runtime/engine/engine_core.h::thinking_budget_policy,ThinkingBudgetPolicy
     required target: infernix_serve
     does: kontrakt harnlett fran R, ej fran manifest 3:s rader
       tanking-budget-policy clamp: CLI-flaggan, tolkningen, genomforingen i generation
@@ -5034,6 +5146,9 @@ att ga i gront. Samma regel kraver att `## Familj:`-sektionerna finns kvar (se
       deklaration for thinking_budget_message: include/infernix/types.h (1 forekomster matta i git show R:include/infernix/types.h)
       definition for thinking_budget_message: src/serve/serve_options.cpp (2 forekomster matta i git show R:src/serve/serve_options.cpp)
       integration for thinking_budget_message: src/serve/serve_options.cpp (2 forekomster matta i git show R:src/serve/serve_options.cpp)
+      deklaration for ThinkingBudgetPolicy: src/serve/serve_options.h (1 forekomster matta i git show R:src/serve/serve_options.h)
+      deklaration for thinking_budget_policy: src/serve/serve_options.h (1 forekomster matta i git show R:src/serve/serve_options.h)
+      integration for ThinkingBudgetPolicy: src/runtime/engine/engine_core.h (3 forekomster matta i git show R:src/runtime/engine/engine_core.h)
       target infernix_serve: genererad metadata infernix_serve.vcxproj namner src/serve/serve_options.cpp
 
     feature: image
@@ -5045,15 +5160,16 @@ att ga i gront. Samma regel kraver att `## Familj:`-sektionerna finns kvar (se
       deklaration for ImageJob: include/infernix/image/job_helpers.h (5 forekomster matta i git show R:include/infernix/image/job_helpers.h)
       definition for ImageJob: src/serve/image_job_store.cpp (46 forekomster matta i git show R:src/serve/image_job_store.cpp)
       integration for ImageJob: src/serve/image_job_store.cpp (46 forekomster matta i git show R:src/serve/image_job_store.cpp)
-      deklaration for image_pipeline: include/infernix/image/job_types.h (1 forekomster matta i git show R:include/infernix/image/job_types.h)
-      definition for image_pipeline: src/models/qwen_image/image_device_need.h (60 forekomster matta i git show R:src/models/qwen_image/image_device_need.h)
-      integration for image_pipeline: src/serve/image_chat_hook.cpp (1 forekomster matta i git show R:src/serve/image_chat_hook.cpp)
+      deklaration for image_pipeline: include/infernix/image/job_types.h (1 forekomster matta i git show R:include/infernix/image/job_types.h) - R namner token endast i en kommentarrad, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
+      definition for image_pipeline: src/models/qwen_image/image_device_need.h (60 forekomster matta i git show R:src/models/qwen_image/image_device_need.h) - R namner token endast i kommentarrader, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
+      integration for image_pipeline: src/serve/image_chat_hook.cpp (1 forekomster matta i git show R:src/serve/image_chat_hook.cpp) - R namner token endast i en kommentarrad, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
       seed 'openai_images': ingen deklaration hittad i R (git grep -l pa R)
       definition for openai_images: src/serve/openai_images_http.cpp (5 forekomster matta i git show R:src/serve/openai_images_http.cpp)
       integration for openai_images: src/serve/openai_images_http.cpp (5 forekomster matta i git show R:src/serve/openai_images_http.cpp)
-      deklaration for image_startup: include/infernix/image/family.h (1 forekomster matta i git show R:include/infernix/image/family.h)
+      integration for openai_images: src/serve/http_server.h (1 forekomster matta i git show R:src/serve/http_server.h) - R namner token endast i en kommentarrad, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
+      deklaration for image_startup: include/infernix/image/family.h (1 forekomster matta i git show R:include/infernix/image/family.h) - R namner token endast i en kommentarrad, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
       definition for image_startup: apps/serve/main.cpp (2 forekomster matta i git show R:apps/serve/main.cpp)
-      integration for image_startup: src/serve/http_server.h (2 forekomster matta i git show R:src/serve/http_server.h)
+      integration for image_startup: src/serve/http_server.h (2 forekomster matta i git show R:src/serve/http_server.h) - R namner token endast i kommentarrader, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
       deklaration for reference_image: include/infernix/image/job_helpers.h (2 forekomster matta i git show R:include/infernix/image/job_helpers.h)
       definition for reference_image: src/models/qwen_image/image_device_need.h (12 forekomster matta i git show R:src/models/qwen_image/image_device_need.h)
       integration for reference_image: src/serve/reference_image.h (2 forekomster matta i git show R:src/serve/reference_image.h)

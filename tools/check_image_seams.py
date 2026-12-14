@@ -47,13 +47,33 @@ Exit codes:
        at the refs, an anchor is missing at --ours, the inventory does not close, an exempt
        entry's file is gone from --ours, an exempt SHA-256 is stale, a fork-only exemption
        turned out to be upstream-owned (`EXEMPT_NOTOURS`), a keep-ours entry is absent
-       upstream (`EXEMPT_NOT_IN_T`), a contract is unmet, a required source is in neither the
+       upstream (`EXEMPT_NOT_IN_T`), a contract is unmet, a contract anchor is missing from the
+       WORKING tree, its working-tree CODE count drifted from the CODE count MEASURED AT --OURS
+       for that pair, comment lines stripped on both sides (`CONTRACT_ANCHOR_TARGET`), the
+       numbers the row documents in `does:` are not the ref's number for that pair
+       (`CONTRACT_PIN_R`), a pair the reference carries only in comment lines
+       (`CONTRACT_ANCHOR_COMMENT_ONLY`, so it certifies no code and is not measured against the
+       target), a pair whose code counts agree only because the comment stripper lowered the
+       ref's expectation while the all-lines counts differ (`CONTRACT_ANCHOR_LOWERED`, printed
+       as `contract-target-lowered` in the aggregate), a pair the ref does not carry at all, a
+       `must-port` row's own anchor is missing
+       from the working
+       tree (`TARGET_PORT`), a required source is in neither the
        copy set nor upstream, an exemption carries `UNRESOLVED`, the copy set is missing a
        required file, or a `--copy-set` path cannot be read
     2  the manifest is unreadable or unparsable, a row has no anchors, an exemption reason is
        not in the closed set, a path is inventoried twice, a row of a category other than
-       `ours-only` sits in a `## Familj:` section, a ref cannot be resolved, or the run
-       was given no manifest to check (an empty --manifest set is a silent skip of the gate)
+       `ours-only` sits in a `## Familj:` section, a ref cannot be resolved, the run
+       was given no manifest to check (an empty --manifest set is a silent skip of the gate),
+       or a feature contract has been emptied out: `required anchors:` with no pair, fewer
+       DISTINCT anchored pairs than the recorded floor (`CONTRACT_MIN_ANCHOR_PAIRS`), a DUPLICATE
+       pair in `required anchors:` (the floor counts the distinct set, so a duplicate is padding
+       and is named as a defect), a `does:` fragment whose (path, token) is not an anchored pair -
+       in the counted form `(N forekomster matta i ...)` or in the bare prose form without it -
+       or a `required_files:` path that no anchor pair covers. A contract audit that a
+       documentation edit can silence is not a usable
+       manifest, and exit 2 says "the contract is broken" where exit 1 says "the port is
+       incomplete"
 
 Manifest format (the checker and the document are coupled; a row that does not parse is an
 error, not a silent skip, so that a typo in the table cannot quietly turn a real port break
@@ -134,8 +154,80 @@ Checks added for that inventory, all on refs (never on a working-tree copy):
      `git show <ours>:<path>`, and - by its reason code - it is absent at --upstream (fork
      only, and then a member of the copy set) or present at --upstream (keep-ours)
   4. every feature contract: required_files within (rows union the upstream tree), each anchor
-     path-scoped at --ours, and required target present in CMake's generated project metadata -
-     with no metadata the check prints SKIP and a reason, it never accepts silently
+     path-scoped at --ours, the SAME token list measured in the working tree under --repo-root
+     against the count MEASURED AT --ours for that very pair (CONTRACT_ANCHOR_TARGET; `git
+     grep -c` on both sides, so the expectation is a fact about the ref and not a number the
+     manifest authored), and the row's own `does:` number checked as DOCUMENTATION that must
+     AGREE with that measurement - a row that documents 4 where the ref measures 3 is a named
+     defect (CONTRACT_PIN_R), never a silent pass. A pair whose `does:` documents no number is
+     measured against the ref just the same and counted UNPINNED: a documentation gap, not a
+     licence for the port to drift. Required target present in CMake's generated project
+     metadata - with no metadata the check prints SKIP and a reason, it never accepts
+     silently. The ref-side half alone is the hole Task 7 measured: `feature: clamp` printed
+     PASS over a port whose ServeOptions had no `thinking_budget_policy` at all, and the build
+     died with 3 error C2039 for that field.
+  4c. the contract row's own SHAPE, structural (2), in the manifest validator - because a
+     completeness guarantee that a documentation edit can switch off is not one. Measured at the
+     round-2 re-review: a contract row with an EMPTY `required anchors:` gave
+     `pairs=0 pinned=0 ok=0 failed=0` with no defect and manifest 3 printed `VERDICT: OK`;
+     deleting only the eight red pairs of the image row gave `pairs=16 ok=16 failed=0`,
+     `VERDICT: OK`, and the run's exit code did not move. So all four rules are exit 2, never a
+     silent shrink: (a) `required anchors:` must expand to at least one `<path>::<token>` pair;
+     (b) every `does:` fragment's (path, token) must be an anchored pair - the shape tested is
+     role + token + path, WITH OR WITHOUT the `(N forekomster matta i ...)` clause, because the
+     clause is what makes a fragment look measured while the pair outside the anchor list is read
+     by no audit either way (measured at the round-3 re-review: the bare prose form ran exit 1 with
+     0 defects, the counted form exited 2) - and every
+     `required_files:` path must appear as an anchor path; prose outside the anchor list is
+     read by no audit, so it may not pose as a pin; (c) an ANCHOR FLOOR per contract
+     (`CONTRACT_MIN_ANCHOR_PAIRS`, measured from the delivered manifest 3 on 2026-12-14 as the
+     DISTINCT pair count: clamp 10 pairs, image 24, zero duplicates in either row), counted on the
+     DISTINCT set because `contract_anchor_pairs` appends one entry per token with no dedup, and a
+     DUPLICATE pair is a named defect of its own - that is what removes the padding resource the
+     round-3 re-review used: delete a pair, delete its fragment, append a copy of a pair the row
+     already carries, and the list is back at the floor with one anchor unmeasured and the whole
+     run byte-identical to the delivered baseline apart from the `manifest :` line. Deleting pairs
+     is a named defect, not a route to green; (d) a pair
+     whose green rests on the STRIPPED ref expectation is named
+     (`CONTRACT_ANCHOR_LOWERED`): the code counts are also compared all-lines, so a token line
+     the text stripper removed from the ref (a `//` inside a string literal, a `/*` inside an
+     `R"(...)"`) cannot lower the expectation into an agreement with a target that lost that
+     line.
+  4d. MEMBERSHIP of the anchor list, two measured rules in the inventory pass
+     (`contract_membership_defects`, structural 2 - a contract that no longer names the pairs it
+     is supposed to audit is not a usable manifest, and an exit-1 anchor row would let the run
+     print `VERDICT: OK` at its old exit code over a contract that checks nothing). (e1) Every
+     pair the gate RECORDED for the contract (`CONTRACT_RECORDED_ANCHOR_PAIRS`: the 34 delivered
+     pairs, kept in the GATE and not in the manifest, so the self-reference objection against a
+     manifest-embedded canonical list does not apply - it is the same place the floors live and
+     for the same reason) must be present in `required anchors:`: growth passes, a removal is a
+     named defect naming the vanished pair. (e2) Every anchored pair must exist in the R blob of
+     the path the pair names, in at least one line and in at least one NON-COMMENT line; a pair
+     the file does not carry at all is a fabricated anchor (the usual form is a real token of
+     another file pasted on this path), and a pair the reference carries only in comments is
+     refused unless the gate recorded it. Measured at the round-4 re-review: ONE line of the
+     manifest - replacing the token `ImageJob` in
+     `src/serve/image_generation_service.cpp::prompt_enhancer,ImageJob` with the base64 alphabet
+     string literal the same file carries at R (raw=1, code=1) - ran exit 1 with the delivered
+     counters, 8 named red rows, verdict rows 8/1018/0+13 and a log byte-identical to the
+     delivered baseline apart from the `manifest :` echo; the same class deleted the clamp leg's
+     `src/serve/serve_options.h::thinking_budget_policy` and swapped the run's one real code
+     defect `apps/serve/main.cpp::image_startup` for `engine_diagnostic_observer`. The seven
+     delivered pairs the reference carries only in comments are exempted by (e1)'s recorded set:
+     their status is the gate's own `ref_code_line_count` measurement and every run prints them
+     as a named `CONTRACT_ANCHOR_COMMENT_ONLY` row, so no rule demands code where the reference
+     has none, and a NEW comment-only pair is a defect. The rest is stated as the residual in the
+     report: a pair that IS real in that file's R code and plays no part in the lane is a
+     semantic choice, and the control of last resort is a human reading `required anchors:`.
+     The audits print their census on request (`--contract-census`), never by default: a
+     clean run's log is quoted by sha256 in the plan, the reports and the reviews.
+  4b. the target-side half of `must-port` and `port-if-missing`: a row whose file exists in the
+     working tree must carry its own anchors there. The ref-side half measures the UPSTREAM ref,
+     which stays green whatever the port deletes from its own tree - manifest 1's
+     `src/serve/serve_options.h` printed `PASS must-port anchors=1` over the same header that
+     was missing the clamp field. Severity follows the ref-side half: must-port fails
+     (`TARGET_PORT`), port-if-missing warns. A row whose file is NOT in the tree prints SKIP
+     with its reason; the file's own category row decides it once the file arrives.
   5. dependency closure: a row that is a build input (a source, header or CMake file) must be
      in the copy set or in the upstream tree. What static analysis cannot decide (Python
      imports, runtime-loaded plugins, arbitrary scripts) is printed as UNCHECKED with a count,
@@ -308,6 +400,131 @@ ROW_SEPARATORS = ("file", "our path", "feature")
 # is checked here instead of assumed by the closure.
 MIN_CONTRACT_ROWS = 2
 EXPECTED_CONTRACT_FEATURES = ("clamp", "image")
+# The ANCHOR FLOOR per contract (C-R2-1c, floored on the DISTINCT pair set by C-R3-1). A contract
+# that states fewer anchored pairs than it did when the floor was taken has been gutted by a
+# documentation edit, and the target-side contract check - the plan's only completeness guarantee -
+# would stop running on the deleted pairs. Measured from the delivered manifest 3 on 2026-12-14
+# with the gate's own expansion (`contract_anchor_pairs`), and recorded here so the number cannot
+# be negotiated downwards from the manifest it audits.
+#
+# The snapshot, with its date and its measured source (M-R3-6), so anyone can re-take it:
+# the delivered manifest 3 (5200 lines, sha256 118b9169cd3872aecde9024ccf543d5424704327135ff345afd80447b912f1a9),
+# read by the gate's own parser through
+# `r4_probe.py` (scratch, `.agent/upstream-check/`), which on 2026-12-14 printed for the two rows
+# `feature=clamp line=5074 list=10 distinct=10 duplicates=0 counted=10 loose=10` and
+# `feature=image line=5094 list=24 distinct=24 duplicates=0 counted=18 loose=18`:
+#
+#   clamp (row 5074):  10 DISTINCT anchored pairs (12 `does:` fragments, 10 distinct pins,
+#                      4 `required_files:` paths)
+#   image (row 5094):  24 DISTINCT anchored pairs (20 fragments, 18 distinct pins,
+#                      13 required_files paths)
+#
+# The floor counts DISTINCT pairs, not list entries. `contract_anchor_pairs` appends one entry per
+# token with no dedup, so a floor of 10 used to be satisfiable by a list of ten entries carrying
+# nine real pairs plus one duplicate: measured at the round-3 re-review, deleting
+# `src/serve/serve_options.h::thinking_budget_policy`, deleting the fragment that documents it and
+# appending a duplicate of `include/infernix/types.h::ThinkingBudgetPolicy` produced exit 1, 0
+# defects, byte-identical counters and a log that differed from the delivered baseline only in the
+# `manifest :` line. So duplicates are a named defect of their own (they remove the padding
+# resource), and the floor is an equality-style shrink detector on the distinct set: growth passes,
+# a shrink is a manifest defect naming the contract, the distinct count, the floor and the pairs
+# that remain.
+#
+# What the rule cannot do, and why the stronger form is not taken here (the coordinator's ruling
+# for round 4): a pair can be REMOVED and replaced by a DIFFERENT distinct pair, which keeps the
+# distinct count at the floor and is not named. Requiring equality against the delivered pair set
+# stored in the MANIFEST is self-referential - the same documentation edit deletes the anchor and
+# the record beside it - which is why the rule is the distinct-count floor plus the duplicate
+# defect and not a manifest-embedded canonical list. The swap case is recorded as the named
+# residual for Task 7B in the report, beside the string-aware lexer and the R-blob-hash equality.
+#
+# Both rows are at their floor today, so the floor is a floor and not a ceiling: adding a pair
+# passes, deleting one is a named defect. A feature that is not listed must still carry at least
+# one anchored pair (an empty contract is refused by the non-empty rule below), and a new
+# contract's measured floor belongs in this dict.
+CONTRACT_MIN_ANCHOR_PAIRS = {"clamp": 10, "image": 24}
+CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT = 1
+# The MEMBERSHIP rule that belongs beside the SIZE rule (C-R4-1, round 5). The floor counts the
+# SIZE of the pair set, so a pair can be REMOVED and replaced by a DIFFERENT distinct pair and
+# every counter stays put. Measured at the round-4 re-review: replacing the token `ImageJob` in
+# the entry `src/serve/image_generation_service.cpp::prompt_enhancer,ImageJob` with the base64
+# alphabet string literal the same file carries at R (raw=1, code=1) - ONE line of the manifest -
+# ran exit 1 with `pairs=24 pinned=18 unpinned=6 ok=16 failed=8 comment-only=7`, 8 named red rows,
+# verdict rows 8/1018/0+13 and a log byte-identical to the delivered baseline apart from the
+# `manifest :` echo. The same class removed the clamp leg's
+# `src/serve/serve_options.h::thinking_budget_policy` (substitute
+# `src/serve/serve_options.h::kDefaultPrefillSplitWorkspaceMiB`, raw=1 code=1) and the run's one
+# real code defect, `apps/serve/main.cpp::image_startup` (substitute
+# `apps/serve/main.cpp::engine_diagnostic_observer`, raw=1 code=1). All three substitutes are
+# carried by the reference's CODE, so the R-existence rule below does not fire on them: only a
+# recorded set catches a removal that keeps the count.
+#
+# So the pairs the delivered contract carries are recorded HERE, in the gate, and every one of
+# them has to stay in the manifest's list: the recorded set is required to be a SUBSET of the
+# expanded anchored set, growth (a superset) passes, and a vanished pair is a named defect that
+# names the pair that disappeared. The self-reference objection the round-4 report gave for
+# refusing a canonical list applies to a list stored IN THE MANIFEST - one documentation edit
+# deletes the anchor and its record beside it - and the round-4 reviewer's item 2 correctly
+# called the stated alternative a false dichotomy: equality against a canonical set would forbid
+# growth, which the task rejects, while a SUBSET test does not. A set kept in the gate is in the
+# same place as the floors and for the same reason the floors are there: the number cannot be
+# lowered from the side it is meant to audit.
+#
+# Measured source of the 34 pairs: the delivered manifest 3 of round 4 (5219 lines, 380291 B,
+# sha256 0ded745d880b9aacfc062ce2f964ab56ed5328cdb7c635b5acfcbac5a6c3403c), contract rows 5093
+# (clamp) and 5113 (image), read with the gate's own `contract_anchor_pairs` by
+# `.agent/upstream-check/r5_probe.py` on 2026-12-15. That probe also measured every pair against
+# the R blob with `ref_line_count` (all lines) and `ref_code_line_count` (code lines): 0 pairs
+# absent from the file, 27 pairs carried in code, 7 pairs carried ONLY in comment lines -
+# `include/infernix/image/family.h::image_startup`,
+# `include/infernix/image/job_types.h::image_pipeline`,
+# `src/models/qwen_image/image_device_need.h::image_pipeline`,
+# `src/serve/http_server.h::image_startup`, `src/serve/http_server.h::openai_images`,
+# `src/serve/image_chat_hook.cpp::image_pipeline`, `src/serve/reference_image.h::openai_images`.
+# Those seven are the exemption `contract_membership_defects` grants to recorded pairs: the
+# non-comment rule cannot demand code where the reference has none, and their status is the
+# gate's OWN measurement, printed as a named `CONTRACT_ANCHOR_COMMENT_ONLY` row in every run, not
+# a claim the manifest makes. A pair that is comment-only at R and NOT recorded is a defect.
+CONTRACT_RECORDED_ANCHOR_PAIRS = {
+    "clamp": (
+        ("include/infernix/types.h", "ThinkingBudgetPolicy"),
+        ("include/infernix/types.h", "thinking_budget_message"),
+        ("include/infernix/types.h", "thinking_budget_policy"),
+        ("src/runtime/engine/engine_core.h", "ThinkingBudgetPolicy"),
+        ("src/runtime/engine/engine_core.h", "thinking_budget_policy"),
+        ("src/serve/serve_options.cpp", "ThinkingBudgetPolicy"),
+        ("src/serve/serve_options.cpp", "thinking_budget_message"),
+        ("src/serve/serve_options.cpp", "thinking_budget_policy"),
+        ("src/serve/serve_options.h", "ThinkingBudgetPolicy"),
+        ("src/serve/serve_options.h", "thinking_budget_policy"),
+    ),
+    "image": (
+        ("apps/serve/main.cpp", "image_startup"),
+        ("include/infernix/image/family.h", "image_startup"),
+        ("include/infernix/image/family.h", "prompt_enhancer"),
+        ("include/infernix/image/family.h", "qwen_image_2_1"),
+        ("include/infernix/image/job_helpers.h", "ImageJob"),
+        ("include/infernix/image/job_helpers.h", "reference_image"),
+        ("include/infernix/image/job_types.h", "image_pipeline"),
+        ("plugins/image/families/qwen_image_2_1.cpp", "ImageJob"),
+        ("plugins/image/families/qwen_image_2_1.cpp", "qwen_image_2_1"),
+        ("plugins/image/serve/image_module.cpp", "openai_images"),
+        ("plugins/image/serve/image_module.cpp", "prompt_enhancer"),
+        ("src/models/qwen_image/image_device_need.h", "image_pipeline"),
+        ("src/models/qwen_image/image_device_need.h", "reference_image"),
+        ("src/serve/http_server.h", "image_startup"),
+        ("src/serve/http_server.h", "openai_images"),
+        ("src/serve/image_chat_hook.cpp", "ImageJob"),
+        ("src/serve/image_chat_hook.cpp", "image_pipeline"),
+        ("src/serve/image_generation_service.cpp", "ImageJob"),
+        ("src/serve/image_generation_service.cpp", "prompt_enhancer"),
+        ("src/serve/image_job_store.cpp", "ImageJob"),
+        ("src/serve/openai_images_http.cpp", "ImageJob"),
+        ("src/serve/openai_images_http.cpp", "openai_images"),
+        ("src/serve/reference_image.h", "openai_images"),
+        ("src/serve/reference_image.h", "reference_image"),
+    ),
+}
 # The signature that says "this manifest IS the added-file inventory", read from CONTENT and
 # not from the file name (R3-2): `## Undantagna filer` and `## Featurekontrakt` are manifest
 # 3's own sections - it carries 233 + 2 rows there, manifest 2 carries 0 - while
@@ -509,11 +726,98 @@ def parse_manifest(path):
                 local.append("%s:%d: entry '%s' has copy-set %r, expected ja/nej"
                              % (path, row["line"], row_id, keys["copy-set"]))
         if section == CONTRACT_SECTION:
+            # The contract row's identity, for every message below: the feature names the
+            # contract, and the manifest line names the row that has to be edited.
+            feature_name = keys.get("feature", "").strip().lower()
+            row_id = "feature=%s (rad %d)" % (feature_name, row["line"])
             for entry in split_list(keys["required anchors"], ";"):
                 if "::" not in entry:
                     local.append("%s:%d: contract '%s' anchor entry %r is not "
                                  "'<path>::<token>' - an anchor without a path is checked "
                                  "nowhere" % (path, row["line"], row_id, entry))
+            # C-R2-1: the contract audit is the plan's completeness guarantee, and it was
+            # silensable by a documentation edit. Measured at the round-2 re-review: emptying
+            # `required anchors:` gave `pairs=0 pinned=0 ok=0 failed=0` with NO defect and
+            # manifest 3 printed `VERDICT: OK`; deleting only the eight red pairs of the image
+            # row gave `pairs=16 ok=16 failed=0`, `VERDICT: OK`, and the run's exit code did not
+            # move. A manifest that can be silenced is not a usable manifest, so every rule here
+            # is a structural defect (exit 2), not an anchor failure (exit 1).
+            pairs = contract_anchor_pairs(keys["required anchors"])
+            anchored = set(pairs)
+            if not pairs:
+                local.append("%s:%d: contract '%s':s `required anchors:` ar tom - inga ankarpar "
+                             "att mata. Bada ankar-kontrollerna (ref-sidan och mal-sidan) "
+                             "itererar samma tomma lista, sa kontraktet kontrollerar ingenting "
+                             "och trycker doch `VERDICT: OK`: ett manifest som inte kan namna "
+                             "sina ankaren ar inte anvandbart (exit 2), inte bara rodt"
+                             % (path, row["line"], row_id))
+            # C-R3-1b: a duplicate pair is a named defect, not a pass. It is also what removes the
+            # padding resource: with duplicates refused, a list can no longer be filled back up to
+            # the floor with copies of a pair it already carries.
+            seen_pairs = set()
+            duplicates = []
+            for pair in pairs:
+                if pair in seen_pairs and pair not in duplicates:
+                    duplicates.append(pair)
+                seen_pairs.add(pair)
+            dup_plural = "er" if len(duplicates) > 1 else ""
+            if duplicates:
+                local.append("%s:%d: contract '%s':s `required anchors:` innehaller %d "
+                             "dubblett%s av par: %s - en dubblett rakas som ett par av "
+                             "mal-sidans kontroll (samma matning tva ganger), sa den fyller "
+                             "ankarlistan och golvet utan att ta med nagot nytt ankare; listan "
+                             "ar en mangd ankarpar, inte en lista poster, sa ta bort dubbletten "
+                             "(eller namnge det verkliga par den ska ersatta)"
+                             % (path, row["line"], row_id, len(duplicates), dup_plural,
+                                ", ".join("%s::%s" % (p, t) for p, t in duplicates)))
+            feature_name = keys.get("feature", "").strip().lower()
+            if anchored:
+                floor = CONTRACT_MIN_ANCHOR_PAIRS.get(
+                    feature_name, CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT)
+                if len(anchored) < floor:
+                    extra = len(pairs) - len(anchored)
+                    kop_suffix = "a" if extra == 1 else "or"
+                    # M-R4-2: every number in the parenthesis is labelled for what it counts, and
+                    # the arithmetic is printed so the reader can close it. The old text said
+                    # "11 listposter, varav 1 dubblett" for a list of 9 distinct pairs, which does
+                    # not close: 11 - 1 != 9, because the third number counted DISTINCT pairs that
+                    # have a copy and not the extra copies the list carries.
+                    local.append("%s:%d: contract '%s':s ankarlista har %d DISTINKTA par "
+                                 "(%d listposter, varav %d extra kopi%s av %d par som forekommer "
+                                 "mer an en gang - %d listposter - %d extra kopi%s = %d distinkta "
+                                 "par), golvet ar %d (matt som det distinkta antalet fran levererat "
+                                 "manifest 3 den 2026-12-14, se CONTRACT_MIN_ANCHOR_PAIRS) - att ta "
+                                 "bort par ar en manifestdefekt, inte en vag till gront: de "
+                                 "borttagna paren upphor att kontrolleras utan att nagot namner "
+                                 "dem, och mal-sidans kontroll raknar ett duplicerat par en gang. "
+                                 "Kvarvarande par: %s"
+                                 % (path, row["line"], row_id, len(anchored), len(pairs),
+                                    extra, kop_suffix, len(duplicates),
+                                    len(pairs), extra, kop_suffix, len(anchored),
+                                    floor,
+                                    ", ".join("%s::%s" % (p, t) for p, t in sorted(anchored))))
+            unanchored = sorted(k for k in contract_documented_pairs(keys.get("does", ""))
+                                if k not in anchored)
+            if unanchored:
+                local.append("%s:%d: contract '%s':s `does:` dokumenterar %d par som inte ar "
+                             "ankarpar: %s - ett `does:`-fragment utanfor ankarlistan jamfors "
+                             "aldrig mot referensen (ingen lasar det), sa det ar fri text som "
+                             "later som ett bevis; la till paren i `required anchors:` eller ta "
+                             "bort fragmenten"
+                             % (path, row["line"], row_id, len(unanchored),
+                                ", ".join("%s::%s" % (p, t) for p, t in unanchored)))
+            anchor_paths = set(p for p, _t in pairs)
+            files_unanchored = sorted(set(norm_path(f) for f in
+                                          split_list(keys.get("required_files", ""), ","))
+                                      - anchor_paths)
+            if files_unanchored:
+                local.append("%s:%d: contract '%s':s `required_files:` namner %d filer som bar "
+                             "gar genom nagon ankarpar: %s - en fil kontraktet kraver men som "
+                             "inte har nagot ankare kontrolleras inte mot mal-tradet alls, sa "
+                             "filen maste fa ett par i `required anchors:` (eller ga ur "
+                             "`required_files:`)"
+                             % (path, row["line"], row_id, len(files_unanchored),
+                                ", ".join(files_unanchored)))
         return local
 
     for row in rows:
@@ -653,6 +957,511 @@ def anchor_present(repo_root, ref, path, anchor):
     if code == 1:
         return False, ""
     return None, (err.strip() or ("git grep exited %d" % code))
+
+
+def strip_cpp_comment_lines(lines):
+    """The lines of a C/C++ file with the comment text removed, one entry per input line.
+
+    A `//` tail, a `/* ... */` span, and every line inside a block comment become the code that
+    is left over, so a line that carries nothing but a comment becomes an empty string. Text
+    only, not a lexer: a `//` inside a string literal counts as a comment, which is the
+    conservative direction for a COUNT - it can only LOWER a count, and a lowered count surfaces
+    as a named red row, never as a silent green. It is not conservative for a COMPARISON, and
+    round 2's claim that it was is the over-statement the re-review measured: the lowered number
+    becomes the EXPECTATION, and an expectation lowered onto a target that lost that very code
+    line prints ok (measured on a synthetic repo, `ok=1 failed=0`, with the pin check blind
+    because pins document the all-lines number). `contract_target_anchor_check` therefore
+    compares the pair all-lines as well, and names it (`CONTRACT_ANCHOR_LOWERED`) when the
+    stripped expectation is the only thing the agreement rests on.
+
+    This exists because a token that lives only in prose certifies nothing. Measured at the
+    Task 7 re-review, `src/serve/reference_image.h::openai_images` and
+    `include/infernix/image/family.h::image_startup` printed ok while EVERY matching line on
+    both sides was a comment, so the pin certified a pair no code carries.
+    """
+    out = []
+    in_block = False
+    for line in lines:
+        kept = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if in_block:
+                j = line.find("*/", i)
+                if j < 0:
+                    i = n
+                else:
+                    in_block = False
+                    i = j + 2
+            elif line.startswith("//", i):
+                i = n
+            elif line.startswith("/*", i):
+                in_block = True
+                i += 2
+            else:
+                kept.append(line[i])
+                i += 1
+        out.append("".join(kept))
+    return out
+
+
+def working_tree_line_count(repo_root, path, token, code_only=False):
+    """(count, error): the lines of the WORKING file that carry the literal token.
+
+    `code_only` removes comment lines first (`strip_cpp_comment_lines`), which is what the
+    target half of a feature contract counts: a counted line has to be a line of code.
+
+    The ref-side twins are `ref_line_count` (all lines, the measure the manifest's prose
+    numbers document with `git grep -c --fixed-strings`) and `ref_code_line_count` (code lines,
+    the measure the working tree is held to), so two sides are comparable under one measure.
+    A None count means the file is not in the working tree at all, which is a different finding
+    from a zero count and is reported as such: an absent file says the lane never travelled, a
+    zero count says it was lost.
+    """
+    text = our_file_text(repo_root, path)
+    if text is None:
+        return None, "not present in the working tree"
+    lines = text.splitlines()
+    if code_only:
+        lines = strip_cpp_comment_lines(lines)
+    return sum(1 for line in lines if token in line), ""
+
+
+def ref_blob_lines(repo_root, ref, path):
+    """(lines, error): the lines of the blob <ref>:<path>, None when it cannot be read.
+
+    `git show <ref>:<path>` is the primitive `ref_blob_sha256` already uses. A non-zero exit is
+    returned as an error and never as an empty file: a path the ref does not carry must not
+    read as "the reference has zero occurrences", which would demand an empty feature from the
+    port.
+    """
+    code, out, err = run_git(["show", "%s:%s" % (ref, path)], cwd=repo_root)
+    if code != 0:
+        return None, (err.strip() or "git show exited %d" % code)
+    return out.splitlines(), ""
+
+
+def ref_line_count(repo_root, ref, path, token):
+    """(count, error): the lines of <ref>:<path> that carry the literal token, comments included.
+
+    The ref-side twin of `working_tree_line_count`, and the SAME primitive the ref-side anchor
+    check already uses (`git grep -c --fixed-strings`), so both sides of a contract comparison
+    count lines the same way. This is what makes a contract count a checked fact instead of an
+    author-typed claim: the number the working tree is held to is measured at the ref here, and
+    the manifest's own prose number is only allowed to AGREE with it.
+
+    The pathspec is ONE path and the output is asserted to be exactly ONE line,
+    `<ref>:<path>:<count>`: `git grep -c` prints one line per matching FILE, so a directory, a
+    glob, or any argument that resolves to several files is a named defect and returns no
+    number at all. Reading the LAST line of a multi-file output silently returns one file's
+    count where the sum belongs - measured with `src/serve`, whose six lines sum to 10 and
+    whose last line reads 1. The reply must also name the file that was asked for, so a
+    pathspec git resolved elsewhere cannot be counted as this pair's answer.
+    Exit 1 is a genuine zero; exit >=2 is a broken ref and is returned as an error, never as a
+    zero, because a zero the ref never reported would demand an empty feature from the port.
+    """
+    code, out, err = run_git(
+        ["grep", "-c", "--fixed-strings", token, ref, "--", path], cwd=repo_root)
+    if code == 1:
+        return 0, ""
+    if code != 0:
+        return None, (err.strip() or "git grep exited %d" % code)
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        return None, ("git grep -c --fixed-strings %s %s -- %s skrev %d rader, forvantat exakt "
+                      "1: sokvagen ar inte en enskild fil i %s, sa talet ar inte matbart "
+                      "(raderna: %s)"
+                      % (token, ref, path, len(lines), ref[:12], " | ".join(lines[:5])))
+    head, sep, tail = lines[0].rpartition(":")
+    if not sep or not tail.isdigit():
+        return None, ("git grep -c --fixed-strings %s %s -- %s skrev ut %r, dar talet inte kan "
+                      "lasas" % (token, ref, path, lines[0]))
+    if head != "%s:%s" % (ref, path):
+        return None, ("git grep -c --fixed-strings %s %s -- %s svarade med raden %r, som inte "
+                      "ar den begarda filen %s:%s" % (token, ref, path, lines[0], ref, path))
+    return int(tail), ""
+
+
+def ref_code_line_count(repo_root, ref, path, token):
+    """(count, error): the lines of <ref>:<path> that carry the token OUTSIDE comments.
+
+    The expectation the target half of a contract is held to. `git grep -c` cannot see comment
+    structure, so this reads the blob (`ref_blob_lines`) and counts through the same
+    `strip_cpp_comment_lines` the working tree uses: one measure, both sides.
+    """
+    lines, why = ref_blob_lines(repo_root, ref, path)
+    if lines is None:
+        return None, why
+    return sum(1 for line in strip_cpp_comment_lines(lines) if token in line), ""
+
+
+# One pin of a feature contract's `does:` text: the count of one token in one file, at R. The
+# parser joins every indented continuation into ONE string (see parse_manifest), so these
+# fragments are found by scanning, not by matching a line.
+CONTRACT_COUNT_RE = re.compile(
+    r"(deklaration|definition|integration)\s+for\s+(\S+?)\s*:\s*(\S+)\s+"
+    r"\((\d+) forekomster matta i [^)]+\)")
+# The SAME fragment with its measurement clause removed (M-R3-4): the shape a `does:` fragment has
+# as a statement about a pair, ignoring the `(N forekomster matta i ...)` parenthetical. Rule (b)
+# of the validator tests against this and not against CONTRACT_COUNT_RE, because the counted form
+# is what makes a fragment LOOK like a measurement: the round-3 re-review measured an unanchored
+# prose fragment with no count clause (`integration for GhostToken: src/serve/serve_options.cpp
+# (mattas i git show R)`) running exit 1 with 0 defects while the identical line in the counted
+# form exited 2 naming the pair. A fragment outside `required anchors:` is text the audits never
+# read either way, so the count clause cannot be what decides whether it is checked.
+#
+# M-R4-1: the colon is matched as `\s*:\s*` in BOTH patterns, so the rule keys on what the
+# fragment SAYS and not on how it is spelled. Measured at the round-4 re-review, the two form
+# variants of the same statement ran exit 1 with 0 defects while the canonical spelling ran exit 2
+# naming the pair: `integration for GhostToken : src/serve/serve_options.cpp (...)` (one space
+# before the colon) and `integration for GhostToken:src/serve/serve_options.cpp (...)` (no space
+# after it) put a prose fragment that poses as a measurement outside every audit, and a counted
+# fragment in the same loose spelling escapes `CONTRACT_COUNT_RE` too, which leaves the pair
+# UNPINNED and its prose number unchecked. One space is not a category.
+CONTRACT_FRAGMENT_RE = re.compile(
+    r"(deklaration|definition|integration)\s+for\s+(\S+?)\s*:\s*(\S+)")
+
+
+def contract_anchor_pairs(anchors_entry):
+    """The anchored pairs a contract's `required anchors:` expands to -> [(path, token), ...].
+
+    The ONE expansion: the validator's floor, the census and - through `contract_anchor_groups` -
+    both audit loops all read their pair list here (`split_list(entry, ";")`, then `partition("::")`
+    and `split_anchors`), so a count taken here is the number of pairs the gate actually
+    measures - a floor checked against anything else is a number that can be satisfied by text the
+    audits never read, and an expansion copy that only two of the four call sites share desynchronizes
+    the floor from the measurement with no test to catch it (M-R3-1).
+    """
+    pairs = []
+    for entry in split_list(anchors_entry, ";"):
+        path_part, _, tok_part = entry.partition("::")
+        path = norm_path(path_part)
+        for token in split_anchors(tok_part):
+            pairs.append((path, token))
+    return pairs
+
+
+def contract_anchor_groups(anchors_entry):
+    """The anchored pairs grouped per path -> {path: [token, ...]}, first-occurrence order.
+
+    `contract_anchor_pairs` in dict form (M-R3-1). The two audit loops walk the anchors as
+    "one path, then its tokens", which is exactly the shape of one `path::tok1,tok2` entry, so
+    they iterate this instead of carrying their own private copy of the split: a floor taken from
+    `contract_anchor_pairs` and a measurement taken from a second, hand-rolled expansion agree
+    only as long as nobody edits one of them, and there is no test that catches that edit.
+    """
+    groups = {}
+    for path, token in contract_anchor_pairs(anchors_entry):
+        seen = groups.setdefault(path, [])
+        if token not in seen:
+            seen.append(token)
+    return groups
+
+
+def contract_membership_defects(repo_root, ours_sha, feature, row_line, anchors_entry):
+    """C-R4-1: the MEMBERSHIP half of the anchor rules -> structural defect strings (exit 2).
+
+    Two rules, both measured, neither of them a claim the manifest makes:
+
+    (1) Every pair the gate recorded for this contract (`CONTRACT_RECORDED_ANCHOR_PAIRS`, the 34
+    delivered pairs, kept in the GATE) has to be present in the expanded `required anchors:` set.
+    Growth is allowed - a superset passes - and a removal is named by the pair that vanished. The
+    floor alone cannot do this: it counts the size of the set, so exchanging one pair for any
+    token the same file carries at R keeps every counter, every red row and the whole log
+    unchanged (measured at the round-4 re-review with three swaps of exactly that kind, printed in
+    the comment above `CONTRACT_RECORDED_ANCHOR_PAIRS`).
+
+    (2) Every anchored pair has to exist in the R blob of the path the pair names: the token must
+    occur in at least one line of `git show --ours:<path>`, and in at least one NON-COMMENT line
+    of it. A pair whose token the file does not carry at all is a fabricated anchor - the commonest
+    form is the path/token mismatch, a real token of another file pasted onto this path - and a
+    pair the reference carries only in comments cannot certify code, so neither can be an anchor.
+    The seven delivered pairs the reference carries only in comments are exempted by rule (1)'s
+    recorded set: their status is the gate's own `ref_code_line_count` measurement, they are
+    printed as a named `CONTRACT_ANCHOR_COMMENT_ONLY` row in every run, and demanding code where
+    the reference has none would refuse the delivered contract. A NEW comment-only pair is a
+    defect: the author moves it to a file and symbol the reference carries as code.
+
+    The residual these rules do not reach, and cannot: a pair that is real in that file's R code
+    and plays no part in the lane. Nothing mechanical distinguishes it - that is the contract's
+    SEMANTICS, the same property every manifest-based gate in this plan has - so the control of
+    last resort is a human reading `required anchors:`, and the measurements that make the reading
+    cheap are the R-measured pins, the named red rows, the distinct floor and this function.
+    """
+    defects = []
+    pairs = contract_anchor_pairs(anchors_entry)
+    anchored = set(pairs)
+    feature_key = feature.strip().lower()
+    recorded = CONTRACT_RECORDED_ANCHOR_PAIRS.get(feature_key, ())
+    floor = CONTRACT_MIN_ANCHOR_PAIRS.get(feature_key, CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT)
+    vanished = [p for p in recorded if p not in anchored]
+    if vanished:
+        defects.append(
+            "contract 'feature=%s (rad %d)':s `required anchors:` har tappat %d av de %d par "
+            "grinden har registrerat for kontraktet: %s - golvet raknar listans STORLEK (list-"
+            "poster %d, distinkta par %d, golv %d), sa ett par kan bytas ut mot ett annat distinkt "
+            "par och alla rakningar, alla rodda rader och hela loggen blir oforandrade (round 4 "
+            "mats med tre sadana byten: bas64-alfabetet, kDefaultPrefillSplitWorkspaceMiB och "
+            "engine_diagnostic_observer, som alla tre bars av R:s kod med raw>=1 och code>=1, darfor "
+            "larmar inte R-existensen ensamt for sadana byten). De registrerade paren ligger i GRINDEN "
+            "(CONTRACT_RECORDED_ANCHOR_PAIRS) och inte i manifestet, sa samma dokumentredigering "
+            "kan inte ta bort bade ankaret och kravet - lag till paren igen, eller forklara for "
+            "granskaren varfor kontraktet inte langre galler dem och fa talet i grinden andrat"
+            % (feature_key, row_line, len(vanished), len(recorded),
+               ", ".join("%s::%s" % (p, t) for p, t in vanished),
+               len(pairs), len(anchored), floor))
+    for path, token in sorted(anchored):
+        pair = "%s::%s" % (path, token)
+        raw, why = ref_line_count(repo_root, ours_sha, path, token)
+        if raw is None:
+            defects.append(
+                "contract 'feature=%s (rad %d)':s ankarpar %s kan inte matas i referensen %s: %s - "
+                "utan ett matt antal rader i filens R-blob kan grinden inte avgora om paren finns "
+                "i referensens kod, sa det kan inte godtas som ankare"
+                % (feature_key, row_line, pair, ours_sha[:12], why))
+            continue
+        if raw == 0:
+            defects.append(
+                "contract 'feature=%s (rad %d)':s ankarpar %s forekommer i 0 rader i %s:%s (matt "
+                "med git grep -c --fixed-strings %s %s -- %s) - paren existerar inte i den fil "
+                "contractet namner, sa det ar ett fabrikaterat ankare: vanligaste formen ar "
+                "path/token-mismatch, en symbol som verligen finns i en ANNAN fils R-blob och "
+                "klistras fast pa denna fil, och det kan ocksa vara en strang eller ett ord som "
+                "aldrig ar en symbol. Ett ankare maste existera i den R-blob dess egen path pekar "
+                "pa: andra paret till den fil och symbol som menas (matta sjalv: git show %s:%s)"
+                % (feature_key, row_line, pair, ours_sha[:12], path, token, ours_sha, path,
+                   ours_sha, path))
+            continue
+        code, why_code = ref_code_line_count(repo_root, ours_sha, path, token)
+        if code is None:
+            defects.append(
+                "contract 'feature=%s (rad %d)':s ankarpar %s kan inte matas som kod i referensen "
+                "%s: %s - utan ett matt antal kodrader kan grinden inte krava att paren bar kod, "
+                "sa det kan inte godtas som ankare"
+                % (feature_key, row_line, pair, ours_sha[:12], why_code))
+            continue
+        if code == 0 and (path, token) not in recorded:
+            defects.append(
+                "contract 'feature=%s (rad %d)':s ankarpar %s: %s:%s bar token %s i %d rader, men "
+                "0 av dem ar kodrader (resten ar kommentarrader) och paret ar inte registrerat i "
+                "grinden - ett par som bara existerar i kommentarer kan inte certifiera nagon portad "
+                "leg, sa det ar ett fabrikaterat ankare: flytta paret till en fil och symbol som "
+                "referensen bar som kod (matta sjalv: git show %s:%s, eller git grep -c "
+                "--fixed-strings %s %s -- %s och rak kodrader sjalv)"
+                % (feature_key, row_line, pair, ours_sha[:12], path, token, raw, ours_sha, path,
+                   token, ours_sha, path))
+    return defects
+
+
+def contract_token_counts(does_text):
+    """The per-token counts a contract row stores in its own `does:` text -> {(path, token): [int]}.
+
+    Each fragment is one role of one token in one file, pinned with the number measured at R:
+
+        deklaration for ThinkingBudgetPolicy: include/infernix/types.h (2 forekomster matta
+        i git show R:include/infernix/types.h)
+
+    EVERY fragment for a pair is kept, in document order, because a pair has ONE number: the
+    three roles (`deklaration`, `definition`, `integration`) may each name the same path and
+    token, and then all of them have to carry the ref's number. Collapsing straight to a set
+    here, and testing the ref's number for MEMBERSHIP in it, is what let a wrong number pass as
+    soon as a correct one was added beside it - measured at the Task 7 re-review, where
+    `(3 ...)` for a pair R measures at 2 printed `pin-disagree=0` once an `(2 ...)` fragment for
+    the same pair was appended. The caller compares the documented numbers for EQUALITY with
+    the ref measurement, so one bad number in the list is a named defect.
+
+    These numbers are DOCUMENTATION of the all-lines measurement, not the expectation for the
+    port: the caller measures the pair at --ours with `ref_line_count` (all lines, the measure
+    the prose documents) and `ref_code_line_count` (code lines, the measure the working tree is
+    held to). A pin that disagrees with the ref is a named defect, and a pair with no pin is
+    still measured against the ref (it is counted UNPINNED, which is what makes the
+    documentation gap visible). A count the gate took from the manifest alone would be a
+    contract written from the side it is meant to audit, which is the circularity this file
+    exists to prevent.
+    """
+    pins = {}
+    for _role, token, path, count in CONTRACT_COUNT_RE.findall(does_text or ""):
+        pins.setdefault((norm_path(path), token), []).append(int(count))
+    return pins
+
+
+def contract_documented_pairs(does_text):
+    """Every pair a contract's `does:` text NAMES, counted form or not -> [(path, token), ...].
+
+    Document order, deduplicated. `contract_token_counts` is the counted SUBSET of this: the pairs
+    whose fragment also carries the `(N forekomster matta i ...)` clause. The validator's rule (b)
+    uses the wider set, so a fragment that sits outside `required anchors:` is a manifest defect
+    whether or not it states a number - the counted form alone left an unmeasured, unanchored
+    fragment free (M-R3-4).
+    """
+    out = []
+    for _role, token, path in CONTRACT_FRAGMENT_RE.findall(does_text or ""):
+        pair = (norm_path(path), token)
+        if pair not in out:
+            out.append(pair)
+    return out
+
+
+def contract_target_anchor_check(repo_root, feature, anchors_entry, does_text, ours_sha):
+    """The TARGET-side half of a feature contract -> (notes, stats).
+
+    The ref-side half measures every `required anchors:` token in the file AT --ours, so it
+    proves the FORK has the feature; the port's own tree is never read. Measured in Task 7:
+    `feature: clamp` printed PASS while the target tree's ServeOptions carried no
+    `thinking_budget_policy` at all, and the build died with 3 error C2039 for exactly that
+    field.
+
+    This measures the same token list in the working tree under --repo-root against the CODE
+    count MEASURED AT --ours for the same pair (`ref_code_line_count`, comment lines stripped
+    on both sides), so the expectation comes from the ref and not from the manifest, and a
+    counted line has to be a line of code. The row's own `does:` number is checked against the
+    all-lines measurement (`ref_line_count`) as documentation: a pair has ONE number, so every
+    fragment that documents the pair must carry the ref's number, and the documented numbers are
+    compared for EQUALITY with it - not by membership in them. Anything else is named
+    (CONTRACT_PIN_R). Testing the documented numbers for SET MEMBERSHIP, which is what round 1
+    did, let one edited digit pass as soon as a correct fragment was added for the same pair;
+    making the prose number the expectation, which is what round 0 did, let one edited digit
+    turn a pinned pair into a self-confirming pair and let an unpinned pair's prose silently
+    pin the tree to whatever it shows today.
+
+    A pair the reference carries ONLY in comments is named too (CONTRACT_ANCHOR_COMMENT_ONLY)
+    and is not measured against the target: there is no code expectation to measure, and a pair
+    that cannot certify code must not be printed as if it did.
+
+    Each note is a one-line finding (a failure); stats counts what ran.
+    """
+    notes = []
+    pins = contract_token_counts(does_text)
+    stats = {"pairs": 0, "pinned": 0, "unpinned": 0, "ok": 0, "failed": 0, "absent": 0,
+             "measured": 0, "pin_agree": 0, "pin_disagree": 0, "comment_only": 0, "lowered": 0}
+    for path, tokens in contract_anchor_groups(anchors_entry).items():
+        for token in tokens:
+            stats["pairs"] += 1
+            pair = "%s::%s" % (path, token)
+            raw, why = ref_line_count(repo_root, ours_sha, path, token)
+            if raw is None:
+                stats["failed"] += 1
+                notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s kan inte matas i "
+                             "referensen %s: %s - utan matt forvantat tal kan mal-sidan inte "
+                             "kontrolleras" % (feature, pair, ours_sha[:12], why))
+                continue
+            if raw == 0:
+                stats["failed"] += 1
+                notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s forekommer i 0 "
+                             "rader i referensen %s - kontraktet namner ett par referensen inte "
+                             "bar, sa mal-sidan kan inte kontrolleras mot det"
+                             % (feature, pair, ours_sha[:12]))
+                continue
+            stats["measured"] += 1
+            wants = pins.get((path, token))
+            if wants:
+                stats["pinned"] += 1
+                if set(wants) == {raw}:
+                    stats["pin_agree"] += 1
+                else:
+                    stats["pin_disagree"] += 1
+                    stats["failed"] += 1
+                    notes.append("CONTRACT_PIN_R: feature '%s':s ankare %s: manifestens does: "
+                                 "anger %s men %s mater %d for samma fil och token - "
+                                 "dokumentationen strider mot referensen (matta om talet och "
+                                 "skriv exakt ett tal for paret: git grep -c --fixed-strings "
+                                 "%s %s -- %s)%s"
+                                 % (feature, pair, "/".join(str(w) for w in wants),
+                                    ours_sha[:12], raw, token, ours_sha, path,
+                                    "" if len(set(wants)) == 1 else
+                                    " - paret ar dokumenterat av %d fragment i does: som anger "
+                                    "%s, ett par har ett tal, sa ett korrekt tal kan inte sona "
+                                    "ett felaktigt"
+                                    % (len(wants), "/".join(str(w) for w in wants))))
+            else:
+                stats["unpinned"] += 1
+            expected, why = ref_code_line_count(repo_root, ours_sha, path, token)
+            if expected is None:
+                stats["failed"] += 1
+                notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s kan inte matas som "
+                             "kod i referensen %s: %s - utan matt kodforvantning kan mal-sidan "
+                             "inte kontrolleras" % (feature, pair, ours_sha[:12], why))
+                continue
+            if expected == 0:
+                stats["failed"] += 1
+                stats["comment_only"] += 1
+                notes.append("CONTRACT_ANCHOR_COMMENT_ONLY: feature '%s':s ankare %s: %s bar "
+                             "token %s i %d rader av vilka 0 ar kodrader (de ovriga ar "
+                             "kommentarrader) - paret lamnar inget kodbevis for porten, sa "
+                             "mal-sidan ar INTE matt mot det: las raden som dokumentation, "
+                             "flytta ankarparet till en rad som bar kod, eller forklara i does: "
+                             "att R bara namner token i kommentarer (matta sjalv: git show "
+                             "%s:%s)"
+                             % (feature, pair, ours_sha[:12], token, raw, ours_sha, path))
+                continue
+            count, why = working_tree_line_count(repo_root, path, token, code_only=True)
+            if count is None:
+                stats["absent"] += 1
+                stats["failed"] += 1
+                notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s kan inte matas i "
+                             "mal-tradet: filen %s ar %s (%s mater %d kodrad(er) med token, "
+                             "%d rader totalt) - kontraktet ar inte uppfyllt av porten"
+                             % (feature, pair, path, why, ours_sha[:12], expected, raw))
+                continue
+            if count == expected:
+                # M-R2-1: a green may not be bought with the lowered expectation. The code
+                # counts can agree while the target has lost a token-carrying CODE line, because
+                # the same text-not-lexer stripper that over-strips the REF side (a `//` inside a
+                # string literal, a `/*` inside an `R"(...)"`) lowers `expected` to the number the
+                # damaged target happens to match. So the pair is ALSO compared all-lines: the
+                # target has to carry the token in as many lines as the ref does, and a pair that
+                # is green only on the stripped number is named, never counted ok. This is the
+                # sound direction: the rule can only turn a green into a named defect, and every
+                # comparison it accepts is at least as strong as the one round 2 accepted.
+                if count < 1:
+                    stats["failed"] += 1
+                    stats["lowered"] += 1
+                    notes.append("CONTRACT_ANCHOR_LOWERED: feature '%s':s ankare %s: mal-tradet "
+                                 "har 0 kodrader med token, och forvantningen ar %d - ett par "
+                                 "som inte har nagon icke-kommentarrad med token i mal-tradet "
+                                 "kan inte vara gront, oavsett vad stripparen landar pa (matta "
+                                 "sjalv: git show %s:%s)"
+                                 % (feature, pair, expected, ours_sha, path))
+                    continue
+                total, why_total = working_tree_line_count(repo_root, path, token)
+                if total is None:
+                    stats["absent"] += 1
+                    stats["failed"] += 1
+                    notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s kan inte matas "
+                                 "i mal-tradet (alla rader): filen %s ar %s (%s mater %d rader "
+                                 "totalt med token) - kontraktet ar inte uppfyllt av porten"
+                                 % (feature, pair, path, why_total, ours_sha[:12], raw))
+                    continue
+                if total != raw:
+                    stats["lowered"] += 1
+                    stats["failed"] += 1
+                    notes.append("CONTRACT_ANCHOR_LOWERED: feature '%s':s ankare %s: kodtalen "
+                                 "stammer (%s mater %d kodrad(er), mal-tradet %d) men "
+                                 "totaltalen gor inte (%s mater %d rader, mal-tradet %d) - "
+                                 "groenet vilar pa den sankta R-forvantningen, inte pa en "
+                                 "jamforelse som star: kommentarstripparen (text, inte lexer) "
+                                 "har tagit bort en rad fran %s som bar token som kod, och "
+                                 "da kan kodtalet inte skilja 'legen ar helt portad' fran "
+                                 "'mal-tradet har tappat en kodrad med token'. Las raderna i "
+                                 "git show %s:%s mot mal-tradets fil, och ratta antingen "
+                                 "ankarparet (flytta det till en rad som bar kod) eller "
+                                 "dokumentationen i does: - godkann inte paret mot det sankta "
+                                 "talet, lat det vara en namngiven rad"
+                                 % (feature, pair, ours_sha[:12], expected, count,
+                                    ours_sha[:12], raw, total, ours_sha[:12], ours_sha, path))
+                    continue
+                stats["ok"] += 1
+                continue
+            stats["failed"] += 1
+            notes.append("CONTRACT_ANCHOR_TARGET: feature '%s':s ankare %s bar %d kodrad(er) i "
+                         "mal-tradet, %s mater %d kodrad(er) for samma fil och token (token "
+                         "forekommer i %d rader totalt i referensen)%s - legen ar inte i "
+                         "mal-tradet som kontraktet sager"
+                         % (feature, pair, count, ours_sha[:12], expected, raw,
+                            "" if not wants
+                            else ", manifestens does: anger %s"
+                            % "/".join(str(w) for w in wants)))
+    return notes, stats
 
 
 def run_git_bytes(args, cwd):
@@ -956,7 +1765,8 @@ def load_copy_set(repo_root, copy_set):
 
 
 def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, build_dir,
-                       manifest_set, verified_rows, current_manifest=None):
+                       manifest_set, verified_rows, current_manifest=None,
+                       contract_census=False):
     """Verify manifest 3's inventory claims against the two refs. -> (failures, defects, errors)
 
     Manifest 1 and manifest 2 carry none of these sections, so for them this returns
@@ -1169,10 +1979,17 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
                                 "eller ett undantag i inventariet och inte finns i "
                                 "uppstromsrefen %s"
                                 % (feature, f, upstream_sha[:12]))
-        for entry in split_list(r["keys"].get("required anchors", ""), ";"):
-            path_part, _, tok_part = entry.partition("::")
-            f = norm_path(path_part)
-            for tok in split_anchors(tok_part):
+        # C-R4-1: MEMBERSHIP, measured before anything is audited. The floor counts the size of
+        # the pair set and the audits measure whatever pairs the list happens to carry, so a
+        # documentation edit that removes a pair and keeps the count is invisible to both. These
+        # defects are structural (exit 2): a contract that no longer names the pairs the gate
+        # recorded for it, or that names a pair the reference's blob does not carry, is not a
+        # usable manifest, and an anchor failure (exit 1) would let the run report VERDICT: OK at
+        # its old exit code over a contract that checks nothing.
+        defects.extend(contract_membership_defects(
+            repo_root, ours_sha, feature, r["line"], r["keys"].get("required anchors", "")))
+        for f, toks in contract_anchor_groups(r["keys"].get("required anchors", "")).items():
+            for tok in toks:
                 present, detail = anchor_present(repo_root, ours_sha, f, tok)
                 if present is None:
                     errors.append("git grep failed for contract anchor %r in %s: %s"
@@ -1181,6 +1998,83 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
                     failures.append("CONTRACT_ANCHOR: feature '%s':s ankare %r finns inte i "
                                     "%s vid %s - kontraktet ar inte uppfyllt"
                                     % (feature, tok, f, ours_sha[:12]))
+        # The same token list on the TARGET side. The loop above measures the fork's ref, so a
+        # contract printed PASS over a port whose own tree lacked the feature (measured in
+        # Task 7: `feature: clamp` green while ServeOptions had no thinking_budget_policy).
+        # Each pair's expectation is measured at --ours here as a CODE count (comments stripped
+        # on both sides), so the port is held to the ref's number, the row's `does:` number is
+        # only checked for exact agreement with it, and a pair the ref carries only in comments
+        # is named instead of counted green.
+        target_notes, tstats = contract_target_anchor_check(
+            repo_root, feature, r["keys"].get("required anchors", ""),
+            r["keys"].get("does", ""), ours_sha)
+        for note in target_notes:
+            failures.append(note)
+            print("MISSING contract-target   feature=%s %s" % (feature, note))
+        print("contract-target feature=%-12s pairs=%-3d pinned=%-3d unpinned=%-3d ok=%-3d "
+              "failed=%d absent-file=%d r-measured=%d pin-agree=%d pin-disagree=%d"
+              % (feature, tstats["pairs"], tstats["pinned"], tstats["unpinned"], tstats["ok"],
+                 tstats["failed"], tstats["absent"], tstats["measured"], tstats["pin_agree"],
+                 tstats["pin_disagree"]))
+        # Printed only when it is non-zero, so the summary line keeps the shape every earlier
+        # run and every quoted measurement has: a pair whose token never leaves the comments
+        # of the reference is a named row above, counted here so the class is visible in
+        # aggregate and not only by reading the rows.
+        if tstats["comment_only"]:
+            print("contract-target-comment-only feature=%-12s pairs=%d (ankare dar %s bara "
+                  "namner token i kommentarrader - ej matta mot mal-tradet, se raderna ovan)"
+                  % (feature, tstats["comment_only"], ours_sha[:12]))
+        # Same rule for M-R2-1: printed only when non-zero, so the `contract-target` line keeps
+        # the exact shape every earlier run and every quoted measurement has. A pair whose green
+        # rested on the stripped (lowered) ref expectation is a named row above and is counted
+        # here so the class is visible in aggregate.
+        if tstats["lowered"]:
+            print("contract-target-lowered feature=%-12s pairs=%d (ankare dar mal-tradets "
+                  "kodtal matchar den sankta R-forvantningen men inte R:s totalantal rader - "
+                  "stripparen har tagit en kodrad for R, se raderna ovan)"
+                  % (feature, tstats["lowered"]))
+        if contract_census:
+            census_pairs = contract_anchor_pairs(r["keys"].get("required anchors", ""))
+            census_pins = contract_token_counts(r["keys"].get("does", ""))
+            census_set = set(census_pairs)
+            census_doc = contract_documented_pairs(r["keys"].get("does", ""))
+            census_files = [norm_path(f) for f in
+                            split_list(r["keys"].get("required_files", ""), ",")]
+            # `pairs` is the list the audits iterate, `distinct` is what the floor counts, and
+            # `duplicates` is the gap between them - the padding resource C-R3-1 removes.
+            # `unanchored-fragments` counts the DOCUMENTED pairs (counted form and prose form),
+            # which is the set rule (b) tests, so the display and the gate agree.
+            # C-R4-1: `recorded` is the size of the gate's set for this contract, `vanished` the
+            # recorded pairs the list no longer carries, `fabricated-R` the anchored pairs the R
+            # blob of their own path does not carry at all, and `comment-only-R` the anchored pairs
+            # the reference carries only in comment lines. All four are the membership rule's
+            # measurements, printed for the reader; the rule itself runs in every invocation.
+            census_recorded = CONTRACT_RECORDED_ANCHOR_PAIRS.get(feature.strip().lower(), ())
+            census_vanished = [p for p in census_recorded if p not in census_set]
+            census_fabricated = census_noncode = 0
+            for census_path, census_token in sorted(census_set):
+                craw, _cwhy = ref_line_count(repo_root, ours_sha, census_path, census_token)
+                ccode, _cwhy2 = ref_code_line_count(repo_root, ours_sha, census_path, census_token)
+                if craw == 0:
+                    census_fabricated += 1
+                elif craw and ccode == 0:
+                    census_noncode += 1
+            print("contract-census feature=%-12s pairs=%-3d distinct=%-3d duplicates=%-3d "
+                  "floor=%-3d fragments=%-3d doc-fragments=%-3d pins=%-3d "
+                  "required-files=%-3d unanchored-fragments=%d unanchored-files=%d "
+                  "comment-only=%d lowered=%d recorded=%-3d vanished=%d fabricated-R=%d "
+                  "comment-only-R=%d"
+                  % (feature, len(census_pairs), len(census_set),
+                     len(census_pairs) - len(census_set),
+                     CONTRACT_MIN_ANCHOR_PAIRS.get(feature.strip().lower(),
+                                                   CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT),
+                     len(CONTRACT_COUNT_RE.findall(r["keys"].get("does", "") or "")),
+                     len(census_doc), len(census_pins), len(census_files),
+                     len([k for k in census_doc if k not in census_set]),
+                     len(set(census_files) - set(p for p, _t in census_set)),
+                     tstats["comment_only"], tstats["lowered"],
+                     len(census_recorded), len(census_vanished), census_fabricated,
+                     census_noncode))
         target = r["keys"].get("required target", "").strip()
         found, seen = generated_target_present(repo_root, build_dir, target)
         if not seen:
@@ -1193,6 +2087,36 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
                             % (feature, target, build_dir))
         else:
             print("PASS    target          feature=%-12s target=%s" % (feature, target))
+
+    if contract_census and contracts:
+        census_total = sum(len(contract_anchor_pairs(r["keys"].get("required anchors", "")))
+                           for r in contracts)
+        census_distinct = sum(len(set(contract_anchor_pairs(
+            r["keys"].get("required anchors", "")))) for r in contracts)
+        census_floor = sum(CONTRACT_MIN_ANCHOR_PAIRS.get(
+            r["keys"].get("feature", "").strip().lower(), CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT)
+            for r in contracts)
+        census_recorded_total = sum(
+            len(CONTRACT_RECORDED_ANCHOR_PAIRS.get(
+                r["keys"].get("feature", "").strip().lower(), ())) for r in contracts)
+        census_vanished_total = sum(
+            len([p for p in CONTRACT_RECORDED_ANCHOR_PAIRS.get(
+                r["keys"].get("feature", "").strip().lower(), ())
+                 if p not in set(contract_anchor_pairs(r["keys"].get("required anchors", "")))])
+            for r in contracts)
+        print("contract-census rows=%d features=%s par=%d distinkt=%d dubbletter=%d golv=%d "
+              "registrerade=%d borttagna=%d "
+              "(golven ar matta som det DISTINKTA antalet par fran det levererade manifest 3 den "
+              "2026-12-14, se CONTRACT_MIN_ANCHOR_PAIRS, och de registrerade paren finns i "
+              "CONTRACT_RECORDED_ANCHOR_PAIRS (matta fran samma fil den 2026-12-15); ett kontrakt "
+              "under golvet, med tom "
+              "`required anchors:`, med en dubblett i ankarlistan, med ett `does:`-fragment "
+              "utanfor ankarlistan (kand form eller ej), med en `required_files:`-fil utan "
+              "ankarpar, med ett registrerat par som listan inte langre namner eller med ett par "
+              "vars token inte forekommer i sin fils R-blob som kod ar en manifestdefekt: exit 2)"
+              % (len(contracts), ",".join(sorted(contract_feature_names(rows))),
+                 census_total, census_distinct, census_total - census_distinct, census_floor,
+                 census_recorded_total, census_vanished_total))
 
     # --- copy-set completeness: the old step only proved listed files exist --------------
     # The subject is the files the closure can actually demand travel with the port: the
@@ -1274,7 +2198,7 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
 
 def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warnings,
                          copy_set, no_copy_set, build_dir, emit_plan, ours="HEAD",
-                         manifest_set=None):
+                         manifest_set=None, contract_census=False):
     """Check one manifest end to end and print its report; return the exit code.
 
     `strict_warnings` is accepted for interface stability with the CLI; a missing
@@ -1370,6 +2294,9 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         return EXIT_OK
 
     counts = {category: {"pass": 0, "missing": 0, "skipped": 0} for category in VALID_CATEGORIES}
+    # The target-side half of the must-port / port-if-missing rows (see the row loop): counted
+    # apart from `counts`, whose per-category numbers are the ref-side verdict and must not move.
+    ts_rows = ts_files = ts_absent = ts_anchors = ts_present = ts_missing = ts_warn = 0
     failures = []
     warnings = []
     errors = []
@@ -1552,6 +2479,41 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
             if not present:
                 row_missing.append(anchor)
 
+        if category in ("must-port", "port-if-missing"):
+            # The target-side half of these two categories. The loop above measures the anchors
+            # in the UPSTREAM ref, which is green whatever the port did to its own tree: the
+            # row passes because the tag still has the text. A row whose file IS in the target
+            # tree must show its own anchors there too, or the port lost the leg the row says
+            # it carries. Measured in Task 7: `src/serve/serve_options.h` printed
+            # `PASS must-port ... anchors=1` in manifest 1 while the port's header carried no
+            # thinking_budget_policy. Severity follows the ref-side half (must-port fails,
+            # port-if-missing warns), so the exit-code contract does not move.
+            ts_rows += 1
+            target_text = our_file_text(repo_root, our_path)
+            if target_text is None:
+                ts_absent += 1
+                print("SKIP    target-side       %-46s filen finns inte i mal-tradet - "
+                      "innehallet avgors av sin category-rad nara den finns dar" % our_path)
+            else:
+                ts_files += 1
+                for anchor in anchors:
+                    ts_anchors += 1
+                    if anchor in target_text:
+                        ts_present += 1
+                        continue
+                    if category == "must-port":
+                        ts_missing += 1
+                        failures.append("TARGET_PORT: %s %s MISSING i mal-tradet - raden ar "
+                                        "must-port, sa porten ska bara denna legen"
+                                        % (our_path, anchor))
+                        print("MISSING target-side       %-46s anchor=%s" % (our_path, anchor))
+                    else:
+                        ts_warn += 1
+                        warnings.append("TARGET_PORT: %s %s saknas i mal-tradet "
+                                        "(port-if-missing, loseable)" % (our_path, anchor))
+                        print("WARN    target-side       %-46s anchor=%s (loseable)"
+                              % (our_path, anchor))
+
         # A row may also carry the our-tree lane gate (see `seam`): the same check runs here for a
         # file that keeps documented lane hunks, so a replay is caught on both sides.
         if keys.get("residue") and keys.get("lines"):
@@ -1585,6 +2547,12 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         stat = counts[category]
         print("  %-15s ok=%d missing=%d skipped=%d"
               % (category, stat["pass"], stat["missing"], stat["skipped"]))
+    # The target-side half of must-port/port-if-missing, counted apart from the table above:
+    # those numbers are the ref-side verdict and stay exactly as they were.
+    print("target-side  : rows=%d files-in-tree=%d files-absent=%d anchors=%d present=%d "
+          "missing=%d warnings=%d (must-port/port-if-missing anchors measured in the working "
+          "tree under --repo-root)"
+          % (ts_rows, ts_files, ts_absent, ts_anchors, ts_present, ts_missing, ts_warn))
 
     # Manifest 3's inventory: the rows above proved each row's own claim, this proves the
     # set of rows is the whole inventory. A row-by-row gate over an inventory nobody closed
@@ -1597,7 +2565,10 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         # caller had just switched off - and exited 1 over it.
         copy_set=(None if no_copy_set else copy_set),
         build_dir=build_dir, manifest_set=(manifest_set or [manifest]),
-        verified_rows=inv_verified, current_manifest=manifest)
+        verified_rows=inv_verified, current_manifest=manifest,
+        # The census is opt-in for exactly the reason the log is byte-reproducible: a new line
+        # in a clean run would break every sha256 the plan and the earlier reviews quote.
+        contract_census=contract_census)
     failures.extend(inv_failures)
     errors.extend(inv_errors)
     if inv_defects:
@@ -1654,7 +2625,7 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
 def check_manifest(manifest, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_root=None,
                    strict_warnings=False, copy_set=None, no_copy_set=False,
                    build_dir="build-windows", emit_plan=None, ours="HEAD",
-                   manifest_set=None):
+                   manifest_set=None, contract_census=False):
     """Check one manifest and return its exit code; never raises SystemExit.
 
     `upstream` is the release tag the port is measured against, `ours` the ref the fork's
@@ -1670,14 +2641,16 @@ def check_manifest(manifest, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_r
                                     repo_root=repo_root, strict_warnings=strict_warnings,
                                     copy_set=copy_set, no_copy_set=no_copy_set,
                                     build_dir=build_dir, emit_plan=emit_plan, ours=ours,
-                                    manifest_set=manifest_set)
+                                    manifest_set=manifest_set,
+                                    contract_census=contract_census)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_MANIFEST_UNUSABLE
 
 
 def check_manifest_paths(paths, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_root=None,
                          strict_warnings=False, copy_set=None, no_copy_set=False,
-                         build_dir="build-windows", emit_plan=None, ours="HEAD"):
+                         build_dir="build-windows", emit_plan=None, ours="HEAD",
+                         contract_census=False):
     """Check every manifest as ONE gate and return the highest exit code over the set
     (a missing anchor, 1, wins over 0). An unusable manifest (2) stops the run at once:
     with a manifest the checker cannot read there is nothing left to trust in the set.
@@ -1697,7 +2670,8 @@ def check_manifest_paths(paths, *, offline=False, upstream=DEFAULT_UPSTREAM, rep
         code = check_manifest(path, offline=offline, upstream=upstream, repo_root=repo_root,
                               strict_warnings=strict_warnings, copy_set=copy_set,
                               no_copy_set=no_copy_set, build_dir=build_dir,
-                              emit_plan=emit_plan, ours=ours, manifest_set=list(paths))
+                              emit_plan=emit_plan, ours=ours, manifest_set=list(paths),
+                              contract_census=contract_census)
         if code == EXIT_MANIFEST_UNUSABLE:
             return EXIT_MANIFEST_UNUSABLE
         worst = max(worst, code)
@@ -1741,6 +2715,12 @@ def main(argv=None):
     parser.add_argument("--build-dir", default="build-windows",
                         help="configured build dir of THIS checkout; when present the copy set is "
                              "re-derived from CMake's generated projects and compared (default: %(default)s)")
+    parser.add_argument("--contract-census", action="store_true",
+                        help="print one `contract-census` line per feature contract (anchored pairs, "
+                             "the recorded floor, `does:` fragments, pins, required_files, and the "
+                             "unanchored counts) plus an aggregate line. Opt-in: a clean run's log is "
+                             "quoted by sha256 in the plan, the reports and the reviews, so no line "
+                             "is added to it by default")
     args = parser.parse_args(argv)
 
     manifests = []
@@ -1756,7 +2736,7 @@ def main(argv=None):
                                 repo_root=args.repo_root, strict_warnings=args.strict_warnings,
                                 copy_set=args.copy_set, no_copy_set=args.no_copy_set,
                                 build_dir=args.build_dir, emit_plan=args.emit_plan,
-                                ours=args.ours)
+                                ours=args.ours, contract_census=args.contract_census)
 
 
 if __name__ == "__main__":
