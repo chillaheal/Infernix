@@ -4807,7 +4807,28 @@ git -C "<donor>" worktree remove "%LOCALAPPDATA%/InfernixPort/<namn>"
 ```
 
 Inventariet ar slutet nar grinden skriver `missing=0 unexpected=0` och
-`ours-only ok=221 missing=0 skipped=0`.
+`ours-only ok=221 missing=0 skipped=0`, och nar bada kontrakten har en egen rad
+(`feature=clamp` och `feature=image`) i utskriften.
+
+Det kommandot ar `--no-copy-set`: kopieringslistan hoer port-tradet till, och en
+verifiering av en avbild av R ska inte lamna en korning med en copy-set den inte
+bad om. Kopieringslistans egna kontroller (den fysiska listan lane-porten bar med
+sig) hoer till den uttryckliga kallelsen, som ocksa ar den mynande:
+
+```
+py -3.13 -I "<port>/tools/check_image_seams.py" --offline \
+    --copy-set "<port>/docs/maintainer/image-lane.copy-set.json" \
+    --manifest "<port>/docs/maintainer/fork-only-files.md" \
+    --upstream windows-2026.12.11 --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67 \
+    --repo-root "%LOCALAPPDATA%/InfernixPort/<namn>"
+```
+
+Bada kommandon maste ga i 0. Under `--no-copy-set` skriver grinden varje copy-set-
+kontroll som `SKIP` med anledning (undantagens medlemskap, kompletthet,
+byggfilernas beroendestangning) - aldrig som en pass. Manifest 2 har sin egen
+sektion `## Undantagna fran ankare` (de 41 keep-ours-filerna) och dess grindkorning
+mater 41 `PASS exempt`-poster utover de 2 har; den korningen avger ocksa
+`exit 0` med samma kommando, bara med manifest 2:s vag.
 
 ## Copy-set
 
@@ -4819,15 +4840,31 @@ py -3.13 -I tools/image_lane_copy_set.py --repo <donor> --upstream windows-2026.
     [--build-dir build-windows] --write-json docs/maintainer/image-lane.copy-set.json
 ```
 
-  generatorn utan build-dir      : 188 filer (matt)
-  generatorn med build-dir       : 187 filer (matt, samma mangd)
-  varav ej i R                   : 0 (tests/models/qwen4/*, arbetstradets namn; var heter de qwen4_exp)
-  kvar fran den tidigare listan  : 188 R-korrekta filer som generatorn inte langre
-  writes (Task 7 ager rensningen): 8 poster som inte langre finns i var trada
+  generatorn, korning fran donorn (byggd) : 187 filer, bade med uttrycklig
+    `--build-dir <donor>/build-windows` och med flaggans default - de tva
+    JSON-filerna ar byte-identiska (matt, diff tom). Det finns ingen "utan
+    build-dir"-niva att mata: flaggan har defaultet `build-windows` relativt
+    korningen, och fran en katalog utan konfigurerat build-dir avbryts generatorn
+    ("no build directory ...: configure it first"), sa talet ovan ar en matt
+    storlek, inte tva.
+  varav ej i R                           : 8 av generatorns 187 poster finns inte i
+    var trada - `tests/models/qwen4/image_lane_tests.cmake` och de sju
+    `tests/models/qwen4/test_image_*_real.{cpp,cu}`. Det ar arbetstradets filnamn:
+    samma 8 basnamn finns i R under `tests/models/qwen4_exp/` (matt med
+    `git ls-tree -r --name-only R | grep`). Listan ar darfor en avbild av
+    arbetstradet, inte av var trada; den kommitterade JSON som grinden granskar har
+    188 poster, 188 unika namn och 0 utanfor R (matt mot `git ls-tree -r --name-only
+    R`, 3111 sokvagar).
+  skrivna (Task 7 ager rensningen)        : dessa 8 poster som inte langre finns i
+    var trada, namnda per sokvag i JSON-nyckeln `note`, aldrig i `files`
 
 Avvikelse som inte ar tyst rensad (matt, per fil):
 
-  - 51 av 221 rader ar byggnadsingresser som inte ar copy-set-poster (copy-set ar
-    lane-listan, manifest 3:s rader ar den bredare kopieringslistan Task 5 och 6
-    driver). Grinden rapporterar dem som UNCHECKED med antal, aldrig som pass.
+  - 193 av de 221 inventarierna ar byggnadsingresser (samma suffix- och
+    namnpredikat som grinden sjalv anvander); 153 av dem ar copy-set-poster, 40 ar
+    det inte (copy-set ar lane-listan, manifest 3:s rader ar den bredare
+    kopieringslistan Task 5 och 6 driver). Grinden rapporterar de 40 som UNCHECKED
+    med antal, aldrig som pass.
+  - De tva featurekontrakten namner 16 required_files tillsammans: clamp 3, image 13
+    (matt med grindens egen parser, som ocksa mater 2 kontrakt - inte 1).
 
