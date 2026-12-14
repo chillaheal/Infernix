@@ -77,6 +77,24 @@ i `git show R:<path>` med antal forekomster i bevisen. `hunks: 1` for en tillagd
 fil = hela filen ar ett addition mot T (T har ingen version av den), vilket ar det
 matta hunk-antalet for en ny fil.
 
+Undantagssektionerna har en egen regel (exit 2): varje post under `## Undantagna filer`
+och `## Undantagna fran ankare` maste ba en `category:`-nyckel med det varde sektionen
+tillater - `ours-only` for manifest 3, for att sektionerna klassificerar en fil porten
+LAGGER till. (Manifest 2:s keep-ours-poster i samma sektionsnamn bar bucketvardet
+`fork-leg`/`fork-owns`, vilket deras `does:`-rad pastar; reason-koden ar vad som skiljer
+at dem.) Nyckeln ar inert i de sektionerna - radloopen hoppar over dem - sa ett varde
+ingen provtar vore ett dokumenterat beslut grinden aldrig kontrollerar, och det ar ett
+strukturellt fel, inte en fotnot.
+
+Formen ar ocksa strukturell (exit 2), inte en tryckbar varning: ett manifest som bar
+nagon av de tre inventariesektionerna maste ha igenkanda `## Familj:`-sektioner med
+rader som stanger inventariet, och bada kontrakten `feature: clamp` och
+`feature: image` (namngivna ett stalle i grinden). Matt i round 1: att ta bort de tva
+`## Featurekontrakt`-raderna, och att gora det tillsammans med att byta namn pa de 15
+`## Familj:`-rubrikerna, gav `VERDICT: OK` med `inventory : SKIP stangningskontroll` i
+bada copy-set-lagen. Stangningen ar hela poangen med att detta ar ett avtal och inte en
+lista, sa den kan inte forsvinna genom att rubrikerna forsvinner.
+
 Ankarna ar kravda pa att vara filunika. Ett ord som `void`, `main` eller
 `check` finns i 800-2600 filer i R och skulle lata grinden godkanna en fil vars
 innehall bytts ut. Varje ankare har difor mattats mot hela tradet: tier A = token
@@ -89,6 +107,12 @@ generiska pa 248-2560 (Model 248, sources 362, check 852, main 1156, int 2560).
 
 Ordning: de namnda familjerna forst, sedan de matskalan ger. Varje tillagd fil
 hamnar i exakt en familj (matt ovan: familjerna ar en partition av raderna).
+
+Rubrikerna ar strukturella, inte fri text: grinden kanner bara igen `## Familj:` som
+inventariesektion, och ett manifest 3 som inte har nagon igenkand familj ar ett
+strukturellt fel (exit 2) - inte en korning som trycker stangningskontrollen som SKIP.
+De 15 rubrikerna har matt 221 rader mellan sig; att byta namn pa dem vore att ta
+inventariet ur grinden.
 
 ## Familj: rope_c64 (6 filer)
 
@@ -2689,143 +2713,169 @@ hamnar i exakt en familj (matt ovan: familjerna ar en partition av raderna).
 En post per sokvag med en kod ur den slutna mangden. Ingen domantackning: varje
 sokvag ar en positiv klassificering med bevis, aldrig ett satt att krympa listan.
 Okand kod ar ett strukturellt fel (exit 2); `UNRESOLVED` failar grinden (exit 1).
+Varje post bar dessutom `category: ours-only`: sektionen klassificerar en fil porten
+LAGGER till, och en category-nyckel som inte provtas (radloopen hoppar over
+undantagssektionerna) ar ett strukturellt fel det ocksa, med samma exit 2.
 
 Kodforekomster: SPIKE_EXPERIMENTAL=175, DESIGN_DOC=31, COVERED_BY_MANIFEST_1=22, RESEARCH_NOTE=5.
 Antal poster: 233.
 
     file: include/infernix/image/yield_types.h
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: header; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f1c0eb351c8ce0ff (git show R:include/infernix/image/yield_types.h)
       exakt matchande manifest 1-post: `### include/infernix/image/yield_types.h` i docs/maintainer/image-integration-points.md
 
     file: plugins/image/families/qwen_image_2_1_tower.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 629af06b1497d4ec (git show R:plugins/image/families/qwen_image_2_1_tower.cpp)
       exakt matchande manifest 1-post: `### plugins/image/families/qwen_image_2_1_tower.cpp` i docs/maintainer/image-integration-points.md
 
     file: plugins/image/serve/chat_image_tool.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fca6daa047488b53 (git show R:plugins/image/serve/chat_image_tool.cpp)
       exakt matchande manifest 1-post: `### plugins/image/serve/chat_image_tool.cpp` i docs/maintainer/image-integration-points.md
 
     file: plugins/image/serve/image_module.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e8c1051e055c5853 (git show R:plugins/image/serve/image_module.cpp)
       exakt matchande manifest 1-post: `### plugins/image/serve/image_module.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/models/qwen4_exp/program/program.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 e99efaedbd826e52 (git show R:src/models/qwen4_exp/program/program.cpp)
       exakt matchande manifest 1-post: `### src/models/qwen4_exp/program/program.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/models/qwen4_exp/program/program_impl.h
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: header; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 49c3f6fa8edae0b6 (git show R:src/models/qwen4_exp/program/program_impl.h)
       exakt matchande manifest 1-post: `### src/models/qwen4_exp/program/program_impl.h` i docs/maintainer/image-integration-points.md
 
     file: src/runtime/expert_offload/device_lease.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f5b2ecfe737395b7 (git show R:src/runtime/expert_offload/device_lease.cpp)
       exakt matchande manifest 1-post: `### src/runtime/expert_offload/device_lease.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_chat_hook.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6b98f98ae4a59e39 (git show R:src/serve/image_chat_hook.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_chat_hook.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_chat_hook_null.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 49a011488818dd47 (git show R:src/serve/image_chat_hook_null.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_chat_hook_null.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_generation_service.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 54740b866728de93 (git show R:src/serve/image_generation_service.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_generation_service.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_job_store.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8b37db1caed21971 (git show R:src/serve/image_job_store.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_job_store.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_lane.sources.cmake
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8a9a34c105e96078 (git show R:src/serve/image_lane.sources.cmake)
       exakt matchande manifest 1-post: `### src/serve/image_lane.sources.cmake` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_serve_options.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 9499ebb3b0347c24 (git show R:src/serve/image_serve_options.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_serve_options.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/image_startup.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 569e8361706c2e45 (git show R:src/serve/image_startup.cpp)
       exakt matchande manifest 1-post: `### src/serve/image_startup.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/openai_images.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 860ceeb84a90ceda (git show R:src/serve/openai_images.cpp)
       exakt matchande manifest 1-post: `### src/serve/openai_images.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/prompt_enhancer.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 424c7075c59b75a7 (git show R:src/serve/prompt_enhancer.cpp)
       exakt matchande manifest 1-post: `### src/serve/prompt_enhancer.cpp` i docs/maintainer/image-integration-points.md
 
     file: src/serve/reference_image.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0921570782b6b729 (git show R:src/serve/reference_image.cpp)
       exakt matchande manifest 1-post: `### src/serve/reference_image.cpp` i docs/maintainer/image-integration-points.md
 
     file: tests/cmake/image_lane_tests.cmake
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 426f3234a7c631f0 (git show R:tests/cmake/image_lane_tests.cmake)
       exakt matchande manifest 1-post: `### tests/cmake/image_lane_tests.cmake` i docs/maintainer/image-integration-points.md
 
     file: tests/models/qwen4_exp/image_lane_tests.cmake
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 51ce265d316232f4 (git show R:tests/models/qwen4_exp/image_lane_tests.cmake)
       exakt matchande manifest 1-post: `### tests/models/qwen4_exp/image_lane_tests.cmake` i docs/maintainer/image-integration-points.md
 
     file: tests/models/qwen4_exp/test_memory_plan.cpp
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: kallfil; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 dc81668aaf178089 (git show R:tests/models/qwen4_exp/test_memory_plan.cpp)
       exakt matchande manifest 1-post: `### tests/models/qwen4_exp/test_memory_plan.cpp` i docs/maintainer/image-integration-points.md
 
     file: tests/models/qwen4_exp/tests.cmake
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: present; SHA-256 5ba93c63c00b83ad (git show R:tests/models/qwen4_exp/tests.cmake)
       exakt matchande manifest 1-post: `### tests/models/qwen4_exp/tests.cmake` i docs/maintainer/image-integration-points.md
 
     file: tests/ops/image_lane.tests.cmake
+    category: ours-only
     reason: COVERED_BY_MANIFEST_1
     does: byggregistrering; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 b848ec5c2b564e9e (git show R:tests/ops/image_lane.tests.cmake)
       exakt matchande manifest 1-post: `### tests/ops/image_lane.tests.cmake` i docs/maintainer/image-integration-points.md
 
     file: Dflash2 experimental.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d29b7d9201ae89b9 (git show R:Dflash2 experimental.md)
@@ -2833,12 +2883,14 @@ Antal poster: 233.
       ingen fil i R namner Dflash2 experimental.md som en operativ ingang
 
     file: docs/maintainer/deepseek_v4_1-flash-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 30df0587fad6d00f (git show R:docs/maintainer/deepseek_v4_1-flash-design.md)
       design for en modellfamilj som inte levereras i den har grenen, ingen required consumer
 
     file: docs/superpowers/plans/2026-10-21-image-heartbeat-progress.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c7217c9e07b24ff7 (git show R:docs/superpowers/plans/2026-10-21-image-heartbeat-progress.md)
@@ -2846,6 +2898,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-10-21-image-memory-admission.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 5d8ca6709ab0cdc6 (git show R:docs/superpowers/plans/2026-10-21-image-memory-admission.md)
@@ -2853,6 +2906,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-10-22-image-chat-args-retention.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 78a367af98fe3a5d (git show R:docs/superpowers/plans/2026-10-22-image-chat-args-retention.md)
@@ -2860,6 +2914,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-10-22-image-timing.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c4003977ccd026f3 (git show R:docs/superpowers/plans/2026-10-22-image-timing.md)
@@ -2867,6 +2922,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-10-31-image-edit-lanczos-resize.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 daa88579700040f1 (git show R:docs/superpowers/plans/2026-10-31-image-edit-lanczos-resize.md)
@@ -2874,6 +2930,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-11-14-image-family-plugin.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1ef4631d0e96079c (git show R:docs/superpowers/plans/2026-11-14-image-family-plugin.md)
@@ -2881,6 +2938,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/plans/2026-11-29-image-need-ledger.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1611aa618117c85c (git show R:docs/superpowers/plans/2026-11-29-image-need-ledger.md)
@@ -2888,6 +2946,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-21-image-heartbeat-progress-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2223ccc3ba3991f5 (git show R:docs/superpowers/specs/2026-10-21-image-heartbeat-progress-design.md)
@@ -2895,6 +2954,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-21-image-memory-admission-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 85a99b0bab80267d (git show R:docs/superpowers/specs/2026-10-21-image-memory-admission-design.md)
@@ -2902,6 +2962,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-22-image-chat-args-retention-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2c463b7c42bc52de (git show R:docs/superpowers/specs/2026-10-22-image-chat-args-retention-design.md)
@@ -2909,6 +2970,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-22-image-timing-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 332e22fdd8d36876 (git show R:docs/superpowers/specs/2026-10-22-image-timing-design.md)
@@ -2916,6 +2978,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-canvas-aspect-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4a8441a01ed3eab5 (git show R:docs/superpowers/specs/2026-10-31-image-edit-canvas-aspect-design.md)
@@ -2923,6 +2986,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-edits-route-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2bff1118a2f4a1fd (git show R:docs/superpowers/specs/2026-10-31-image-edit-edits-route-design.md)
@@ -2930,6 +2994,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-failure-taxonomy-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4a14e4de91cde9da (git show R:docs/superpowers/specs/2026-10-31-image-edit-failure-taxonomy-design.md)
@@ -2937,6 +3002,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-lanczos-resize-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 cff54737160f6296 (git show R:docs/superpowers/specs/2026-10-31-image-edit-lanczos-resize-design.md)
@@ -2944,6 +3010,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-lora-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 695e2da7c7e5914b (git show R:docs/superpowers/specs/2026-10-31-image-edit-lora-design.md)
@@ -2951,6 +3018,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-mrope-from-config-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f144b30e52e1d81a (git show R:docs/superpowers/specs/2026-10-31-image-edit-mrope-from-config-design.md)
@@ -2958,6 +3026,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-multi-reference-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 90e984e5ecb1c1f7 (git show R:docs/superpowers/specs/2026-10-31-image-edit-multi-reference-design.md)
@@ -2965,6 +3034,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-operating-point-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 46fda317d82755d2 (git show R:docs/superpowers/specs/2026-10-31-image-edit-operating-point-design.md)
@@ -2972,6 +3042,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-prefix-kv-cache-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0273a8f239e8180f (git show R:docs/superpowers/specs/2026-10-31-image-edit-prefix-kv-cache-design.md)
@@ -2979,6 +3050,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-prompt-admission-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e114e6fc114fae09 (git show R:docs/superpowers/specs/2026-10-31-image-edit-prompt-admission-design.md)
@@ -2986,6 +3058,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-prompt-enhancer-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 3a5e3111a6fa8fc4 (git show R:docs/superpowers/specs/2026-10-31-image-edit-prompt-enhancer-design.md)
@@ -2993,6 +3066,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-qwen21-parity-roadmap.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e905b92384e4ae06 (git show R:docs/superpowers/specs/2026-10-31-image-edit-qwen21-parity-roadmap.md)
@@ -3000,6 +3074,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-seed-and-latent-seam-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f3300a15c2c05a9f (git show R:docs/superpowers/specs/2026-10-31-image-edit-seed-and-latent-seam-design.md)
@@ -3007,6 +3082,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-10-31-image-edit-vae-alpha-channel-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 57623cc7e2256b16 (git show R:docs/superpowers/specs/2026-10-31-image-edit-vae-alpha-channel-design.md)
@@ -3014,6 +3090,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-11-05-image-admission-blindness-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 b69e50d7aa6e9aee (git show R:docs/superpowers/specs/2026-11-05-image-admission-blindness-design.md)
@@ -3021,6 +3098,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-11-14-image-family-plugin-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8a0e0918fab740b8 (git show R:docs/superpowers/specs/2026-11-14-image-family-plugin-design.md)
@@ -3028,6 +3106,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/superpowers/specs/2026-12-02-selective-dense-task-vector-design.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c349cd70b424c2de (git show R:docs/superpowers/specs/2026-12-02-selective-dense-task-vector-design.md)
@@ -3035,6 +3114,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: infernix-prefix-cache-ssd-hybrid-implementation-plan.md
+    category: ours-only
     reason: DESIGN_DOC
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4bd759add56d4e0e (git show R:infernix-prefix-cache-ssd-hybrid-implementation-plan.md)
@@ -3042,6 +3122,7 @@ Antal poster: 233.
       ingen fil i R namner infernix-prefix-cache-ssd-hybrid-implementation-plan.md som en operativ ingang
 
     file: docs/research/2026-11-14-image-plugin-grok-review-verified.md
+    category: ours-only
     reason: RESEARCH_NOTE
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8df63fbede40abd0 (git show R:docs/research/2026-11-14-image-plugin-grok-review-verified.md)
@@ -3049,6 +3130,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/research/2026-11-24-image-edit-port-assessment.md
+    category: ours-only
     reason: RESEARCH_NOTE
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e90c6e776dd2bdd3 (git show R:docs/research/2026-11-24-image-edit-port-assessment.md)
@@ -3056,6 +3138,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/research/2026-11-24-image-port-cheap-wins.md
+    category: ours-only
     reason: RESEARCH_NOTE
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 3984a819c5c96aba (git show R:docs/research/2026-11-24-image-port-cheap-wins.md)
@@ -3063,6 +3146,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/research/2026-11-29-image-lane-open-defects.md
+    category: ours-only
     reason: RESEARCH_NOTE
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8424cf2dc7bb40c5 (git show R:docs/research/2026-11-29-image-lane-open-defects.md)
@@ -3070,6 +3154,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: docs/research/2026-12-05-looped-qwen-flash-next.md
+    category: ours-only
     reason: RESEARCH_NOTE
     does: dokument; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 b382cbf0f287a11a (git show R:docs/research/2026-12-05-looped-qwen-flash-next.md)
@@ -3077,6 +3162,7 @@ Antal poster: 233.
       0 traffar i genererad CMake-metadata
 
     file: image-spike/_2k_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_2k_serve.bat)
@@ -3086,6 +3172,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_build_serve_p25.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1d491c318b2cca42 (git show R:image-spike/_build_serve_p25.ps1)
@@ -3095,6 +3182,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_bundleA_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c1b2897cada957e9 (git show R:image-spike/_bundleA_restore.bat)
@@ -3104,6 +3192,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_chat_edit.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 298bdf7f2f14f275 (git show R:image-spike/_chat_edit.ps1)
@@ -3113,6 +3202,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_check_deploy_url.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 73b2703fb39001c2 (git show R:image-spike/_check_deploy_url.ps1)
@@ -3122,6 +3212,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_check_step8e.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d41ba130bf560948 (git show R:image-spike/_check_step8e.ps1)
@@ -3131,6 +3222,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_check_step8e_nvfp4.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 61c1de8805dfb4ed (git show R:image-spike/_check_step8e_nvfp4.ps1)
@@ -3140,6 +3232,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_d2_probe.json
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: JSON-data; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 a3274292b9dec3b1 (git show R:image-spike/_d2_probe.json)
@@ -3149,6 +3242,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_d2_probe_resp.json
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: JSON-data; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 52ff4c02a7310251 (git show R:image-spike/_d2_probe_resp.json)
@@ -3158,6 +3252,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_deepstack_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8e8f9f1bd5410b1e (git show R:image-spike/_deepstack_restore.bat)
@@ -3167,6 +3262,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_deepstack_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 04b9e216a6a00b5b (git show R:image-spike/_deepstack_run.bat)
@@ -3176,6 +3272,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_deploy_serve_p25.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 55e10ac49b7b2a63 (git show R:image-spike/_deploy_serve_p25.ps1)
@@ -3185,6 +3282,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_deploy_url_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 cb47abb0efab264c (git show R:image-spike/_deploy_url_restore.bat)
@@ -3194,6 +3292,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_deploy_url_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8a8d9c77329d0e2e (git show R:image-spike/_deploy_url_serve.bat)
@@ -3203,6 +3302,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_diag2_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_diag2_serve.bat)
@@ -3212,6 +3312,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_diag_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_diag_serve.bat)
@@ -3221,6 +3322,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_edit_prompt_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f5cff2e4fea2bcca (git show R:image-spike/_edit_prompt_restore.bat)
@@ -3230,6 +3332,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_edit_prompt_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 aa4da33b2d2275ab (git show R:image-spike/_edit_prompt_run.bat)
@@ -3239,6 +3342,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_edit_wire_build.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ad98929c0479c578 (git show R:image-spike/_edit_wire_build.bat)
@@ -3248,6 +3352,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_facepaste.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 42051480d611b057 (git show R:image-spike/_facepaste.py)
@@ -3257,6 +3362,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_fixnow_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 14e91cbfe4a9c2a8 (git show R:image-spike/_fixnow_serve.bat)
@@ -3266,6 +3372,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_fp32fed_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 3f8e9e3b240d0e75 (git show R:image-spike/_fp32fed_restore.bat)
@@ -3275,6 +3382,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_fp32fed_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fb0fc42ffe331367 (git show R:image-spike/_fp32fed_run.bat)
@@ -3284,6 +3392,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_grid.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6a4eb316344677a7 (git show R:image-spike/_grid.py)
@@ -3293,6 +3402,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_kf_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_kf_serve.bat)
@@ -3302,6 +3412,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_list_visual.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 003dd8d0697cad87 (git show R:image-spike/_list_visual.py)
@@ -3311,6 +3422,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_m4_curve_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ca03366657a44b94 (git show R:image-spike/_m4_curve_restore.bat)
@@ -3320,6 +3432,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_m4_curve_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fc1a994d11734d8b (git show R:image-spike/_m4_curve_run.bat)
@@ -3329,6 +3442,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_m4_m9_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f255a42fe47cef75 (git show R:image-spike/_m4_m9_restore.bat)
@@ -3338,6 +3452,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_m4_m9_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fde971e89cce1f8e (git show R:image-spike/_m4_m9_run.bat)
@@ -3347,6 +3462,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_merge_host_verify.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d1eaef5e5406656c (git show R:image-spike/_merge_host_verify.bat)
@@ -3356,6 +3472,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_merged_gate_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 740365469c8b339b (git show R:image-spike/_merged_gate_restore.bat)
@@ -3365,6 +3482,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_merged_gate_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d717ebff37c1c199 (git show R:image-spike/_merged_gate_run.bat)
@@ -3374,6 +3492,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_owl_edit.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0b7dc09c55dff99a (git show R:image-spike/_owl_edit.ps1)
@@ -3383,6 +3502,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_owl_prepare.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 31a655f02a2b2bb6 (git show R:image-spike/_owl_prepare.py)
@@ -3392,6 +3512,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_p20_paste.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1a572222701e4a65 (git show R:image-spike/_p20_paste.py)
@@ -3401,6 +3522,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_p20_swap.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 5f473c0a86657f7f (git show R:image-spike/_p20_swap.py)
@@ -3410,6 +3532,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_p20_sweep.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d7f17b56b6df30f0 (git show R:image-spike/_p20_sweep.ps1)
@@ -3419,6 +3542,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_p21_sweep.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c28452838907a120 (git show R:image-spike/_p21_sweep.ps1)
@@ -3428,6 +3552,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_p21_up.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d1f1f76b1f6e1409 (git show R:image-spike/_p21_up.py)
@@ -3437,6 +3562,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_pe_census.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7e4b461c5d518f04 (git show R:image-spike/_pe_census.ps1)
@@ -3446,6 +3572,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_pf_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_pf_serve.bat)
@@ -3455,6 +3582,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_portrait_look_build.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 bcd146f0f650ec1a (git show R:image-spike/_portrait_look_build.bat)
@@ -3464,6 +3592,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_portrait_look_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 45809b55a16e83e2 (git show R:image-spike/_portrait_look_restore.bat)
@@ -3473,6 +3602,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_portrait_look_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e2ab73a814bba935 (git show R:image-spike/_portrait_look_run.bat)
@@ -3482,6 +3612,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ppl_ab_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 776902ffcae1429b (git show R:image-spike/_ppl_ab_restore.bat)
@@ -3491,6 +3622,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ppl_ab_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 5b2a21acf2e5b72d (git show R:image-spike/_ppl_ab_run.bat)
@@ -3500,6 +3632,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ppl_paths_check.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 828cf33744dbf3a5 (git show R:image-spike/_ppl_paths_check.ps1)
@@ -3509,6 +3642,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_pr28_build_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6192741a92dc597b (git show R:image-spike/_pr28_build_test.bat)
@@ -3518,6 +3652,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_pr35_build_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 b8fee6e442724b5b (git show R:image-spike/_pr35_build_test.bat)
@@ -3527,6 +3662,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_pr36_build_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 310439c63e5ed214 (git show R:image-spike/_pr36_build_test.bat)
@@ -3536,6 +3672,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_prefill_fix_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 31a88f8c24fe5feb (git show R:image-spike/_prefill_fix_restore.bat)
@@ -3545,6 +3682,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_prefill_fix_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 87e7710bb06cd6c7 (git show R:image-spike/_prefill_fix_serve.bat)
@@ -3554,6 +3692,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_probe_self_generate.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4007d6c831b6ad98 (git show R:image-spike/_probe_self_generate.py)
@@ -3563,6 +3702,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_probe_vague.out.txt
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: textdata; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8b8d4392941b043e (git show R:image-spike/_probe_vague.out.txt)
@@ -3572,6 +3712,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_probe_vague.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 728dfbc3499ce9bb (git show R:image-spike/_probe_vague.py)
@@ -3581,6 +3722,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_probe_vision_self.out.txt
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: textdata; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2dd1488be95ad6ac (git show R:image-spike/_probe_vision_self.out.txt)
@@ -3590,6 +3732,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_probe_vision_self.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 01762311119c6b16 (git show R:image-spike/_probe_vision_self.py)
@@ -3599,6 +3742,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_prs_prebuild.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 d09ac63986e3353b (git show R:image-spike/_prs_prebuild.bat)
@@ -3608,6 +3752,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ps1_syntax_check.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ada075b415aff544 (git show R:image-spike/_ps1_syntax_check.ps1)
@@ -3617,6 +3762,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_psparse.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 68df7428893a4257 (git show R:image-spike/_psparse.ps1)
@@ -3626,6 +3772,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebaseCert_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4f5319b1ebdbf7ff (git show R:image-spike/_rebaseCert_restore.bat)
@@ -3635,6 +3782,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_cert2.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f52d8c821ec0bc90 (git show R:image-spike/_rebase_cert2.bat)
@@ -3644,6 +3792,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_cert3.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 49791e351d10dd9b (git show R:image-spike/_rebase_cert3.bat)
@@ -3653,6 +3802,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_precompile.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 a737d9efb3a93226 (git show R:image-spike/_rebase_precompile.bat)
@@ -3662,6 +3812,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_precompile2.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7072593e20c80cbe (git show R:image-spike/_rebase_precompile2.bat)
@@ -3671,6 +3822,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_qdeadline_window.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 86bf77b102d53150 (git show R:image-spike/_rebase_qdeadline_window.bat)
@@ -3680,6 +3832,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_queuedeadline_build.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 239b5af265a1b207 (git show R:image-spike/_rebase_queuedeadline_build.bat)
@@ -3689,6 +3842,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_rebase_routetrace_build.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1cf5c6cb0ce1525e (git show R:image-spike/_rebase_routetrace_build.bat)
@@ -3698,6 +3852,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ref_behave_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0ae50586b03809cb (git show R:image-spike/_ref_behave_restore.bat)
@@ -3707,6 +3862,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_ref_behave_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 de4cd3c65add5dae (git show R:image-spike/_ref_behave_run.bat)
@@ -3716,6 +3872,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_refimage_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ece65e0854656c6a (git show R:image-spike/_refimage_restore.bat)
@@ -3725,6 +3882,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_refimage_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 92af1f97120f1a3c (git show R:image-spike/_refimage_serve.bat)
@@ -3734,6 +3892,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_refimage_ship_build_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7c6d199957ce58b2 (git show R:image-spike/_refimage_ship_build_test.bat)
@@ -3743,6 +3902,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_repro_back.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 19dca8aaa5163178 (git show R:image-spike/_repro_back.bat)
@@ -3752,6 +3912,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_repro_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 14e1ca66f9f8f1bc (git show R:image-spike/_repro_serve.bat)
@@ -3761,6 +3922,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_runtests_chatimage.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4276796ea686198a (git show R:image-spike/_runtests_chatimage.ps1)
@@ -3770,6 +3932,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_runtests_igs_p24.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0c9ee835f84cfa37 (git show R:image-spike/_runtests_igs_p24.ps1)
@@ -3779,6 +3942,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_serve_build.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6c5ea764a13b25df (git show R:image-spike/_serve_build.bat)
@@ -3788,6 +3952,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_serve_swap_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 397c858a0dfca640 (git show R:image-spike/_serve_swap_run.bat)
@@ -3797,6 +3962,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_shield.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 9b3f8d1806696ae2 (git show R:image-spike/_shield.bat)
@@ -3806,6 +3972,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_skinny_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 03cc7c67c334eb6e (git show R:image-spike/_skinny_restore.bat)
@@ -3815,6 +3982,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_skinny_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 5e2126437092b75b (git show R:image-spike/_skinny_run.bat)
@@ -3824,6 +3992,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBenchP2_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fe5bf68cdc86078e (git show R:image-spike/_stageBenchP2_restore.bat)
@@ -3833,6 +4002,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBenchP2_run_A_full_overlap.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2fa9769bcece2ee3 (git show R:image-spike/_stageBenchP2_run_A_full_overlap.bat)
@@ -3842,6 +4012,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBenchP2_run_B_serialized_overlap0.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e1f5a34ba24ad28d (git show R:image-spike/_stageBenchP2_run_B_serialized_overlap0.bat)
@@ -3851,6 +4022,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBenchP2_run_C_writecombined.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fe557a8b3b23585f (git show R:image-spike/_stageBenchP2_run_C_writecombined.bat)
@@ -3860,6 +4032,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBench_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c81ff30f3f045458 (git show R:image-spike/_stageBench_restore.bat)
@@ -3869,6 +4042,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_stageBench_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 47216aca794e1cbf (git show R:image-spike/_stageBench_run.bat)
@@ -3878,6 +4052,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_steps_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_steps_serve.bat)
@@ -3887,6 +4062,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_swap.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 26784f945db2c917 (git show R:image-spike/_swap.ps1)
@@ -3896,6 +4072,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_swap_line_check.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 bbd31d0c1096fd47 (git show R:image-spike/_swap_line_check.ps1)
@@ -3905,6 +4082,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_task6_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2596205e6373eefe (git show R:image-spike/_task6_serve.bat)
@@ -3914,6 +4092,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_vision_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f6acb4ac5b568112 (git show R:image-spike/_vision_restore.bat)
@@ -3923,6 +4102,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_vision_run.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4cae075c11acde4c (git show R:image-spike/_vision_run.bat)
@@ -3932,6 +4112,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_yield_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 eba2f938cd281d0a (git show R:image-spike/_yield_serve.bat)
@@ -3941,6 +4122,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_yieldfix_restore.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6216c8cd43147a74 (git show R:image-spike/_yieldfix_restore.bat)
@@ -3950,6 +4132,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/_yieldfix_serve.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c819434211d0c699 (git show R:image-spike/_yieldfix_serve.bat)
@@ -3959,6 +4142,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_2k.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7dd43a2a083e8739 (git show R:image-spike/blackout_2k.ps1)
@@ -3968,6 +4152,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_deepstack.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 95b72ac4c2032fab (git show R:image-spike/blackout_deepstack.ps1)
@@ -3977,6 +4162,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_deploy_url.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 445610f9e174f53f (git show R:image-spike/blackout_deploy_url.ps1)
@@ -3986,6 +4172,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_diag.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f83ed8752e55979c (git show R:image-spike/blackout_diag.ps1)
@@ -3995,6 +4182,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_diag2.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 37e30c07cf370ec2 (git show R:image-spike/blackout_diag2.ps1)
@@ -4004,6 +4192,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_edit_prompt.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 2bf1a004ebb945f2 (git show R:image-spike/blackout_edit_prompt.ps1)
@@ -4013,6 +4202,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_kingfisher.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 57902f977796f1f5 (git show R:image-spike/blackout_kingfisher.ps1)
@@ -4022,6 +4212,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_m4_curve.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 02c3f56f84e5f6c7 (git show R:image-spike/blackout_m4_curve.ps1)
@@ -4031,6 +4222,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_m4_m9.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 171e1f42b6f43743 (git show R:image-spike/blackout_m4_m9.ps1)
@@ -4040,6 +4232,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_merged_gate.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 03bebb63ff41fc52 (git show R:image-spike/blackout_merged_gate.ps1)
@@ -4049,6 +4242,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_portrait_look.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 72bd4975909fbfe5 (git show R:image-spike/blackout_portrait_look.ps1)
@@ -4058,6 +4252,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_ppl_ab.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 77c059b3a12ca511 (git show R:image-spike/blackout_ppl_ab.ps1)
@@ -4067,6 +4262,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_prefill_fix.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 813291147303bd56 (git show R:image-spike/blackout_prefill_fix.ps1)
@@ -4076,6 +4272,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_queue_deadline.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6eea5ed22064e945 (git show R:image-spike/blackout_queue_deadline.ps1)
@@ -4085,6 +4282,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_rebase_cert.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fb847bbb1ac9ed4b (git show R:image-spike/blackout_rebase_cert.ps1)
@@ -4094,6 +4292,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_ref_behave.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0286aba032ab5a69 (git show R:image-spike/blackout_ref_behave.ps1)
@@ -4103,6 +4302,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_refimage.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 33e94c0cfabf3971 (git show R:image-spike/blackout_refimage.ps1)
@@ -4112,6 +4312,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_serve_swap.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7646712eefceb935 (git show R:image-spike/blackout_serve_swap.ps1)
@@ -4121,6 +4322,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_skinny.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0a771b3c3cb9694a (git show R:image-spike/blackout_skinny.ps1)
@@ -4130,6 +4332,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_stage_bench.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 a3525417e0445ced (git show R:image-spike/blackout_stage_bench.ps1)
@@ -4139,6 +4342,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_stage_bench_phase2.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 6f4874d437c756fa (git show R:image-spike/blackout_stage_bench_phase2.ps1)
@@ -4148,6 +4352,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_step8d2_test.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7471bdb99a7130cf (git show R:image-spike/blackout_step8d2_test.ps1)
@@ -4157,6 +4362,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_step8d3_test.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4094549f1e27eff6 (git show R:image-spike/blackout_step8d3_test.ps1)
@@ -4166,6 +4372,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_step8d4_test.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e0e481ca1dce1612 (git show R:image-spike/blackout_step8d4_test.ps1)
@@ -4175,6 +4382,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_step8e_nvfp4.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4c3afc73f0f549be (git show R:image-spike/blackout_step8e_nvfp4.ps1)
@@ -4184,6 +4392,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_step8e_rollout.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 b68e5f601163f573 (git show R:image-spike/blackout_step8e_rollout.ps1)
@@ -4193,6 +4402,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_steps.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8c34d5ec7aa50bc0 (git show R:image-spike/blackout_steps.ps1)
@@ -4202,6 +4412,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_task6.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 563ec79a250a6d79 (git show R:image-spike/blackout_task6.ps1)
@@ -4211,6 +4422,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_text_fp32fed.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 26b3cce84770a65d (git show R:image-spike/blackout_text_fp32fed.ps1)
@@ -4220,6 +4432,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_vision.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c030348a068cbc33 (git show R:image-spike/blackout_vision.ps1)
@@ -4229,6 +4442,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/blackout_yieldfix.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7408493df6c6a3e1 (git show R:image-spike/blackout_yieldfix.ps1)
@@ -4238,6 +4452,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_all_fas2.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 152a0120c538fd4e (git show R:image-spike/build_all_fas2.ps1)
@@ -4247,6 +4462,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_deadline_cert.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 17a118b6d675c76f (git show R:image-spike/build_deadline_cert.ps1)
@@ -4256,6 +4472,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_enc_ops_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1f6e7fd2528501de (git show R:image-spike/build_enc_ops_test.bat)
@@ -4265,6 +4482,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_encode_tests.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e20dcbbfadee87dc (git show R:image-spike/build_encode_tests.bat)
@@ -4274,6 +4492,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_runtime_lib.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 adb199169c41b1a6 (git show R:image-spike/build_runtime_lib.bat)
@@ -4283,6 +4502,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/build_serve_release.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7289bad0071e60da (git show R:image-spike/build_serve_release.ps1)
@@ -4292,6 +4512,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/check_serve_crashes.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 703f3f5a7ae83ab8 (git show R:image-spike/check_serve_crashes.ps1)
@@ -4301,6 +4522,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/cycle_flashnext_yield.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 1471d42ad712c5fb (git show R:image-spike/cycle_flashnext_yield.ps1)
@@ -4310,6 +4532,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/deploy_prefill_fix_now.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 252be8dc48fb027c (git show R:image-spike/deploy_prefill_fix_now.ps1)
@@ -4319,6 +4542,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/exact_prompts.json
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: JSON-data; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 e215529fd4037054 (git show R:image-spike/exact_prompts.json)
@@ -4328,6 +4552,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_cfg.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 91338fac8af6f7bb (git show R:image-spike/gen_cfg.ps1)
@@ -4337,6 +4562,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_chat_auto.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 43c20113635a2cfa (git show R:image-spike/gen_chat_auto.ps1)
@@ -4346,6 +4572,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_image.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 76b365086e9be033 (git show R:image-spike/gen_image.py)
@@ -4355,6 +4582,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_katt.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 584839b12593c0b9 (git show R:image-spike/gen_katt.ps1)
@@ -4364,6 +4592,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_prompt.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 376d001e4004c8b4 (git show R:image-spike/gen_prompt.ps1)
@@ -4373,6 +4602,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/gen_refimage.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 4f5228f6c8918fe6 (git show R:image-spike/gen_refimage.ps1)
@@ -4382,6 +4612,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/rebuild_and_gate.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 753b69cde20b4c03 (git show R:image-spike/rebuild_and_gate.bat)
@@ -4391,6 +4622,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/repro_interlude_admission.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 398355a4394f9812 (git show R:image-spike/repro_interlude_admission.ps1)
@@ -4400,6 +4632,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/resp_2k.json
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: JSON-data; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ebf5f00fe735cc7a (git show R:image-spike/resp_2k.json)
@@ -4409,6 +4642,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/rollback_task6.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ce032c51090e695b (git show R:image-spike/rollback_task6.ps1)
@@ -4418,6 +4652,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_2k.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 5a3d41b8f6027b25 (git show R:image-spike/run_blackout_2k.bat)
@@ -4427,6 +4662,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_8d2.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 26bf951fbcad81cb (git show R:image-spike/run_blackout_8d2.bat)
@@ -4436,6 +4672,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_8d3.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7e181d4a5848fd02 (git show R:image-spike/run_blackout_8d3.bat)
@@ -4445,6 +4682,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_8d4.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 8758ce2966c98d94 (git show R:image-spike/run_blackout_8d4.bat)
@@ -4454,6 +4692,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_8e.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fd42c06de19d45bd (git show R:image-spike/run_blackout_8e.bat)
@@ -4463,6 +4702,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_8e_nvfp4.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0f5ab8a17db0ff00 (git show R:image-spike/run_blackout_8e_nvfp4.bat)
@@ -4472,6 +4712,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_deploy_url.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7530048904c1ffc8 (git show R:image-spike/run_blackout_deploy_url.bat)
@@ -4481,6 +4722,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_refimage.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 9aae50a155c4c502 (git show R:image-spike/run_blackout_refimage.bat)
@@ -4490,6 +4732,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_steps.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0c2f2a1d278ae23a (git show R:image-spike/run_blackout_steps.bat)
@@ -4499,6 +4742,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_blackout_yieldfix.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 43b70db95cf857fc (git show R:image-spike/run_blackout_yieldfix.bat)
@@ -4508,6 +4752,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_cycle.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 fcbebe342496bdf6 (git show R:image-spike/run_cycle.bat)
@@ -4517,6 +4762,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_diag.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 09d714c0b81450e9 (git show R:image-spike/run_diag.bat)
@@ -4526,6 +4772,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_diag2.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 dac73a863efb7ca9 (git show R:image-spike/run_diag2.bat)
@@ -4535,6 +4782,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_enc_small_leg.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 0b492b5247f6e37b (git show R:image-spike/run_enc_small_leg.bat)
@@ -4544,6 +4792,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_gate_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 aeb8a07f2fa97771 (git show R:image-spike/run_gate_test.bat)
@@ -4553,6 +4802,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_prefill_fix.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 7a25d7b0cf59a048 (git show R:image-spike/run_prefill_fix.bat)
@@ -4562,6 +4812,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_refprep_tests.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 f1d97b4b2c6a4e89 (git show R:image-spike/run_refprep_tests.bat)
@@ -4571,6 +4822,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/run_schema_test.bat
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: bat-omslag; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c6e9c0b5431737b1 (git show R:image-spike/run_schema_test.bat)
@@ -4580,6 +4832,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/scan_endturn_context.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 dee2df4f5872b6ff (git show R:image-spike/scan_endturn_context.py)
@@ -4589,6 +4842,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/scan_harness_events.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 3e2ad32fc72ba8f0 (git show R:image-spike/scan_harness_events.py)
@@ -4598,6 +4852,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/scan_pricelist_turns.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 c98f112e8e90f0dd (git show R:image-spike/scan_pricelist_turns.py)
@@ -4607,6 +4862,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/scan_repeat_delivery.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 344bfc5941278f45 (git show R:image-spike/scan_repeat_delivery.py)
@@ -4616,6 +4872,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/scan_retry_records.py
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: Python-verktyg; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 ea5a5cb4b3552f9b (git show R:image-spike/scan_retry_records.py)
@@ -4625,6 +4882,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/variance_cert_74.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 bdf23eb6c70eb1d9 (git show R:image-spike/variance_cert_74.ps1)
@@ -4634,6 +4892,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/window_gate.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 db542674756c42c0 (git show R:image-spike/window_gate.ps1)
@@ -4643,6 +4902,7 @@ Antal poster: 233.
       fortidaigt experiment: maskinspecifika absoluta vagar och engangsloggar i filinnehallet
 
     file: image-spike/window_shield.ps1
+    category: ours-only
     reason: SPIKE_EXPERIMENTAL
     does: PowerShell-skript; klassificerad per fil, inte per doman
       R: present, T: absent, F: absent; SHA-256 81a93ddc8286fb35 (git show R:image-spike/window_shield.ps1)
@@ -4660,9 +4920,16 @@ ar pins med SHA-256 pa sin blob i R och maste finnas i copy-set, vilket ar det
 enda som flyttar den. Grinden kontrollerar existens i R, franvaro i T, SHA-256
 match och copy-set-medlemskap per post.
 
+Varje post bar `category: ours-only` - en ANKARTOM-post klassificerar en tillagd fil.
+Samma sektionsnamn anvands av manifest 2 for dess 41 keep-ours-filer, och dar ar det
+tillatna vardet bucketvardet `fork-leg`/`fork-owns`; reason-koderna
+`BOTH_SIDES_MODIFIED` och `HISTORY_UNRESOLVED` ar vad grinden skiljer at. Ett avvikande
+varde, eller en saknad nyckel, ar ett strukturellt fel (exit 2).
+
 Antal poster: 2.
 
     file: docs/maintainer/image-integration-points.md
+    category: ours-only
     reason: ANKARTOM
     sha256: adb6061c0ecc3ef934b19cb0c0f757c0ef7b68e1e39c695bdfb935d1f0a439c1
     copy-set: ja
@@ -4671,6 +4938,7 @@ Antal poster: 2.
       bast available token: image-integration-points(tier NONE, R-spridning 12)
 
     file: docs/maintainer/qwen-image-2-1-variables.md
+    category: ours-only
     reason: ANKARTOM
     sha256: 3cec2126a0efe64231d6d370fb69d280eb9a024d5f0993d73a98c0b169623d53
     copy-set: ja
@@ -4744,6 +5012,11 @@ genererade ur manifest 3:s egna rader. Ett kontrakt som skrivs fran raderna det
 skulle granska bevisar ingenting: det ar den cirkelbevis-varningen grinden skyddar
 mot. `required anchors:` ar en lista `sokvag::token1,token2; sokvag::token` -
 deklaration, definition, integration. Grinden mater varje token pathavgransat i R.
+
+Antalen ar en del av avtalet: grinden kraver minst tva kontraktrader och bada
+featurenamnen `clamp` och `image` (exit 2), sa listan kan inte krympas till en post for
+att ga i gront. Samma regel kraver att `## Familj:`-sektionerna finns kvar (se
+`## Radformatet`).
 
     feature: clamp
     required_files: include/infernix/types.h, src/serve/serve_options.cpp, src/runtime/engine/engine_core.h
