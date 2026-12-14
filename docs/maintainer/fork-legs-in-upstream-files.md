@@ -134,6 +134,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 1561 added / 220 deleted, -w numstat 1555 / 214; raw-line inversions 1189, extra kopior 1511
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 2190 rader, var-only-rader (rader som inte finns i bas-blobben) 121, klustrade i 36 hunken; lines: 17 ar antalet rader i var blobb som bar nagon av de 11 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 17 av 121 = 14%; 104 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 161 lines, F->tag added 1561 lines)
+      matning (Task 6 byggrep, clamp-leg): raden fick 0 lane-hunks av tools/image_lane_patch_series.py (filen star i listan no lane change), medan manifest 3:s kontrakt feature: clamp kraver ThinkingBudgetPolicy, thinking_budget_message och thinking_budget_policy i just denna fil. Clamp-legen portedes for handen hit fran OurRef include/infernix/types.h:645-649 (enum class ThinkingBudgetPolicy, vaerden Strict, Clamp och Ignore) och :692 (faltet thinking_budget_policy i EngineOptions): 10 tillagda rader mot taggen. Grinden ser detta inte, den mater ankarna i R, aldrig i mal-tradet.
 
     file: src/artifact/materializer.cpp
     category: fork-leg
@@ -236,6 +237,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 179 added / 136 deleted, -w numstat 157 / 114; raw-line inversions 126, extra kopior 169
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 426 rader, var-only-rader (rader som inte finns i bas-blobben) 148, klustrade i 14 hunken; lines: 24 ar antalet rader i var blobb som bar nagon av de 7 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 24 av 148 = 16%; 124 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 47 lines, F->tag added 179 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): raden fick 0 lane-hunks (forvantat: 8 hunks enligt manifest 1), sa decode_png_rgba saknas helt i lanken. F->ours 122/45 mot F->tag 157/114: bade vi och uppstromen skrev om samma decoder, sa detta ar en handunion med days-budget, inte en patch.
 
     file: src/models/qwen3_5/execution/draft.cpp
     category: fork-leg
@@ -315,6 +317,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 432 added / 327 deleted, -w numstat 406 / 301; raw-line inversions 418, extra kopior 393
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 977 rader, var-only-rader (rader som inte finns i bas-blobben) 180, klustrade i 32 hunken; lines: 27 ar antalet rader i var blobb som bar nagon av de 10 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 27 av 180 = 15%; 153 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 189 lines, F->tag added 432 lines)
+      matning (Task 6 byggrep, clamp-leg): implementationen av thinking_control_suffix_size (var ref output_session.cpp:837-841) portedes for handen hit: 6 tillagda rader. Den laser impl_->thinking_control_tokens->size() utan null-test, samma antagande som taggen redan gor i validate_generation_capacity (rad 871), sa den ar safe pa den vag som anropar den, direkt efter att den kontrollen kastat.
 
     file: src/models/qwen3_5/frontend/processor.cpp
     category: fork-leg
@@ -690,6 +693,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 1777 added / 738 deleted, -w numstat 1666 / 627; raw-line inversions 1842, extra kopior 1610
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 2824 rader, var-only-rader (rader som inte finns i bas-blobben) 413, klustrade i 82 hunken; lines: 79 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 79 av 413 = 19%; 334 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 494 lines, F->tag added 1777 lines)
+      matning (Task 6 byggrep, clamp-leg): patchserien beholl 1 av 89 hunks for filen, och den hunken ar en queue-hold-diagnostik, inte clamp. Genomforingen portedes for handen hit fran OurRef src/runtime/engine/engine_core.h:99 (init thinking_budget_policy_(options.thinking_budget_policy)), :360-384 (try/catch kring validate_generation_capacity: Strict kastar ThinkingBudgetCapacityInsufficient, Clamp satter budget till max_fit, Ignore reset:ar budget, och sessionen byggs om med det justerade thinking) och :2776 (medlemmen): 34 tillagda, 4 borttagna rader. Taggen hade redan Strict-beteendet i samma try/catch, sa porten ar en overstigande superset och kastet for strict ar oforandrat.
 
     file: src/runtime/engine/model_instance.cpp
     category: fork-leg
@@ -818,6 +822,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 14 added / 1 deleted, -w numstat 14 / 1; raw-line inversions 0, extra kopior 14
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 74 rader, var-only-rader (rader som inte finns i bas-blobben) 36, klustrade i 1 hunken; lines: 19 ar antalet rader i var blobb som bar nagon av de 7 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 19 av 36 = 53%; 17 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 1 lines, F->tag added 14 lines)
+      matning (Task 6 byggrep, patchserien): raden fick 0 lane-hunks av tools/image_lane_patch_series.py, sa drivaren bar inte over lane-registrationen. Den portedes for handen till port-traden fran OurRef src/serve/CMakeLists.txt:41 (plugins pa public include-sokvag) och :47-74 (target_compile_definitions INFERNIX_IMAGE=1, include av image_lane.sources.cmake, och OFF-twinningen image_chat_hook_null.cpp). Utan :61 kompileras start_image_lane-samtalet i apps/serve/main.cpp ut, vilket ger en lankad server utan lane.
 
     file: src/serve/anthropic_messages.h
     category: fork-leg
@@ -844,6 +849,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 253 added / 109 deleted, -w numstat 246 / 102; raw-line inversions 119, extra kopior 233
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 592 rader, var-only-rader (rader som inte finns i bas-blobben) 213, klustrade i 12 hunken; lines: 47 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 47 av 213 = 22%; 166 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 48 lines, F->tag added 253 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 13 hunks, 11 fel av samma sort. F->ours 369/39, F->tag 246/102.
 
     file: src/serve/anthropic_messages_response.cpp
     category: fork-leg
@@ -888,6 +894,16 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 600 added / 149 deleted, -w numstat 586 / 135; raw-line inversions 389, extra kopior 579
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 741 rader, var-only-rader (rader som inte finns i bas-blobben) 78, klustrade i 9 hunken; lines: 7 ar antalet rader i var blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 7 av 78 = 9%; 71 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 100 lines, F->tag added 600 lines)
+      matning (Task 7, clamp-leg): raden engine_options.thinking_budget_policy =
+      options.thinking_budget_policy; portordes for handen fran OurRef
+      src/serve/generation_service.cpp:366 (den enda clamp-raden i filen) och ar byte-identisk
+      modulo taggens eget lokala namn options_ -> options (diff av den raden mot git show
+      R:filen, med den namnbytet gjord, ar tom); insatt direkt under taggens
+      engine_options.thinking_budget_message-raden (439). Utan denna raden gar CLI-flaggan
+      --thinking-budget-policy till spillo: verkstalligheten laser options.thinking_budget_policy
+      i src/runtime/engine/engine_core.h:102. Raden flyttar lines:-matningen for denna posten fran
+      7 till 8 mot taggen (manifestens 7 ar matt mot var ref-blobb, inte mot mal-tradet, och
+      posten ar en av de 722 rodiga fork-leg-raderna som Task 7B/9 omfar).
 
     file: src/serve/generation_service.h
     category: fork-leg
@@ -925,6 +941,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 310 added / 69 deleted, -w numstat 297 / 56; raw-line inversions 444, extra kopior 292
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 925 rader, var-only-rader (rader som inte finns i bas-blobben) 223, klustrade i 14 hunken; lines: 45 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 45 av 223 = 20%; 178 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 48 lines, F->tag added 310 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): patchserien beholl 1 av 19 hunks. Kvar i port-tradet ar 11 fel (C2065 server_, image_ och handler undeclared, C2061 syntax error RouteHandler, C2039 add_post_route): den applicerade hunken ar lane-rutblocket vars omgivande deklarationer och vars routes-API foljde med de borttagna hunks, och taggen dessutom bytte routes-API. Gross work, inte en merge.
 
     file: src/serve/http_server.h
     category: fork-leg
@@ -940,6 +957,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 52 added / 2 deleted, -w numstat 52 / 2; raw-line inversions 0, extra kopior 49
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 252 rader, var-only-rader (rader som inte finns i bas-blobben) 81, klustrade i 11 hunken; lines: 34 ar antalet rader i var blobb som bar nagon av de 15 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 34 av 81 = 42%; 47 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 52 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): patchserien beholl 1 av 10 hunks, sa lane-medlemmarna i HttpServer saknas: 23 fel (C2039 attach_image_module, image_module och request_log are not a member of infernix::serve::HttpServer) fran http_server.cpp, image_chat_hook.cpp och image_module.cpp. Denna gren ar F->ours 113/0 mot F->tag 52/2, sa den ar en handunion och taggen har rort samma stalle.
 
     file: src/serve/http_transport.cpp
     category: fork-leg
@@ -954,6 +972,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 98 added / 12 deleted, -w numstat 98 / 12; raw-line inversions 52, extra kopior 93
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 334 rader, var-only-rader (rader som inte finns i bas-blobben) 69, klustrade i 8 hunken; lines: 31 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 31 av 69 = 45%; 38 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 1 lines, F->tag added 98 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 7 hunks, 2 fel: C2065 kImageArtifactRoutePrefix undeclared och C2676 binary + pa std::string. Konstanten den refererar definierades i en borttagen hunk. F->ours 97/1, F->tag 98/12.
 
     file: src/serve/http_transport.h
     category: fork-leg
@@ -996,6 +1015,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 92 added / 103 deleted, -w numstat 92 / 103; raw-line inversions 112, extra kopior 90
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 439 rader, var-only-rader (rader som inte finns i bas-blobben) 219, klustrade i 13 hunken; lines: 59 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 59 av 219 = 27%; 160 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 54 lines, F->tag added 92 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 8 hunks, och den ena hunken ar lane-bilden-samtalet i 101-117 vars stod inte foljde med: 11 fel (C3861 chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix och make_observation; C2065 picture_url_base och picture_correlation; C2882 image ar en namespace i var ref men en lokal i taggen). Det som saknas ar include:n av serve/image_chat_hook.h och lokaldeklarationerna fran de borttagna hunks. F->ours 204/34, F->tag 92/103.
 
     file: src/serve/openai_chat_request.cpp
     category: fork-leg
@@ -1024,6 +1044,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 68 added / 95 deleted, -w numstat 65 / 92; raw-line inversions 148, extra kopior 60
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 448 rader, var-only-rader (rader som inte finns i bas-blobben) 97, klustrade i 12 hunken; lines: 37 ar antalet rader i var blobb som bar nagon av de 17 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 37 av 97 = 38%; 60 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 85 lines, F->tag added 68 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): 3 kept av 9 hunks, 1 fel: C2039 hidden is not a member of infernix::serve::OpenAIChatStream::StreamedCall. Detta ar ingen tappad lane-hunk utan en API-drift: taggen tog bort faltat lane-samtalet laser. Det ar faltet som maste omankras, inte hunken.
 
     file: src/serve/openai_common.cpp
     category: fork-leg
@@ -1065,6 +1086,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 263 added / 117 deleted, -w numstat 261 / 115; raw-line inversions 418, extra kopior 244
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 946 rader, var-only-rader (rader som inte finns i bas-blobben) 237, klustrade i 24 hunken; lines: 72 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 72 av 237 = 30%; 165 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 39 lines, F->tag added 263 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 21 hunks, 11 fel av samma sort som openai_chat_http.cpp (lane-samtalet applicerades utan sina deklarationer och utan image_chat_hook-include:n). F->ours 364/35, F->tag 261/115: den djupast andrade av de tre protokollfilerna, och den dyrast atterskapade.
 
     file: src/serve/openai_responses_request.cpp
     category: fork-leg
@@ -1145,12 +1167,26 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       hjalptexten och kvisten `else if (arg == "--thinking-budget-policy")` med require_value.
       Frigoran --thinking-budget-message finns redan i basversionen av filen och ar ingen gren;
       den namns bara for att den star i samma hunks som policy-kvisten.
-      bevis:tests/test_serve_options.cpp (arity-konsistens, se manifest 1:s not om
-      serve_option_arities())
+      bevis:tests/test_serve_options.cpp, clamp-blicken "--thinking-budget-policy clamp did not
+      parse" (:754) tillsammans med "the thinking budget policy is not strict by default" (:748),
+      "--thinking-budget-policy accepted a name outside the enum" och "--thinking-budget-policy
+      is not in the arity table, so --help and parsing disagree" (de tva forsta laser
+      hjalpen, ariteten och kedjan; den sista ar arity-konsistensen, se manifest 1:s not om
+      serve_option_arities()). TESTEN AR KORD EJ, bara byggd: Task 9 kor exet (domare R2).
+      RED: .agent/upstream-check/task7-build-red-1.txt har 3 error C2039 "thinking_budget_policy:
+      is not a member of infernix::serve::ServeOptions" pa src/serve/serve_options.cpp:1483,1485,1487,
+      och .agent/upstream-check/task7-build-red-testtu.txt har 2 samma pa
+      tests/test_serve_options.cpp:747,752 (medlemskapet borttaget ur hjalpen). GRON:
+      .agent/upstream-check/task7-build-green-testtu.txt bygger test-TU:n med 0 error C, 0
+      warning C och 0 forekomster av thinking_budget_policy; den enda lanken ar LNK1181
+      infernix_serve.lib, som bild-lane-felen i samma projekt hindrar (inte clamp), och
+      .agent/upstream-check/task7-build-green-3.txt bygger infernix_engine.lib med clamp-blocken
+      i src/runtime/engine/engine_core.h (0 clamp-diagnostik i nagon log).
       bevis F->ours: raw numstat 423 added / 107 deleted, -w numstat 420 / 104; raw-line inversions 726, extra kopior 418, var-only-rader mot F 145
       bevis F->tag: raw numstat 1032 added / 162 deleted, -w numstat 1030 / 160; raw-line inversions 679, extra kopior 1020
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 1191 rader, var-only-rader (rader som inte finns i bas-blobben) 145, klustrade i 36 hunken; lines: 39 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 39 av 145 = 27%; 106 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 107 lines, F->tag added 1032 lines)
+      matning (Task 6 byggrep, clamp-leg): patchserien beholl bara image-lane-hunken (1 kept, 48 dropped), sa CLI-flaggans aritet, hjalptext och tolkning portedes for handen hit fran OurRef src/serve/serve_options.cpp:103 (ServeOptionArity for --thinking-budget-policy), :341-344 (hjalptexten) och :995-1006 (tolkningen som satter ThinkingBudgetPolicy Strict, Clamp eller Ignore, och kastar ogiltigt varde): 20 tillagda rader mot taggen. Manifest 3 namner filen som required_file for bade definition och integration av alla tre tokens.
 
     file: src/serve/serve_options.h
     category: fork-leg
@@ -1167,6 +1203,23 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 167 added / 5 deleted, -w numstat 167 / 5; raw-line inversions 0, extra kopior 166
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 187 rader, var-only-rader (rader som inte finns i bas-blobben) 41, klustrade i 4 hunken; lines: 15 ar antalet rader i var blobb som bar nagon av de 14 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 15 av 41 = 37%; 26 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 2 lines, F->tag added 167 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): raden fick 0 lane-hunks av tools/image_lane_patch_series.py, och just den forlusten ar den dyraste i bygget: 48 av pilotbyggets 145 fel gar pa att de lane-falt filen ska fora saknas i taggen (error C2039 image_artifact_path, image_family, image_prompt_enhancer_url, image_text_processor_path, image_retention_days are not a member of infernix::serve::ServeOptions) fran image_startup.cpp, image_serve_options.cpp och serve_options.cpp. Hela grenen (F->ours 75/2, F->tag 167/5, ALLTID en handunion) maste portas for handen; darfor maste denna fil sta overst i nasta ports fixlista.
+      matning (Task 7, clamp-leg): L7 avlastad - de tre raden (kommentaren och faltet) portordes
+      for handen fran OurRef src/serve/serve_options.h:142-144 och ar byte-identiska (md5
+      fa3b655737d8aad89200323ae96ffc0d for de tre raden i mal-tradet mot git show R:filen | sed -n
+      142,144p), insatta direkt efter `std::string thinking_budget_message;` i mal-tradet. Fore
+      porten saknades faltet och gav 3 error C2039 i src/serve/serve_options.cpp:1483,1485,1487 och
+      2 i tests/test_serve_options.cpp:747,752. Filen ar nu ett required anchor-par i manifest 3:s
+      kontrakt feature: clamp (deklaration for ThinkingBudgetPolicy och for
+      thinking_budget_policy, 1 forekomst vardera matta i git show R:src/serve/serve_options.h),
+      vilket grinden mater i mal-tradet mot det tal grinden sjalv mater i R: contract-target
+      feature=clamp pairs=10 pinned=10 unpinned=0 ok=10 failed=0 r-measured=10 pin-agree=10
+      pin-disagree=0. Fore fix round 1 var de tparen narvaro-only i mal-sidan (pinned=7
+      unpinned=3) och talet i does: var da ett pastaende som grinden aldrig provade mot R;
+      fix round 1 mater forvantningen vid git grep -c pa R och kraver att does:-talet stammer
+      (CONTRACT_PIN_R). Bild-blocket (image_artifact_path, image_family,
+      image_text_processor_path, image_prompt_enhancer_url, image_retention_days) star kvar
+      oporat i denna filen och agas av bild-lane-uppgiften.
 
     file: src/serve/translate.cpp
     category: fork-leg
@@ -1848,6 +1901,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 1 added / 0 deleted, -w numstat 1 / 0; raw-line inversions 0, extra kopior 1
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 20 rader, var-only-rader (rader som inte finns i bas-blobben) 5, klustrade i 1 hunken; lines: 10 ar antalet rader i var blobb som bar nagon av de 1 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 1 av 5 = 20%; 4 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 1 lines)
+      matning (Task 6 byggrep, patchserien): raden fick 0 lane-hunks av tools/image_lane_patch_series.py, sa drivaren bar inte over lane-registrationen. Den portedes for handen till port-traden fran OurRef src/CMakeLists.txt:18-20, add_subdirectory av plugins/image under INFERNIX_IMAGE, vilken ar det enda mal som skapar infernix_image_plugin.
 
     file: src/artifact/binder.cpp
     category: fork-leg
@@ -2412,6 +2466,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 13 added / 3 deleted, -w numstat 13 / 3; raw-line inversions 0, extra kopior 12
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 34 rader, var-only-rader (rader som inte finns i bas-blobben) 11, klustrade i 2 hunken; lines: 7 ar antalet rader i var blobb som bar nagon av de 4 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 7 av 11 = 64%; 4 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 4 lines, F->tag added 13 lines)
+      matning (Task 6 byggrep, patchserien): raden fick 0 lane-hunks av tools/image_lane_patch_series.py, sa lane-registrationen portedes for handen till port-traden fran OurRef src/media/CMakeLists.txt:24-33, malet infernix_media_encode som infernix_serve lankar PRIVATE via image_lane.sources.cmake. Taggen tog bort INTERFACE_INCLUDE_DIRECTORIES fran infernix_zlib (rad 19 hos oss), darfor namner encode-malet ${FFMPEG_VCPKG_TREE}/include sjalvt: det tar z.lib fran infernix_zlib men lankar ingen FFmpeg-imitation, sa zlib.h ar inte narbar genom nagon import. Anropas om vid nasta release.
 
     file: src/media/decode/decode.cpp
     category: fork-leg
@@ -2460,6 +2515,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 6 added / 4 deleted, -w numstat 6 / 4; raw-line inversions 0, extra kopior 6
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 37 rader, var-only-rader (rader som inte finns i bas-blobben) 15, klustrade i 2 hunken; lines: 4 ar antalet rader i var blobb som bar nagon av de 2 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 4 av 15 = 27%; 11 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 6 lines)
+      matning (Task 6 diagnostik, pilot-serve-2): raden fick 0 lane-hunks, och det kostar 28 fel i reference_image.cpp (C2065 rgba 20 ganger, C3861 decode_png_rgba, C2660 resize_rgba_pil_lanczos tar inte 4 argument, C2737 target_w och target_h): lane-filen refererar pixelformat- och decode-helper-deklarationerna som denna gren ska fora. F->ours 13/0, F->tag 6/4.
 
     file: src/models/CMakeLists.txt
     category: fork-owns
@@ -2472,6 +2528,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 6 added / 3 deleted, -w numstat 6 / 3; raw-line inversions 0, extra kopior 6
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 24 rader, var-only-rader (rader som inte finns i bas-blobben) 6, klustrade i 2 hunken; lines: 3 ar antalet rader i var blobb som bar nagon av de 3 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 3 av 6 = 50%; 3 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 6 lines)
+      matning (Task 6 byggrep, patchserien): bada raderna for filen, seam-raden och must-port-raden, fick 0 lane-hunks och tools/image_lane_patch_series.py skrev ingen patchfil alls for namnet, sa den andra radens hunks kan inte vara applicerade av drivaren. Lane-registrationen portedes for handen till port-traden fran OurRef src/models/CMakeLists.txt:22-24, include av qwen_image/sources.cmake under INFERNIX_IMAGE, som agar malen infernix_qwen_image och infernix_qwen_image_runtime.
 
     file: src/models/load_options.h
     category: fork-leg
@@ -2724,6 +2781,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 43 added / 5 deleted, -w numstat 43 / 5; raw-line inversions 64, extra kopior 38
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 123 rader, var-only-rader (rader som inte finns i bas-blobben) 6, klustrade i 3 hunken; lines: 2 ar antalet rader i var blobb som bar nagon av de 2 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 2 av 6 = 33%; 4 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 2 lines, F->tag added 43 lines)
+      matning (Task 6 byggrep, clamp-leg): ingen rad i manifest 1 namner filen och ingen patch skrevs, men Clamp-grenen i engine_core.h ringer output.thinking_control_suffix_size(), en metod som finns i var ref (output_session.h:92) och i noll filer i taggen (matt med grep -rl). Deklarationen portedes for handen hit: 2 tillagda rader. Hjalfilens ankare hor hemma i manifest 3, inte i manifest 1.
 
     file: src/models/qwen3_5/frontend/prepared_prompt.h
     category: fork-leg
@@ -3492,6 +3550,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 18 added / 3 deleted, -w numstat 18 / 3; raw-line inversions 0, extra kopior 18
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 57 rader, var-only-rader (rader som inte finns i bas-blobben) 16, klustrade i 2 hunken; lines: 11 ar antalet rader i var blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 11 av 16 = 69%; 5 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 1 lines, F->tag added 18 lines)
+      matning (Task 6 byggrep, patchserien): filen bar tva planrader. tools/port_lane.ps1:214 valjer patchfilen med $found[0], sa den andra raden applicerade den forsta radens patch en gang till och applicerade aldrig sin egen. Har ar det ofarligt: patch 016 och 017 ar byte-identiska (matt med cmp), och git apply --3way ar idempotent, varfor den dubbla appliceringen avslutade 0 och raden landade i applied, inte i NEEDS_MANUAL. Infernix_image_ops-blocket finns i port-traden.
 
     file: src/ops/attn_input_proj/bf16/bf16_attn_input_plan.cpp
     category: fork-leg
@@ -9850,6 +9909,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 48 added / 2 deleted, -w numstat 48 / 2; raw-line inversions 39, extra kopior 46
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 78 rader, var-only-rader (rader som inte finns i bas-blobben) 8, klustrade i 2 hunken; lines: 3 ar antalet rader i var blobb som bar nagon av de 3 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 3 av 8 = 38%; 5 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 48 lines)
+      matning (Task 6 byggrep, patchserien): raden fick 0 lane-hunks av tools/image_lane_patch_series.py, sa drivaren bar inte over nagon lane-registration for denna fil. Den portedes for handen till port-traden fran OurRef CMakeLists.txt:21-26, option INFERNIX_IMAGE "Build the image lane" ON, vilken ar den enda deklarationen av grinden; utan den ar alla andra lane-block dode koder och bygget blir gront utan lane. Byggda med denna rad aktiv: pilot-serve-1.
 
     file: cmake/Dependencies.cmake
     category: fork-adds
@@ -16306,8 +16366,10 @@ indexet men inte i OurRef: uppstromsmerge-innehall, inte var gren):
   - model-cards/Qwen3.8-27B-NVIDIA-NVFP4-QAD-Infernix-Exact/README.md :: index-only, upstream content
   - model-cards/Qwen3.8-Flash-Next-NVIDIA-NVFP4-QAD-Dense8-Infernix/README.md :: index-only, upstream content
   - model-cards/Qwen3.8-Flash-Next-NVIDIA-NVFP4-QAD-Infernix/README.md :: index-only, upstream content
-  - src/models/inkling2/frontend/output_session.cpp :: index-only, upstream content
-  - src/models/inkling2/frontend/output_session.h :: index-only, upstream content
+  - src/models/inkling2/frontend/output_session.cpp :: index-only-posten omgjord till
+    klassificeringspost i `## Urval`s stycke "Sex klassificeringar fran Task 6" (fix round 2)
+  - src/models/inkling2/frontend/output_session.h :: index-only-posten omgjord till
+    klassificeringspost i `## Urval`s stycke "Sex klassificeringar fran Task 6" (fix round 2)
   - src/models/qwen4/expert_offload.h :: index-only, upstream content
   - src/models/qwen4/load.cpp :: index-only, upstream content
   - src/models/qwen4/load.h :: index-only, upstream content
@@ -16342,6 +16404,34 @@ uppstroms (`uppstroms a8_subset_projection finns INTE hos oss`), sa den ar en
 korrekt beskrivning av basens innehall, inte pastanden att grenen ar var.
 Kand-prosan ar filtrerad mot bas-blobben (C3_DROP + filter_prose); 84 av 101 handrader
 har kvar sin handprosa, resten tar den F-anchrade aganderadstexten.
+
+
+Sex klassificeringar fran Task 6 (fix round 2, I7-revert)
+
+De sex filerna kan inte vara `file:`-rader i det har manifestet, och det ar ingen dom over
+deras klassificering utan en grans av vad manifestet ar: det agar "grenar i uppstromsagda
+filer", och en `file:`-rad for en fork-kategori mas i arbetstradet
+(`tools/check_image_seams.py:1509-1519`, `our_file_text(repo_root, our_path)` ar det enda
+narvarotestet). All sex filerna ar antingen tagg-skapade (saknas pa F OCH pa var ref, sa de
+ar franvarande i en ren utcheckning av var ref) eller tagg-raderade (franvarande i port-
+tradet). En rad skulle darfor vara permanent rod pa minst ena sidan och sonda den
+kontrollen som Task 5-9 mater baslinjen sin mot (en ren utcheckning av b42fd2a07,
+`VERDICT: OK`, exit 0). Koordinatorens beslut 2026-12-14: ingen rad foreran en kategori
+med en `bucket:`-knuten narvaroregel finns (Task 7, intradesvillkor (vi)); tills videre
+lever klassificeringerna har, som prose, och grinden tvingar dem inte.
+
+  - src/text/tokenizer.h :: bucket HISTORY_UNRESOLVED :: tagg-skapad, saknas pa F och pa var ref b42fd2a07; F->tag 211 added / 0 deleted; arbetstradets fil ar ordagrant tag-blobben (211 rader, namespace infernix::text), var-only-rader 0, vi har ingen rad i den. Rack-in-post: lane nar filen for att plugins/image/families/qwen_image_2_1_tower.cpp tar `#include "text/tokenizer.h"` och anvander ft::Tokenizer och ft::TokenizerResources (`namespace ft = text`), vilket ar fixen for byggrepens familj A (17 C2039 for Tokenizer/TokenizerResources i infernix::models::qwen3_5::frontend). Ingen `lines:`/`residue:`-forvantan kan ges: hela filen ar basens text och varje ny tagg skriver om den.
+  - src/text/tokenizer.cpp :: bucket HISTORY_UNRESOLVED :: tagg-skapad, saknas pa F och pa var ref; F->tag 1190 added / 0 deleted; arbetstradets fil ar ordagrant tag-blobben (1190 rader), var-only-rader 0. Samma rack-in-post som for .h-kolonnen ovan (TokenizerResources 1, TokenizerPipeline 14, added_tokens 24, kQwenSplitPattern 2 traffar i arbetstradets fil).
+  - src/models/qwen3_5/frontend/tokenizer.h :: bucket BOTH_SIDES_MODIFIED :: F->ours 7 added / 0 deleted, F->tag 0 added / 167 deleted, R->tag 0/174; filen finns pa F och i var gren (174 rader) men taggen RADERADE den och ersatte den med src/text/tokenizer.h. Basens led har ingen fil att kopiera, sa var innehall maste porta till den nya adressen: det ar Task 7-9:s uppgift, och var antagande om den gamla adressen ar grunden till familj A. Ingen `lines:`/`residue:`-forvantan kan ges: det finns ingen bas-blobb att raka mot.
+  - src/models/qwen3_5/frontend/tokenizer.cpp :: bucket BOTH_SIDES_MODIFIED :: F->ours 27 added / 2 deleted, F->tag 0 added / 1000 deleted, R->tag 0/1025; raderad av taggen, ersatt av src/text/tokenizer.cpp; samma regel som for .h-kolonnen ovan.
+  - src/models/inkling2/frontend/output_session.h :: bucket HISTORY_UNRESOLVED :: tagg-skapad (F->tag 177 added / 0 deleted; saknas pa F och pa var ref; den finns i donorns INDEX, en uppstromsmerge, vilket ar varfor den tidigare staar som index-only-post i `## Urval`). Arbetstradets fil har 179 rader: tag-blobben plus 2 rader som Task 6 skrev (kommentaren om de kanoniska thinking-close-tokenen och deklarationen `[[nodiscard]] std::uint32_t thinking_control_suffix_size() const noexcept;` pa rad 146). Ankaret ar fork-only for den har filen: 0 traffar i tag-blobben (`git grep -c --fixed-strings thinking_control_suffix_size windows-2026.12.11 -- filen` exit 1).
+  - src/models/inkling2/frontend/output_session.cpp :: bucket HISTORY_UNRESOLVED :: tagg-skapad (F->tag 1014 added / 0 deleted; saknas pa F och pa var ref, finns i donorns INDEX). Arbetstradets fil har 1020 rader: tag-blobben plus 6 rader som Task 6 skrev (definitionen av thinking_control_suffix_size pa rad 895, som laser impl_->s.thinking_control->size() och ger 0U nar impl_ eller thinking_control ar nullptr). Totalt for paret: 8 tillagda rader, 0 borttagna (matt med `git diff --numstat HEAD`). Anropstallet ar INTE i den har filen: det ar clamp-blocket i src/runtime/engine/engine_core.h som ringer accessorn, och det registret star pa den filens rad i `## Kanda leg`. Accessorns ursprung ligger i src/models/qwen3_5/frontend/output_session.cpp (1 traff pa b42fd2a07), dar den skrevs forst; taggen losar clamp-blockets `output` till inkling2, vilket ar byggrepens familj B.
+
+De tva filerna i stycket om tagg-raderade tokenizerfiler ovan ar desamma som
+acceptanstest-posterna for familj A; posten har ar den gillande klassificeringen for hela
+sex filerna. Censorn i stycket ovan ar oforandrad: alla sex filerna fanns i scope forut
+(area-d.txt, conf-content-in-ours.txt, conf-moddelete.txt); det har lade till poster, inte
+nya filer i scope.
 
 ## Handlista
 
@@ -16684,6 +16774,8 @@ Tillagda: alla 41 filer i `## Manifest 3` (posten namner deras bucket, var our-o
 - src/media/decode/png_decode.cpp :: BOTH_SIDES_MODIFIED :: F->ours 124/47 och F->tag 179/136, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/media/decode/png_decode.h :: BOTH_SIDES_MODIFIED :: F->ours 13/0 och F->tag 6/4, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/CMakeLists.txt :: BOTH_SIDES_MODIFIED :: F->ours 4/0 och F->tag 6/3, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
+- src/models/inkling2/frontend/output_session.cpp :: HISTORY_UNRESOLVED :: F har ingen version av filen (taggen skapade den, F->tag 1014 added / 0 deleted) och var ref har ingen; arbetstradets fil har 1020 rader, varav 6 ar portens addition (definitionen av thinking_control_suffix_size); ingen file:-rad, av narvaroregeln i `## Urval`s fix-round-2-stycke
+- src/models/inkling2/frontend/output_session.h :: HISTORY_UNRESOLVED :: F har ingen version av filen (taggen skapade den, F->tag 177 added / 0 deleted) och var ref har ingen; arbetstradets fil har 179 rader, varav 2 ar portens addition (deklarationen av thinking_control_suffix_size); ingen file:-rad, av samma narvaroregel
 - src/models/load_options.h :: BOTH_SIDES_MODIFIED :: F->ours 45/6 och F->tag 133/9, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/config.cpp :: BOTH_SIDES_MODIFIED :: F->ours 4/0 och F->tag 111/6, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/config.h :: BOTH_SIDES_MODIFIED :: F->ours 3/0 och F->tag 126/0, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
@@ -16717,6 +16809,8 @@ Tillagda: alla 41 filer i `## Manifest 3` (posten namner deras bucket, var our-o
 - src/models/qwen3_5/frontend/reasoning_loop.cpp :: BOTH_SIDES_MODIFIED :: F->ours 136/6 och F->tag 193/11, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/frontend/reasoning_loop.h :: BOTH_SIDES_MODIFIED :: F->ours 18/4 och F->tag 63/8, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/frontend/resources.h :: BOTH_SIDES_MODIFIED :: F->ours 3/0 och F->tag 5/2, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
+- src/models/qwen3_5/frontend/tokenizer.cpp :: BOTH_SIDES_MODIFIED :: F->ours 27/2 och F->tag 0/1000, bada sidorna rorde filen efter F; taggen raderade filen (R->tag 0/1025), sa den kan inte vara en file:-rad; ersattningen ar src/text/tokenizer.cpp
+- src/models/qwen3_5/frontend/tokenizer.h :: BOTH_SIDES_MODIFIED :: F->ours 7/0 och F->tag 0/167, bada sidorna rorde filen efter F; taggen raderade filen (R->tag 0/174), sa den kan inte vara en file:-rad; ersattningen ar src/text/tokenizer.h
 - src/models/qwen3_5/frontend/tool_call_parser.cpp :: BOTH_SIDES_MODIFIED :: F->ours 642/265 och F->tag 1226/405, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/frontend/tool_call_parser.h :: BOTH_SIDES_MODIFIED :: F->ours 40/8 och F->tag 209/24, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/models/qwen3_5/frontend/tool_contract.cpp :: BOTH_SIDES_MODIFIED :: F->ours 99/5 och F->tag 362/70, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
@@ -17347,6 +17441,8 @@ Tillagda: alla 41 filer i `## Manifest 3` (posten namner deras bucket, var our-o
 - src/text/grammar.cpp :: BOTH_SIDES_MODIFIED :: F->ours 76/46 och F->tag 646/119, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/text/grammar.h :: BOTH_SIDES_MODIFIED :: F->ours 36/3 och F->tag 193/7, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/text/json_schema.cpp :: BOTH_SIDES_MODIFIED :: F->ours 5/3 och F->tag 5/3, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
+- src/text/tokenizer.cpp :: HISTORY_UNRESOLVED :: F har ingen version av filen (taggen skapade den, F->tag 1190 added / 0 deleted) och var ref har ingen; arbetstradets fil ar ordagrant tag-blobben, 1190 rader, 0 var-only-rader; rack-in-post for lane:s inkludering i plugins/image/families
+- src/text/tokenizer.h :: HISTORY_UNRESOLVED :: F har ingen version av filen (taggen skapade den, F->tag 211 added / 0 deleted) och var ref har ingen; arbetstradets fil ar ordagrant tag-blobben, 211 rader, 0 var-only-rader; rack-in-post for lane:s inkludering i plugins/image/families
 - src/text/unicode.cpp :: BOTH_SIDES_MODIFIED :: F->ours 21/0 och F->tag 54/0, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - src/text/unicode.h :: BOTH_SIDES_MODIFIED :: F->ours 6/0 och F->tag 13/0, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
 - tests/CMakeLists.txt :: BOTH_SIDES_MODIFIED :: F->ours 24/0 och F->tag 27/1, bada sidorna rorde filen efter F; ingen wholesale kopia ar safer
