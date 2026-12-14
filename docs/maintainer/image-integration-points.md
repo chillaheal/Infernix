@@ -21,6 +21,30 @@ against it:
     git -C <donor> worktree add --detach <scratch> b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
     py -3.13 -I tools/check_image_seams.py --offline --no-copy-set --manifest <abs>/docs/maintainer/image-integration-points.md,<abs>/docs/maintainer/fork-legs-in-upstream-files.md,<abs>/docs/maintainer/fork-only-files.md --upstream windows-2026.12.11 --repo-root <scratch> --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
 
+The measured output of that command, pinned so a later run is compared against it and not admired (fix
+round 1, 2026-12-14, in a detached checkout of OurRef, exit 0 over all three manifests): **this manifest
+66 rows**, `checked 108 anchors`, `must-port ok=26 missing=0`, `port-if-missing ok=5 missing=0`,
+`seam ok=17 missing=0`, `ours-only ok=18 missing=0`; **manifest 2** 1393 rows, `checked 4786 anchors`,
+`fork-leg ok=763 fork-owns ok=540 fork-adds ok=31`; **manifest 3** 458 rows, `checked 667 anchors`,
+`ours-only ok=206 missing=0 skipped=0`, `inventory : ordinary=206 exempt=248 total expected=208
+verified=206 missing=0 unexpected=0`. The exempt column is **61 `PASS exempt`**: 59 in manifest 2's
+`## Undantagna fran ankare` (the 41 the brief pinned, plus the 18 renamed-family files fix round 1 moved
+there with their T-motsvarighet) and 2 in manifest 3's (`docs/maintainer/image-integration-points.md` and
+`docs/maintainer/qwen-image-2-1-variables.md`, both `reason=ankartom`). The strict variant - `--copy-set
+docs/maintainer/image-lane.copy-set.json` in place of `--no-copy-set` - is exit 0 with **206** copy-set
+files, `18 kravda av inventariet, alla narvarande` on manifest 2's side and `13` on manifest 3's.
+
+Baseline control (the run the review used, reproduced 2026-12-14): take this manifest from the fork's
+ref instead of the working tree - `git -C <donor> show
+b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67:docs/maintainer/image-integration-points.md >
+<scratch>/image-integration-points.md`, and keep that file name, because the closure reads manifest 1's
+headings by basename - and run the same command over the three manifests. It reports 62 rows and the six
+known-absent anchors of the old shape (exit 1, in this manifest only) and the **same** numbers for the
+other two: 1393 rows / `checked 4786 anchors` / 763+540+31, 458 rows / `ours-only ok=206` /
+`ordinary=206 exempt=248 total expected=208 verified=206 missing=0 unexpected=0`, and the same 61
+`PASS exempt`. Nothing in this manifest moves the other two's verdicts, which is what makes the numbers
+above safe to pin.
+
 Companion detail, measurements and cost model (both are the basis for the numbers here):
 
 - `docs/research/2026-11-24-image-edit-port-assessment.md` - per-seam risk table, what upstream
@@ -57,8 +81,10 @@ Fixed reference points, restated so nobody re-derives them:
   `... -- src/models/qwen4/` -> the family, and the same at the fork point under the old name
   (`git ls-tree -r --name-only a93eee5608a35e4e0b14cfccceee3146f402259e -- src/models/qwen4_exp/` -> 53
   files). `git diff -M --name-status a93eee56... windows-2026.12.11 -- src/models/qwen4_exp/ src/models/qwen4/`
-  pairs 13 of them as renames (similarity 050-095) and lists 49 added / 39 deleted around that, so it is
-  a rename with heavy churn, not a removal. The consequence for this table: a row whose file is one of
+  pairs 14 of them as renames (similarity R050-R095) and lists 49 added / 39 deleted around that, so it is
+  a rename with heavy churn, not a removal. The test directory is measured the same way
+  (`git diff -M --name-status a93eee56... windows-2026.12.11 -- tests/models/qwen4_exp/
+  tests/models/qwen4/`): 9 rename pairs, R058-R096, with 55 added / 10 deleted around them. The consequence for this table: a row whose file is one of
   those carries the **fork path** in `our path:` and the **tag's path** in `upstream path:`, which is
   what the checker greps for a `must-port` anchor. A `qwen4_exp` row whose `upstream path:` still says
   `qwen4_exp` can never go green, because the tag has no such path.
@@ -107,7 +133,13 @@ Reproduce it with the vocabulary in the cheap-wins document (candidate C) before
 **The command that produces every `hunks:` and `lines:` number in this file** (Task 5; it is the same two
 conditions above, so a row is re-derivable and not a copy of a previous row):
 
-    py -3.13 -I tools/measure_lane_hunks.py <upstream-ref> [<path> ...]
+    py -3.13 -I tools/measure_lane_hunks.py <upstream-ref> [<path> ...] [tokens=<comma-list>] [upstream=<path>]
+
+For a `seam` row, `lines=` is what the checker counts, so the row's own `residue:` list must be passed
+`upstream=<path>` is the row's `upstream path:`: the file the lane lines are compared against. It is
+required for the rows this tag renamed, where one path on both sides compares our file against an absent
+upstream side and prints 24 hunks / 78 lines for `program_impl.h` where the row carries 17 / 68. Measured
+2026-12-14 with the keyword in `tools/measure_lane_hunks.py`, in a detached checkout of OurRef.
 
 For a `seam` row, `lines=` is what the checker counts, so the row's own `residue:` list must be passed
 with `tokens=<comma-list>`; for a `must-port` row the documented vocabulary is the one in the standard
@@ -123,7 +155,7 @@ checker that gates the tree is `tools/check_image_seams.py`.
 `windows-2026.12.11` from a detached checkout of OurRef `b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67`
 (`git worktree add --detach`), with the lane's lines read from the row's `our path:` at OurRef and the
 comparison set read from the row's `upstream path:` **at the tag** - the generalisation the `qwen4_exp` ->
-`qwen4` rename forces, since those two rows name two paths for one file. The 22 rows whose figure moved:
+`qwen4` rename forces, since those two rows name two paths for one file. The 23 rows whose figure moved (of the 24 rows this table carries: one of them, `program.h` 5 -> 5, is a confirmation, not a move):
 
 | Row | Category | Carried | Measured at the tag | lane lines |
 |---|---|---|---|---|
@@ -299,7 +331,7 @@ second gate moved the most, `:153` -> `:221`.
 | CAPABILITIES (and HEALTH, MODELS, ROUTES) | `src/serve/http_server.cpp`, `src/serve/http_server.h` | `plugins/image/serve/image_module.{h,cpp}`, reached through the doors in `src/serve/image_chat_hook.{h,cpp}` | `attach_image_module(module)` once at startup, then `append_image_health_fields(*this, body)`, `image_model_id_of(*this)`, `image_capabilities_of(*this)` - the `/health` fields, the advertised id and the two capability blocks are the lane's answer, read through one door each. `add_image_capabilities` and `src/serve/image_capabilities.{h,cpp}` are GONE (Task 4). |
 | MAIN_WIRING | `apps/serve/main.cpp` | `src/serve/image_startup.{h,cpp}` | `start_image_lane(server, service, options, logger)` |
 | TOOL_INJECTION | the three protocol handlers and the three response renderers | `src/serve/image_chat_hook.{h,cpp}`, a facade over `plugins/image/serve/chat_image_tool.{h,cpp}` and `plugins/image/serve/image_module.{h,cpp}` | each handler starts with its one read of its own private state, `ImageModule* const image = image_;`, and then makes only typed door calls: `inject_chat_image_tool`, `chat_image_round_needed`, `chat_image_replay_needed` (Responses only), `run_chat_image_rounds`, `chat_image_missing_url_suffix`, `chat_image_progress_note`, `chat_image_watch_progress`; the renderers add `add_chat_image_attempts` and `chat_image_tool_hidden`. There is no per-request hook object: `make_chat_image_hook` and the `ChatImageDoors` struct are GONE (Task 4), which is why the handler rows' `anchors:` name the door calls themselves |
-| BUILD | `src/serve/CMakeLists.txt`, `tests/cmake/ProductTests.cmake`, `tests/ops/tests.cmake`, `tests/models/qwen4_exp/tests.cmake` | `src/serve/image_lane.sources.cmake`, `tests/cmake/image_lane_tests.cmake`, `tests/ops/image_lane.tests.cmake`, `tests/models/qwen4_exp/image_lane_tests.cmake` | one `include(...)` per file, the same idiom upstream uses for its own `linear/tests.cmake` lists |
+| BUILD | `src/serve/CMakeLists.txt`, `tests/cmake/ProductTests.cmake`, `tests/ops/tests.cmake`, `tests/models/qwen4/tests.cmake` (the tag's registration point, included from `tests/CMakeLists.txt:11`; the fork's name at OurRef is `tests/models/qwen4_exp/tests.cmake`) | `src/serve/image_lane.sources.cmake`, `tests/cmake/image_lane_tests.cmake`, `tests/ops/image_lane.tests.cmake`, `tests/models/qwen4/image_lane_tests.cmake` (the lane's own; `tests/models/qwen4_exp/image_lane_tests.cmake` at OurRef) | one `include(...)` per file, the same idiom upstream uses for its own `linear/tests.cmake` lists |
 | PLUGIN_FLAG (WP4 knot) | `CMakeLists.txt` (the flag), `src/CMakeLists.txt` (the conditional add) | `plugins/image/CMakeLists.txt` and the whole `plugins/image/` subtree (ours-only, manifest 3's inventory) | `option(INFERNIX_IMAGE "Build the image lane" ON)` beside upstream's own `option(INFERNIX_BUILD_APPS ...)`, and `add_subdirectory(${PROJECT_SOURCE_DIR}/plugins/image ${PROJECT_BINARY_DIR}/plugins/image)` inside `if(INFERNIX_IMAGE)`. Measured at OurRef: root `:26` (the neighbour `INFERNIX_BUILD_APPS` at `:18`), `src/CMakeLists.txt:18`-`:20`. All of it is 0 files at the tag |
 | LANE_TARGETS (WP4 knot) | `src/models/CMakeLists.txt`, `src/ops/CMakeLists.txt` | `src/models/qwen_image/sources.cmake` and the four op `sources.cmake` (ours-only) | `include(qwen_image/sources.cmake)` under `if(INFERNIX_IMAGE)` (measured `:22`-`:23`), and the four DiT/VAE ops' includes under `if(INFERNIX_IMAGE)` into the lane's own `infernix_image_ops` target (measured `:48`-`:56`) - none of it inside upstream's `infernix_model_loading` or `infernix_ops` |
 
@@ -1289,8 +1321,9 @@ fork's shape of everything else in those files is not the lane's business.
       `git grep -c --fixed-strings residency_ windows-2026.12.11 -- src/models/qwen4/program/program_impl.h`
       = 133, `vram_mutex_` = 5, `kv_vmm_` = 14 - and `execution_mu_` is 0 there, which is the row's own
       known-broken claim re-verified at the tag. `hunks:` re-derived with
-      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 src/models/qwen4_exp/program/program_impl.h`
-      run in a checkout of OurRef, with the comparison set taken from the row's `upstream path:` (the tag's
+      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 src/models/qwen4_exp/program/program_impl.h
+      upstream=src/models/qwen4/program/program_impl.h` run in a checkout of OurRef - the comparison set is
+      the row's `upstream path:` (the tag's
       `src/models/qwen4/program/program_impl.h`): **17 hunks, 68 lane-carrying lines** (the row said 16 hunks /
       66 lines against the pre-rename base, so the lane's share barely moved once upstream's own copy of the
       renamed file is the thing subtracted; measured against an empty upstream side it reads 24/78, which is
@@ -1418,8 +1451,9 @@ fork's shape of everything else in those files is not the lane's business.
       src/models/qwen4/program/program.h` = 2 and `set_maintenance_waker` = 1 - the second anchor is upstream's
       own maintenance-waker name, which is what the worker-ack half of the lease attaches to, so the row now
       pins the attach point and not just the class. `hunks:` re-derived with
-      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 src/models/qwen4_exp/program/program.h`,
-      comparison set from the tag's `src/models/qwen4/program/program.h`: **5 hunks, 30 lane-carrying lines**
+      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 src/models/qwen4_exp/program/program.h
+      upstream=src/models/qwen4/program/program.h`, comparison set from the tag's copy of the same file:
+      **5 hunks, 30 lane-carrying lines**
       (the row said 5 before the rename fix too, and the earlier research scan said 4 vs 5; the figure that
       counts is this base's, and against an empty upstream side the same command reports 7/33). Manifest 3 carries the same path as an added file
       (`R: present, T: absent, F: present`), so the file's presence in the port is gated from both sides.
@@ -1435,13 +1469,17 @@ fork's shape of everything else in those files is not the lane's business.
     does: **Path corrected 2026-12-14 for the same `qwen4_exp` -> `qwen4` rename as the two rows above**
       (this file does not pair as a git rename at the default threshold - the fork's copy diverged - so the
       pairing evidence is the directory's: `git diff -M --name-status a93eee56... windows-2026.12.11 --
-      src/models/qwen4_exp/ src/models/qwen4/` pairs 13 files as renames (050-095) and lists 49 added / 39
-      deleted around them). Anchors measured at the tag in the tag's path:
+      src/models/qwen4_exp/ src/models/qwen4/` pairs 14 files as renames (R050-R095) and lists 49 added / 39
+      deleted around them; the same command over `tests/models/qwen4_exp/ tests/models/qwen4/`
+      pairs 9 files (R058-R096, 55 added / 10 deleted)). Anchors measured at the tag in the tag's path:
       `git grep -c --fixed-strings set_maintenance_waker windows-2026.12.11 --
       src/models/qwen4/program/program.cpp` = 1, `Program::` = 55. `cudaSetDevice` is 0 in the tag's file - it
       is the lane's own fix below, never an upstream anchor, which is why it is not in `anchors:`.
       `hunks:` re-derived with `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11
-      src/models/qwen4_exp/program/program.cpp`: 15 hunks, 51 lane-carrying lines (the row said 5; the earlier
+      src/models/qwen4_exp/program/program.cpp
+      upstream=src/models/qwen4/program/program.cpp`: 15 hunks, 51 lane-carrying lines - and the same 15/51
+      with the keyword dropped, because this file diverged so hard that no lane line is shared with the tag's
+      copy (the row said 5; the earlier
       research scan said 7 vs 5, and the pre-rename base is where that came from). Manifest 3 rows the path as
       an added file (`R: present, T: absent, F: present`, anchors checked at OurRef).
       Defines the lease entry points, creates the image CUDA stream (including the
@@ -1832,19 +1870,47 @@ gave, corrected to the measured positions.
 
 ### tests/models/qwen4_exp/tests.cmake
     our path: tests/models/qwen4_exp/tests.cmake
-    upstream path: tests/models/qwen4_exp/tests.cmake
+    upstream path: tests/models/qwen4/tests.cmake
     category: seam
     hunks: 1
-    anchors: image_lane_tests.cmake
+    anchors: if(INFERNIX_IMAGE), include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")
     residue: image_lane
     lines: 2
-    does: The BUILD seam for the LLM<->image coexistence suites. All seven (the yield, the interlude
-      op, the DiT forward, the full pipeline, the production route, the failure machine and the
-      admission-queue budget), with their `LIBRARIES infernix_qwen_image_runtime` links and their
-      `SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600` properties, moved verbatim
-      to the ours-only `tests/models/qwen4_exp/image_lane_tests.cmake`, reached by one
-      `include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")` at the place they used to sit.
-      The remaining `image` line in this file is upstream's own
+    does: The BUILD seam for the LLM<->image coexistence suites, and the file CMake ACTUALLY includes.
+      **The row used to name `tests/models/qwen4_exp/tests.cmake` on both sides, which is the fork's
+      retired path: at the tag the registration point is `tests/models/qwen4/tests.cmake`, carried here
+      as `upstream path:` (the heading keeps the fork's path because the checker requires the heading to
+      equal `our path:`, and a `seam` row is measured in OUR tree - the same shape the six renamed
+      `must-port` rows use). At the tag (491 lines,
+      `infernix_add_test` 27 times, `CMAKE_CURRENT_LIST_DIR` 58 times), reached from
+      `tests/CMakeLists.txt:11` = `include(models/qwen4/tests.cmake)` (measured with
+      `git show windows-2026.12.11:tests/CMakeLists.txt | grep -n "include(models"` -> lines 9, 10, 11
+      for inkling2, qwen3_5 and qwen4). The tag has NO `tests/models/qwen4_exp/` directory at all
+      (`git ls-tree -r --name-only windows-2026.12.11 -- tests/models/qwen4_exp/` -> 0 files, and 64
+      files under `tests/models/qwen4/`), so a row pinned to the retired path reads `not present in the
+      working tree` after Tasks 6-9, and the cheapest way to make it green - creating the fork-era
+      `tests/models/qwen4_exp/tests.cmake` - produces a file nothing includes, which leaves the lane's
+      seven `_real` image suites unregistered in ctest. That is the loss this row now prevents.
+      `our path:` stays the fork's path because a `seam` row is checked against OUR tree (the checker
+      greps `anchors:` there), and at OurRef the file is
+      `tests/models/qwen4_exp/tests.cmake` (184 lines): the gated block is the comment at `:92`-`:95`,
+      `if(INFERNIX_IMAGE)` at `:96`, `include("${CMAKE_CURRENT_LIST_DIR}/image_lane_tests.cmake")` at
+      `:97` and `endif()` at `:98` (the two anchors measured 1 hit each in that file, `image_lane` 2
+      hits, which is the `residue:`/`lines: 2` pair). At the tag `INFERNIX_IMAGE` and `image_lane_tests`
+      are 0 hits in the registration file - the gate and the include are both ours, added below upstream's
+      own
+      `infernix_add_real_group(...)` entries at the end of the file.
+      WHERE THE SUITES LIVE AFTER THE PORT (say it before someone invents it): the lane owns the suite
+      list and the suites, in a lane-owned file included by upstream's registration point -
+      `tests/models/qwen4/image_lane_tests.cmake`, included from `tests/models/qwen4/tests.cmake`. At
+      OurRef the same file is `tests/models/qwen4_exp/image_lane_tests.cmake` (the lane's own, manifest
+      3 rows it as FORK_ONLY: absent at F and at T); the copy set carries it under the fork's name, so
+      the rename of the lane's own file is part of the copy-set regeneration, not of this row. All seven
+      (the yield, the interlude op, the DiT forward, the full pipeline, the production route, the failure
+      machine and the admission-queue budget), with their `LIBRARIES infernix_qwen_image_runtime` links
+      and their `SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600` properties, moved
+      verbatim there - re-add ONLY the gated include in the registration file, never a copy of the suite
+      list. The remaining `image` line in this file is upstream's own
       `test_prefix_state_image.cpp` (chat-vision prefix cache) - upstream-owned, do not port our copy
       over it.
 
@@ -1924,8 +1990,9 @@ gave, corrected to the measured positions.
       `git grep -c --fixed-strings test_expert_cap windows-2026.12.11 -- tests/models/qwen4/test_memory_plan.cpp`
       = 2, `HostMemoryDemand` = 17. At the old path both read 0, which is why this row showed as a warning
       before the fix; with the tag's path the premise it pins is checkable again. `hunks:` re-derived with
-      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 tests/models/qwen4_exp/test_memory_plan.cpp`:
-      10 hunks, 21 lane-carrying lines (the row said 1, measured against the pre-rename base, where upstream's
+      `py -3.13 -I tools/measure_lane_hunks.py windows-2026.12.11 tests/models/qwen4_exp/test_memory_plan.cpp
+      upstream=tests/models/qwen4/test_memory_plan.cpp`: 10 hunks, 21 lane-carrying lines, and the same 10/21
+      one-path (no lane line is shared with the tag's copy; the row said 1, measured against the pre-rename base, where upstream's
       own copy of this test carried most of the same lines). Manifest 3 rows the path as an added file
       (`R: present, T: absent, F: present`, anchors checked at OurRef), so the test cannot leave the port
       silently.
@@ -1957,7 +2024,7 @@ checker anchors; each is a re-derivation the port must do by hand:
 |---|---|---|
 | `execution_mu_` | `program_impl.h` lease body | **removed** - must map onto upstream's current lock (only `vram_mutex_` remains: 5 hits in the tag's `src/models/qwen4/program/program_impl.h`, used at `:4229`, `:4252`, `:4270`, `:4963` and declared at `:7976`; `execution_mu_` = 0 hits in the same file, and 11 hits in our `program_impl.h`) |
 | `construct_qwen4_exp` | `src/runtime/engine/engine.cpp` (this row's old anchor) | ours-only name - 0 files at the tag. Upstream's constructor is `construct_qwen4` (2 hits in the tag's `engine.cpp`, 1 at OurRef), which is what the row anchors on now |
-| the paths `src/models/qwen4_exp/**` and `tests/models/qwen4_exp/**` | the four `qwen4_exp` rows in "Engine runtime and the VRAM lease", and this file's headings for them | **not a removal, a rename**: upstream carries the family at `src/models/qwen4/` and `tests/models/qwen4/` (0 files under either `qwen4_exp` path at the tag; 13 files rename-paired from the fork point, similarity 050-095). Those rows keep the fork path in `our path:` and the tag's path in `upstream path:`, because a `must-port` anchor is grepped at `upstream path:` in the tag - the only way any of them can go green |
+| the paths `src/models/qwen4_exp/**` and `tests/models/qwen4_exp/**` | the four `qwen4_exp` rows in "Engine runtime and the VRAM lease", and this file's headings for them | **not a removal, a rename**: upstream carries the family at `src/models/qwen4/` and `tests/models/qwen4/` (0 files under either `qwen4_exp` path at the tag; 14 files rename-paired in `src/models/qwen4_exp/` and 9 in `tests/models/qwen4_exp/` from the fork point, similarity R050-R095 and R058-R096). Those rows keep the fork path in `our path:` and the tag's path in `upstream path:`, because a `must-port` anchor is grepped at `upstream path:` in the tag - the only way any of them can go green |
 | `request_interlude_preempt`, `wake_llm_worker`, `drain_llm_frontier`, `interlude_preempt_outstanding` | `engine_core.h`, `program.{h,cpp}` | never existed - re-anchor to `worker_loop` / `set_maintenance_waker` / the preemption victim path |
 | `supports_image_interlude`, `run_image_interlude`, `probe_image_yield`, `ImageYieldProbe`, `ImageInterludeContext`, `begin_image_quiesce`, `expert_pool_frozen_by_lease` | `engine.h`, `types.h`, the whole lease | ours-only |
 | `make_capabilities_json`, `/v1/capabilities`, `/v1/images`, `handle_image_artifact`, `openai_images` | `http_server.*` | ours-only - upstream's only "capabilities" text is the unrelated `ChatTemplateCaps` |
