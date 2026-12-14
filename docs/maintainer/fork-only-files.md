@@ -4732,8 +4732,8 @@ upa. Formatet ar husstil fran manifest 2 (`sokvag :: kod :: bevis`).
 - tests/ops/dirty_shared_memory.h :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256 01457e16491f7d7068536fbc972b0a9b007570e15e92066fbe83ea9723faae21 (matt av git show R:tests/ops/dirty_shared_memory.h); copy-set: nej (copy-set ar filer som inte finns uppstroms)
 - tools/artifact/codecs/__init__.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: present; SHA-256 fa499b142f8588842f8f16d752bab384f0c0ab9a7871d20bc677ff03e05f43d8 (matt av git show R:tools/artifact/codecs/__init__.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
 - tools/artifact/codecs/ggml_tables.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256 15522303f04fbdca505c0ae1aeccde1c2e237ffd5c333a5015f572a48546afa0 (matt av git show R:tools/artifact/codecs/ggml_tables.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
-- tools/quality/__init__.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256  (matt av git show R:tools/quality/__init__.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
-- tools/quality/shadow/__init__.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256  (matt av git show R:tools/quality/shadow/__init__.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
+- tools/quality/__init__.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (matt av git show R:tools/quality/__init__.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
+- tools/quality/shadow/__init__.py :: MANIFEST2_ANKARTOM :: R: present, T: present, F: absent; SHA-256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (matt av git show R:tools/quality/shadow/__init__.py); copy-set: nej (copy-set ar filer som inte finns uppstroms)
 
 ## Featurekontrakt
 
