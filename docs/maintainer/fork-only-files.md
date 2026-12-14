@@ -28,9 +28,17 @@ merge pa 1676 filer):
   git diff --diff-filter=A --name-only T R                 = 456 tillagda filer (matt)
   git ls-tree -r --name-only R                             = 3111 filer
   git ls-tree -r --name-only T                             = 3615 filer
-  manifest 1: `### <path>`-sektioner                       = 63 unika (matt 2026-12-14, efter att lane-seam-raden for tests.cmake flyttade till taggens sokvag)
-  varav filer som ocksa ar tillagda                        = 21 (matt: snittet manifest 1-headings x tillagda listan; varav COVERED_BY_MANIFEST_1 18, KEEP_OURS_IN_MANIFEST_2 3, SUPERSEDED_BY_CURRENT_IMPLEMENTATION 0, ingen egen post 0)
-  varav filer som finns i T (uppstroms agda, ej tillagda)  = 39
+  manifest 1: `### <path>`-sektioner                       = 63 unika (matt 2026-12-14: 66 `### `-rader i manifest 1, varav tre sokvag ar dubbla - apps/serve/main.cpp, src/models/CMakeLists.txt, src/ops/CMakeLists.txt - alltsa 63 unika; samma definition som grindens heading_paths(): en rad som borjar med '### ', strippad)
+  varav filer som ocksa ar tillagda                        = 22 (matt 2026-12-14, kommandot nedan; grinden skriver samma tal ut som 'manifest 1-tackning=22' i varje korning - se .agent/upstream-check/t4r_gate_all.txt, t4r_gate_strict.txt och t4r_gate_noflag.txt; varav COVERED_BY_MANIFEST_1 18, KEEP_OURS_IN_MANIFEST_2 4, DUPLICATE_OF 0, ingen egen post 0)
+  varav filer som finns i T (uppstroms agda, ej tillagda)  = 38 (matt 2026-12-14: manifest 1-headings som finns i taggens trad men inte i den tillagda listan. Det tidigare vardet 39 var ett kvarlamnat tal fran 61-rubrikseran: 21 + 39 blev aldrig 63)
+  varav filer som varken ar tillagda eller finns i T       = 3 (matt 2026-12-14; 22 + 38 + 3 = 63, sa varje rubrik har en plats i kraften och inget huvud lamnas oklassificerat)
+  de 3 sistnanda, med matt forklaring                      = src/models/qwen3_5/frontend/tokenizer.cpp och src/models/qwen4_exp/program/program.h finns i R men tas fran den tillagda listan av renamelparning (matt: git diff --name-status -M T R ger R077 fran src/text/tokenizer.cpp respektive R056 fran src/models/qwen4/program/program.h); den tredje, src/models/qwen4_exp/program/elastic_kv.cpp, finns inte pa nagon av de tre ref:erna (matt med git cat-file -e: nej pa F, nej pa T, nej pa R) och ar en port-if-missing-rad mot taggens src/models/qwen4/program/elastic_kv.cpp, vilket radens egen does: redan sager
+  de 4 KEEP_OURS-posterna av de 22                         = src/models/qwen4_exp/program/program.cpp, src/models/qwen4_exp/program/program_impl.h, tests/models/qwen4_exp/test_memory_plan.cpp, tests/models/qwen4_exp/tests.cmake (matt: av 18 KEEP_OURS-poster i `## Undantagna filer` ar det bara dessa 4 som ocksa ar en manifest 1-rubrik; de andra 14 har ingen rubrik och tas ur inventariet som undantag, inte som tackning)
+  kommandon for siffrorna ovan                             = kor i port-arbetsgrenen (den delar objektbas med donor), M1 = manifest 1 och M3 = denna fil; HEAD = grep '^### ' M1 | sed 's/^### //; s/[[:space:]]*$//; s/\r$//' | sort -u; ADD = git diff --diff-filter=A --name-only T R | sed 's/\r$//' | sort -u; TREE = git ls-tree -r --name-only T | sed 's/\r$//' | sort -u
+    comm -12 <(ADD) <(HEAD) | wc -l                          = 22 (matt)
+    comm -12 <(TREE) <(HEAD) | comm -23 - <(ADD) | wc -l     = 38 (matt)
+    comm -23 <(HEAD) <(cat <(TREE) <(ADD) | sort -u) | wc -l = 3 (matt)
+    for KOD i SPIKE_EXPERIMENTAL DESIGN_DOC COVERED_BY_MANIFEST_1 KEEP_OURS_IN_MANIFEST_2 DUPLICATE_OF RESEARCH_NOTE: grep -c "^    reason: $KOD$" M3 = 175 / 31 / 18 / 18 / 1 / 5 (matt; de sex koderna ar sammantaget 248 = antalet poster i `## Undantagna filer`, och `## Undantagna fran ankare` bar ANKARTOM, sa grepen ar exakt per sektion)
 
 Klassificering per kod (sluten mangd, en post per sokvag, inga wildcard-poster):
 
@@ -38,12 +46,12 @@ Klassificering per kod (sluten mangd, en post per sokvag, inga wildcard-poster):
   DESIGN_DOC                           31
   COVERED_BY_MANIFEST_1                18
   KEEP_OURS_IN_MANIFEST_2              18
-  SUPERSEDED_BY_CURRENT_IMPLEMENTATION 1
+  DUPLICATE_OF                         1
   RESEARCH_NOTE                        5
 
 Redovisning (matt av detta skript, ej asiktat):
 
-  rader (206) + undantag (248) + ankare-undantag (2) = 456 (tillagda: 456). Flyttade 2026-12-14: 15 rader ur slakten blev undantag med bucket (14 KEEP_OURS_IN_MANIFEST_2, 1 SUPERSEDED_BY_CURRENT_IMPLEMENTATION), 4 filer redan undantagna bytte bara anledning
+  rader (206) + undantag (248) + ankare-undantag (2) = 456 (tillagda: 456). Flyttade 2026-12-14: 15 rader ur slakten blev undantag med bucket (14 KEEP_OURS_IN_MANIFEST_2, 1 DUPLICATE_OF), 4 filer redan undantagna bytte bara anledning
   parvisa snitt: rader x undantag = 0, rader x ankare-undantag = 0, undantag x ankare-undantag = 0 (dubletter i filen: 0)
   union = den tillagda listan: ja (symmetrisk differens 0)
 
@@ -533,6 +541,7 @@ inventariet ur grinden.
       F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
       storlek 30311 bytes, 480 rader, SHA-256 ddaabf198cfbdf80
       bucket HISTORY_UNRESOLVED, paralet namns av en manniska: taggen har src/runtime/engine/qwen4_instance.cpp (1637 tillagda rader mot F), git parerar det INTE som rename (inte heller med --find-renames=30%), sa kopplingen ar ett manniskt beslut i avvantan pa porten, inte ett matt namnbyte
+      follow-matta etal for just det namnsatta paralet (matt 2026-12-14 med git diff --numstat -M10% F T -- src/runtime/engine/qwen4_exp_instance.cpp src/runtime/engine/qwen4_instance.cpp): 1424 tillagda rader, 155 borttagna, parad som R010; vid -M50% och -M30% parar git dem INTE (da star var fil som D och basens som A), sa etalen starkar namnbeslutet utan att gora det till ett matt namnbyte - kopplingen ar alltjamt ett manniskt beslut i avvantan pa porten
       bevis: F->ours 214/102, F->tag 0/368, R: present, T: absent for orden src/runtime/engine/qwen4_exp_instance.cpp
 
     file: src/runtime/engine/qwen4_exp_instance.h
@@ -548,7 +557,8 @@ inventariet ur grinden.
       ovriga referenser fran R: docs/research/2026-11-24-image-edit-port-assessment.md, src/runtime/engine/engine.cpp, src/runtime/engine/qwen4_exp_instance.cpp
       F-kontroll: fanns pa F (a93eee5608a3) - uppstroms har tagit bort filen efter F, raden ar inte fork-only i historisk mening
       storlek 1750 bytes, 51 rader, SHA-256 08a3ceb133f4c2e7
-      bucket HISTORY_UNRESOLVED, paralet namns av en manniska: taggen har src/runtime/engine/qwen4_instance.h (1637 tillagda rader mot F), git parerar det INTE som rename (inte heller med --find-renames=30%), sa kopplingen ar ett manniskt beslut i avvantan pa porten, inte ett matt namnbyte
+      bucket HISTORY_UNRESOLVED, paralet namns av en manniska: taggen har src/runtime/engine/qwen4_instance.h (83 tillagda rader mot F), git parerar det INTE som rename (inte heller med --find-renames=30%), sa kopplingen ar ett manniskt beslut i avvantan pa porten, inte ett matt namnbyte
+      follow-matta etal for just det namnsatta paralet (matt 2026-12-14 med git diff --numstat -M10% F T -- src/runtime/engine/qwen4_exp_instance.h src/runtime/engine/qwen4_instance.h): 52 tillagda rader, 19 borttagna, parad som R016; vid -M50% och -M30% parar git dem INTE (da star var fil som D och basens som A), sa etalen starkar namnbeslutet utan att gora det till ett matt namnbyte - kopplingen ar alltjamt ett manniskt beslut i avvantan pa porten
       bevis: F->ours 2/1, F->tag 0/50, R: present, T: absent for orden src/runtime/engine/qwen4_exp_instance.h
 
 
@@ -4893,11 +4903,13 @@ Antal poster: 233.
 
     file: src/models/qwen4_exp/program/prefix/persist.cpp
     category: ours-only
-    reason: SUPERSEDED_BY_CURRENT_IMPLEMENTATION
+    reason: DUPLICATE_OF
     does: uppstroms agd fil under forlaggets retired namn; flyttad ur inventariets rader 2026-12-14 (raden var `category: ours-only`, which a renamed upstream file is not)
       F: present :: F->ours -/- :: F->tag 0/415 :: T-motsvarighet src/models/qwen4/program/prefix/persist.cpp :: git parerar den inte som rename (<50%); namnbytet foljer slakten
       SHA-256 av git show R:src/models/qwen4_exp/program/prefix/persist.cpp = fe4c13489187872cb297409aea84cff305618df4155a457ec5995f9331cb94ec
       posten som ager filen: manifest 2 `## Uteslutna filer (basversionen tas)` (basversionen tas, ingen keep-ours)
+      kodval DUPLICATE_OF, matt 2026-12-14: filen pa var sokvag ar en kopia av en fil uppstroms ager under sitt eget namn, inte en implementering vi sprungit ifran - den rordes aldrig efter forkpunkten (git diff --numstat F R -- den sokvagen ger tom utskrift, alltsa 0/0; F->tag 0/415), och basens version tas av manifest 2
+      dubbletten ar namn- och aganderattsvis, inte bytevis: var fil i R har 415 rader och SHA-256 fe4c13489187872cb297409aea84cff305618df4155a457ec5995f9331cb94ec, taggens src/models/qwen4/program/prefix/persist.cpp har 102 rader och SHA-256 bb67d2914e89f94a291f1244ee3102169e0113dde932e48fe0ca460917bb2522 (bada matta av git show), sa SUPERSEDED_BY_CURRENT_IMPLEMENTATION vore en paastand om en egen implementation som grenen aldrig har haft
 
 
 ## Undantagna fran ankare

@@ -19659,5 +19659,5 @@ ar inte buckets.
 - tools/streaming_http/__init__.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
 - tools/streaming_http/sse.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
 - tools/upgrade_ninfer_v2_to_v3.py :: UPSTREAM_ONLY :: our-only-rader 0 :: F->ours 0/0 :: F->tag 0/0
-- src/models/qwen4_exp/program/prefix/persist.cpp :: UPSTREAM_ONLY :: our-only-rader 304 :: F->ours 0/0 :: F->tag 0/415 :: T-motsvarighet src/models/qwen4/program/prefix/persist.cpp (namnbyte qwen4_exp->qwen4; grenen rorde aldrig filen, sa basens version galler)
+- src/models/qwen4_exp/program/prefix/persist.cpp :: UPSTREAM_ONLY :: our-only-rader 304 :: F->ours 0/0 :: F->tag 0/415 :: T-motsvarighet src/models/qwen4/program/prefix/persist.cpp (namnbyte qwen4_exp->qwen4; grenen rorde aldrig filen, sa basens version galler; manifest 3-posten for var sokvag klassificeras DUPLICATE_OF - namn- och aganderattsvis dubblet av basens fil, inte bytevis: 415 rader mot basens 102)
 
