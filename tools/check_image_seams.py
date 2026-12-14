@@ -12,11 +12,15 @@ no build directory, no CMake cache, no compiled artifact, no network, and it wri
 It is safe to run while the serve and the PE worker are up; it touches neither :8888 nor any
 process.
 
-Categories, as defined in the manifest:
+Categories, as defined in the manifest. A category states WHOSE text the row is, and that
+decides which ref its anchors are measured in - it is not a strength setting:
 
     must-port        image semantics are impossible without the hunk -> a missing anchor FAILS
     port-if-missing  loseable convenience (a comment, a reason bit, a premise test) -> WARN only
-    ours-only        no upstream counterpart, pure re-add -> SKIPPED (only a build can check it)
+    ours-only        a file the fork owns outright: present at --ours, ABSENT at --upstream,
+                     every anchor measured path-scoped at --ours. A row that fails any of the
+                     three FAILS. It used to be skipped unconditionally, which made a green
+                     manifest 3 a check of row syntax only (measured: 2 rows -> skipped=2, 0).
     seam             an upstream-owned file the lane touches ONLY through its typed seam calls.
                      Its anchors are checked against OUR working tree (the seam call survived),
                      and its `residue:` tokens are counted in that same file against `lines:`
@@ -34,13 +38,18 @@ Categories, as defined in the manifest:
 
 Exit codes:
 
-    0  every must-port anchor present and every seam intact (port-if-missing may still have warned)
+    0  every must-port anchor present, every seam intact, the inventory closed and every
+       contract satisfied (port-if-missing may still have warned)
     1  a must-port anchor is missing ("<path> <anchor> MISSING"), a seam row is broken (its
-       typed call left the file, or lane text other than the seam calls appeared in it), or a
+       typed call left the file, or lane text other than the seam calls appeared in it), a
        fork row is broken (its leg text left the working-tree file, its file is absent, or the
-       measured residue/lines gate drifted)
-    2  the manifest is unreadable or unparsable, the ref cannot be resolved, or the run was
-       given no manifest to check (an empty --manifest set is a silent skip of the gate)
+       measured residue/lines gate drifted), an ours-only row's ownership claim does not hold
+       at the refs, an anchor is missing at --ours, the inventory does not close, an exempt
+       SHA-256 is stale, a contract is unmet, a required source is in neither the copy set nor
+       upstream, an exemption carries `UNRESOLVED`, or the copy set is missing a required file
+    2  the manifest is unreadable or unparsable, a row has no anchors, an exemption reason is
+       not in the closed set, a path is inventoried twice, a ref cannot be resolved, or the run
+       was given no manifest to check (an empty --manifest set is a silent skip of the gate)
 
 Manifest format (the checker and the document are coupled; a row that does not parse is an
 error, not a silent skip, so that a typo in the table cannot quietly turn a real port break
@@ -70,8 +79,42 @@ A `seam` row additionally carries, at the same four-space key indentation:
         lines: <int>                        how many lines of ours may contain any of them
 
 An `ours-only` row may carry `companions: <path>, <path>, ...` naming the headers that travel with the
-source it documents. `tools/port_lane.ps1` copies `our path` plus its companions; the checker itself
-still skips ours-only rows.
+source it documents. `tools/port_lane.ps1` copies `our path` plus its companions.
+
+Manifest 3 (docs/maintainer/fork-only-files.md) is the fork's own inventory: every file the port
+adds relative to the upstream ref. Its rows are `category: ours-only`, so a green run is a claim
+about the inventory, not about the table, and this checker verifies it against the two refs:
+
+    ## Undantagna filer            one entry per excluded path, `file:` + `reason: <KOD>`
+    ## Undantagna fran ankare      paths no anchor can pin, `file:` + `reason:` + `sha256:` +
+                                   `copy-set:`; the SHA-256 is of `git show <ours>:<path>`
+    ## Featurekontrakt             `feature:` + `required_files:` + `required anchors:` +
+                                   `required target:`, derived from OUR ref, never from the
+                                   rows of the manifest that states them (a contract generated
+                                   from the rows it audits proves nothing)
+
+Checks added for that inventory, all on refs (never on a working-tree copy):
+
+  1. an `ours-only` row exists at --ours, is absent at --upstream, and every anchor occurs in
+     `git grep -c --fixed-strings <anchor> <ours> -- <path>`; `anchors:` empty is a defect (2)
+  2. inventory equality: `git diff --diff-filter=A --name-only <upstream> <ours>` minus
+     (manifest 1 `### ` coverage union `## Undantagna filer`) must equal the rows union
+     `## Undantagna fran ankare`. Duplicates (2), omissions and extras (1). The run prints
+     ordinary/exempt/total expected/verified/missing/unexpected.
+  3. every `## Undantagna fran ankare` path exists at --ours, is absent at --upstream, its
+     SHA-256 matches `git show <ours>:<path>`, and it is a member of the copy set
+  4. every feature contract: required_files within (rows union the upstream tree), each anchor
+     path-scoped at --ours, and required target present in CMake's generated project metadata -
+     with no metadata the check prints SKIP and a reason, it never accepts silently
+  5. dependency closure: a row that is a build input (a source, header or CMake file) must be
+     in the copy set or in the upstream tree. What static analysis cannot decide (Python
+     imports, runtime-loaded plugins, arbitrary scripts) is printed as UNCHECKED with a count,
+     never as a pass.
+
+`## Undantagna filer` reason codes are a closed set: an unknown code is a structural defect (2),
+and `UNRESOLVED` fails the run (1) - a file nobody could classify is exactly the file a port
+loses. The positive classes `REQUIRED_BUILD_SUPPORT` and `REQUIRED_TEST_SUPPORT` are not
+exemptions: a builder or a test fixture belongs to the delivery.
 
 `lines:` is the count this file's lane-carrying lines had when the seam was landed. The checker
 prints every matching line, so a drift is visible and not just counted; it does not need an
@@ -96,8 +139,10 @@ once - there is nothing to trust in the rest of the set after that.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -114,6 +159,46 @@ SEAM_EXTRA_KEYS = ("residue", "lines")
 # Every key the parser recognises at four-space indentation; anything else there is a defect.
 RECOGNIZED_KEYS = set(REQUIRED_KEYS) | set(FORK_REQUIRED_KEYS) | {"file", "does", "companions"} \
     | set(SEAM_EXTRA_KEYS)
+
+# --- manifest 3: the fork's own inventory, checked on refs ------------------------------
+# The sections are named by their '## ' heading, normalised (lowercase, punctuation dropped).
+# A row in one of them is NOT a category row: it is an inventory entry with its own keys,
+# which is why the keys live per section and the category checks are skipped for them.
+EXEMPT_FILE_SECTION = "undantagna filer"
+ANCHOR_EXEMPT_SECTION = "undantagna fran ankare"
+CONTRACT_SECTION = "featurekontrakt"
+INVENTORY_SECTIONS = (EXEMPT_FILE_SECTION, ANCHOR_EXEMPT_SECTION, CONTRACT_SECTION)
+SECTION_KEYS = {
+    EXEMPT_FILE_SECTION: {"reason"},
+    ANCHOR_EXEMPT_SECTION: {"reason", "sha256", "copy-set"},
+    CONTRACT_SECTION: {"feature", "required_files", "required anchors", "required target"},
+}
+SECTION_REQUIRED = {
+    EXEMPT_FILE_SECTION: ("file", "reason", "does"),
+    ANCHOR_EXEMPT_SECTION: ("file", "reason", "sha256", "copy-set"),
+    CONTRACT_SECTION: ("feature", "required_files", "required target"),
+}
+# The closed set from the port plan. An unknown code is a structural defect (2), so a
+# classification cannot be invented on the spot; UNRESOLVED fails the run (1), so an
+# unclassified file is never green.
+EXEMPT_REASONS = ("SPIKE_EXPERIMENTAL",
+                  "SUPERSEDED_BY_CURRENT_IMPLEMENTATION",
+                  "DESIGN_DOC",
+                  "RESEARCH_NOTE",
+                  "GENERATED_REPRODUCIBLE",
+                  "BUILD_ARTIFACT",
+                  "COVERED_BY_MANIFEST_1",
+                  "DUPLICATE_OF",
+                  "OUT_OF_SCOPE_TOOLING",
+                  "SUPERSEDED_FIXTURE",
+                  "UNRESOLVED")
+# Not exemptions: a builder or a test fixture travels with the delivery.
+POSITIVE_CLASSES = ("REQUIRED_BUILD_SUPPORT", "REQUIRED_TEST_SUPPORT")
+# A build input: the port must physically carry it, so it has to be in the copy set or
+# already upstream. Everything else (Python, plugins, scripts) is UNCHECKED, not passed.
+BUILD_INPUT_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".h", ".hh", ".hpp",
+                        ".inl", ".cmake")
+BUILD_INPUT_NAMES = ("cmakelists.txt",)
 
 EXIT_OK = 0
 EXIT_MISSING_ANCHOR = 1
@@ -164,19 +249,26 @@ def parse_manifest(path):
     current = None          # dict of keys for the section being read
     current_line = 0
     last_key = None
+    md_section = ""         # the current '## ' heading, normalised; decides the legal keys
 
     def flush():
         if current is None:
             return
-        rows.append({"heading": heading, "line": current_line, "keys": dict(current)})
+        rows.append({"heading": heading, "line": current_line, "keys": dict(current),
+                     "section": md_section})
         # The manifest also documents the anchors by prose; a section always ends cleanly.
+
+    def allowed_keys():
+        """Keys legal at four spaces HERE: the row keys everywhere, plus the inventory
+        section's own keys. An unknown key at four spaces stays a structural defect."""
+        return RECOGNIZED_KEYS | SECTION_KEYS.get(md_section, set())
 
     def key_of(line):
         """The recognised key of a four-space key line, or None."""
         if not (line.startswith("    ") and not line.startswith("     ") and ":" in line[4:]):
             return None
         key = line[4:].partition(":")[0].strip().lower()
-        return key if key in RECOGNIZED_KEYS else None
+        return key if key in allowed_keys() else None
 
     def start_section(number):
         nonlocal current, last_key, heading, current_line
@@ -196,6 +288,7 @@ def parse_manifest(path):
             current = None
             last_key = None
             heading = None
+            md_section = normalise_section(line.lstrip("#").strip())
             continue
         if current is None:
             # A port manifest keys its rows by 'file:' without a '### ' heading; such a key
@@ -220,7 +313,7 @@ def parse_manifest(path):
             if ":" in body:
                 key, _, value = body.partition(":")
                 key = key.strip().lower()
-                if key in RECOGNIZED_KEYS:
+                if key in allowed_keys():
                     if key in ("file", "our path") and current.get(key):
                         # A second row begins without a heading: close the one being read.
                         flush()
@@ -244,12 +337,58 @@ def parse_manifest(path):
         fail("no '### <path>' seam sections and no 'file:' rows found in %s - the manifest "
              "has been rewritten out from under the checker" % path)
 
+    def validate_inventory_row(row, row_id):
+        """An entry of manifest 3's inventory sections: its own keys, its own closed sets.
+
+        These rows carry no category: they state an exclusion, an anchor exemption, or a
+        feature contract, and each of those has a shape the gate can check mechanically.
+        """
+        local = []
+        keys = row["keys"]
+        section = row["section"]
+        for key in SECTION_REQUIRED[section]:
+            if not keys.get(key):
+                local.append("%s:%d: entry '%s' in '%s' is missing %s:"
+                             % (path, row["line"], row_id, section, key))
+        if local:
+            return local
+        if section == EXEMPT_FILE_SECTION:
+            code = keys["reason"].strip().split()[0].upper()
+            if code not in EXEMPT_REASONS:
+                local.append("%s:%d: entry '%s' has reason code %r, which is not in the "
+                             "closed set (%s) - a classification cannot be invented here"
+                             % (path, row["line"], row_id, keys["reason"],
+                                ", ".join(EXEMPT_REASONS)))
+            if code in POSITIVE_CLASSES:
+                local.append("%s:%d: entry '%s' uses %s, which is a positive class, not an "
+                             "exemption: a builder or a test fixture travels with the delivery"
+                             % (path, row["line"], row_id, code))
+        if section == ANCHOR_EXEMPT_SECTION:
+            sha = keys["sha256"].strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                local.append("%s:%d: entry '%s' has sha256 %r, which is not 64 hex "
+                             "characters - the exempt list is pinned by hash, not by name"
+                             % (path, row["line"], row_id, keys["sha256"]))
+            if keys["copy-set"].strip().lower() not in ("ja", "nej", "yes", "no"):
+                local.append("%s:%d: entry '%s' has copy-set %r, expected ja/nej"
+                             % (path, row["line"], row_id, keys["copy-set"]))
+        if section == CONTRACT_SECTION:
+            for entry in split_list(keys["required anchors"], ";"):
+                if "::" not in entry:
+                    local.append("%s:%d: contract '%s' anchor entry %r is not "
+                                 "'<path>::<token>' - an anchor without a path is checked "
+                                 "nowhere" % (path, row["line"], row_id, entry))
+        return local
+
     for row in rows:
         keys = row["keys"]
         category = keys.get("category", "").strip().lower()
         is_fork = category in FORK_CATEGORIES
         row_id = row["heading"] or keys.get("our path") or keys.get("file") or (
             "(row at line %d)" % row["line"])
+        if row.get("section") in INVENTORY_SECTIONS:
+            problems.extend(validate_inventory_row(row, row_id))
+            continue
         required = list(FORK_REQUIRED_KEYS) if is_fork else ["category", "hunks", "anchors"]
         missing = [key for key in required if not keys.get(key)]
         if not is_fork and not keys.get("file") \
@@ -294,7 +433,7 @@ def parse_manifest(path):
                 problems.append("%s:%d: section '%s' has non-integer lines %r"
                                 % (path, row["line"], row_id, has_lines))
         anchors = split_anchors(keys.get("anchors", ""))
-        if (category == "must-port" or is_fork) and not anchors:
+        if (category in ("must-port", "ours-only") or is_fork) and not anchors:
             problems.append("%s:%d: %s section '%s' has no anchors - the checker cannot "
                             "verify it; name the upstream symbol it hangs off"
                             % (path, row["line"], category, row_id))
@@ -309,6 +448,11 @@ def parse_manifest(path):
 def split_anchors(text):
     """anchors: a, b, c -> ['a', 'b', 'c'] with empty entries dropped."""
     return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def split_list(text, sep):
+    """A list carried on one key line, split on `sep`, empties dropped."""
+    return [item.strip() for item in text.split(sep) if item.strip()]
 
 
 def our_file_text(repo_root, path):
@@ -360,6 +504,107 @@ def anchor_present(repo_root, ref, path, anchor):
     return None, (err.strip() or ("git grep exited %d" % code))
 
 
+def run_git_bytes(args, cwd):
+    """Byte-exact git output, for hashing a blob. Same argv discipline as run_git."""
+    proc = subprocess.run(["git"] + args, cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def ref_file_exists(repo_root, ref, path):
+    """(present, error) - does <path> exist as a blob in <ref>'s tree?
+
+    `git ls-tree -r --name-only <ref> -- <path>` is the primitive, not
+    `git cat-file -e <ref>:<path>`: the latter exits 128 with "exists on disk, but not in
+    '<ref>'" for a path the ref does not carry, which reads as a broken ref and would
+    escalate the very absence an `ours-only` row depends on. ls-tree answers 0 with empty
+    output for 'absent' and a non-zero status only for a genuinely unusable ref.
+    """
+    code, out, err = run_git(["ls-tree", "-r", "--name-only", ref, "--", path],
+                             cwd=repo_root)
+    if code != 0:
+        return None, (err.strip() or "git ls-tree exited %d" % code)
+    return bool(out.strip()), ""
+
+
+def ref_blob_sha256(repo_root, ref, path):
+    """(hex, error) of the blob at <ref>:<path>."""
+    code, data, err = run_git_bytes(["show", "%s:%s" % (ref, path)], cwd=repo_root)
+    if code != 0:
+        return None, (err.strip() or "git show exited %d" % code)
+    return hashlib.sha256(data).hexdigest(), ""
+
+
+def ref_tree_paths(repo_root, ref):
+    """Every path in the ref's tree (`git ls-tree -r --name-only <ref>`)."""
+    code, out, err = run_git(["ls-tree", "-r", "--name-only", ref], cwd=repo_root)
+    if code != 0:
+        return None, (err.strip() or "git ls-tree exited %d" % code)
+    return set(ln.strip() for ln in out.splitlines() if ln.strip()), ""
+
+
+def added_paths(repo_root, t_ref, r_ref):
+    """Paths the port ADDS between the two refs.
+
+    The command is the one the plan pins as the definition of the inventory, verbatim:
+    `git diff --diff-filter=A --name-only <T> <R>`. It is not decorated. Adding
+    `--no-renames` reads as a small tightening and is not one: measured on this tree it
+    moves the inventory from 456 files to 515, because rename pairing hides 59 paths that
+    the plain diff counts as additions. A gate that silently widens the set it audits is
+    the drift this whole task exists to prevent, so the definition stays the plan's.
+    """
+    code, out, err = run_git(["diff", "--diff-filter=A", "--name-only", t_ref, r_ref],
+                             cwd=repo_root)
+    if code != 0:
+        return None, (err.strip() or "git diff exited %d" % code)
+    return set(ln.strip() for ln in out.splitlines() if ln.strip()), ""
+
+
+def heading_paths(manifest_paths):
+    """The '### <path>' headings of a manifest set: manifest 1's coverage of the tree."""
+    paths = set()
+    for mp in manifest_paths:
+        try:
+            with open(mp, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("### "):
+                        paths.add(line[4:].strip())
+        except OSError:
+            continue
+    return paths
+
+
+def normalise_section(text):
+    return re.sub(r"[^a-z0-9 ]+", "", text.lower()).strip()
+
+
+def generated_target_present(repo_root, build_dir, target):
+    """(found, metadata_seen) - is `target` named in CMake's generated project metadata?
+
+    metadata_seen is False when there is no configured build dir at all: the caller then
+    prints SKIP with a reason instead of accepting the target silently.
+    """
+    build = build_dir if os.path.isabs(build_dir) else os.path.join(repo_root, build_dir)
+    if not os.path.isdir(build):
+        return False, False
+    suffixes = (".vcxproj", ".ninja", ".make", ".targets", ".sln")
+    seen = 0
+    for root, dirs, files in os.walk(build):
+        dirs[:] = [d for d in dirs if d not in (".git", "CMakeFiles")]
+        for fn in files:
+            if fn.endswith(suffixes):
+                seen += 1
+                if fn.split(".")[0].lower() == target.lower():
+                    return True, True
+            elif fn.endswith(".txt") and "autogen" not in root:
+                low = fn.lower()
+                if target.lower() in low and low.endswith((".json", ".txt")):
+                    return True, True
+        if seen > 20000:
+            break
+    return False, seen > 0
+
+
 def run_copy_set_gate(repo_root, copy_set, build_dir, upstream):
     """Verify the ours-only copy set a port carries: every listed file exists, and (when this checkout
     is configured) the list still matches what CMake's generated projects say the lane needs."""
@@ -389,6 +634,12 @@ def run_copy_set_gate(repo_root, copy_set, build_dir, upstream):
         print("copy set   : SKIP re-derivation (no configured build dir at %s)" % build_dir)
         return True
     tool = os.path.join(repo_root, "tools", "image_lane_copy_set.py")
+    if not os.path.isfile(tool):
+        # Re-deriving needs the generator. Without it the comparison cannot run: say so,
+        # the way the missing build dir is said so. A missing tool is not a copy-set fault,
+        # and reporting it as one would fail a gate for the shape of the checkout.
+        print("copy set   : SKIP re-derivation (no generator at %s)" % tool)
+        return True
     res = subprocess.run([sys.executable, "-I", tool, "--repo", repo_root, "--upstream", upstream,
                           "--check", "--build-dir", build, "--quiet"],
                          capture_output=True, text=True, encoding="utf-8")
@@ -401,8 +652,252 @@ def run_copy_set_gate(repo_root, copy_set, build_dir, upstream):
     return True
 
 
+def norm_path(text):
+    return (text or "").strip().replace("\\", "/").lstrip("./").strip("/")
+
+
+def load_copy_set(repo_root, copy_set):
+    """(doc, path, problem) for the copy-set JSON, without the re-derivation step."""
+    if not copy_set:
+        return None, None, None
+    path = copy_set if os.path.isabs(copy_set) else os.path.join(repo_root, copy_set)
+    if not os.path.isfile(path):
+        return None, path, ("the copy set %s does not exist - regenerate it with "
+                            "tools/image_lane_copy_set.py --write-json" % copy_set)
+    with open(path, encoding="utf-8") as handle:
+        try:
+            doc = json.load(handle)
+        except ValueError as exc:
+            return None, path, "the copy set %s is not valid JSON (%s)" % (copy_set, exc)
+    return doc, path, None
+
+
+def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, build_dir,
+                       manifest_set, verified_rows):
+    """Verify manifest 3's inventory claims against the two refs. -> (failures, defects, errors)
+
+    Manifest 1 and manifest 2 carry none of these sections, so for them this returns
+    ([], [], []) and the run behaves exactly as before: the gate widened, it did not move.
+    """
+    failures, defects, errors = [], [], []
+    inv_rows = [r for r in rows
+                if r.get("section") not in INVENTORY_SECTIONS
+                and (r["keys"].get("file") or r["keys"].get("our path"))]
+    exempt_rows = [r for r in rows if r.get("section") == EXEMPT_FILE_SECTION]
+    anchor_rows = [r for r in rows if r.get("section") == ANCHOR_EXEMPT_SECTION]
+    contracts = [r for r in rows if r.get("section") == CONTRACT_SECTION]
+    if not (exempt_rows or anchor_rows or contracts):
+        return failures, defects, errors
+
+    added, err = added_paths(repo_root, upstream_sha, ours_sha)
+    if added is None:
+        return failures, defects + ["the added-file list of %s..%s is unreadable: %s"
+                                    % (upstream_sha[:12], ours_sha[:12], err)], errors
+    t_tree, err = ref_tree_paths(repo_root, upstream_sha)
+    if t_tree is None:
+        return failures, defects + ["the upstream tree is unreadable: %s" % err], errors
+    m1 = heading_paths(manifest_set)
+
+    row_paths = [norm_path(r["keys"].get("file") or r["keys"].get("our path"))
+                 for r in inv_rows]
+    exempt_paths = [norm_path(r["keys"].get("file")) for r in exempt_rows]
+    anchor_paths = [norm_path(r["keys"].get("file")) for r in anchor_rows]
+
+    # A path the inventory states twice is a defect, not a judgement call: which entry the
+    # port honours is undefined, and the sum check can be satisfied by either.
+    first = {}
+    for tag, plist in (("rad", row_paths), ("undantag", exempt_paths),
+                       ("ankare-undantag", anchor_paths)):
+        for p in plist:
+            if not p:
+                continue
+            if p in first:
+                defects.append("%s: upptagen som bade %s och %s - ett filnamn far sta i exakt "
+                               "en inventariesektion" % (p, first[p], tag))
+            else:
+                first[p] = tag
+
+    expected = set(added) - (m1 | set(exempt_paths))
+    declared = set(p for p in row_paths if p) | set(p for p in anchor_paths if p)
+    missing = sorted(expected - declared)
+    unexpected = sorted(declared - expected)
+
+    print("inventory  : ordinary=%d exempt=%d total expected=%d verified=%d "
+          "missing=%d unexpected=%d"
+          % (len(row_paths), len(exempt_paths), len(expected), verified_rows,
+             len(missing), len(unexpected)))
+    print("             (tillagda(T..R)=%d, manifest 1-tackning=%d, egna undantag=%d)"
+          % (len(added), len(m1 & set(added)), len(set(exempt_paths) & set(added))))
+    for p in missing:
+        failures.append("INVENTORY_MISSING: %s ar en tillagd fil som varken ar en rad, ett "
+                        "undantag, ett ankare-undantag eller tackt av manifest 1 - porten "
+                        "tappar den" % p)
+        print("MISSING   inventory       %s" % p)
+    for p in unexpected:
+        failures.append("INVENTORY_UNEXPECTED: %s finns i inventariet men inte i "
+                        "git diff --diff-filter=A %s..%s - raden namner en fil som inte ar "
+                        "en av vara tillagda filer"
+                        % (p, upstream_sha[:12], ours_sha[:12]))
+        print("UNEXPECTED inventory      %s" % p)
+
+    for r in exempt_rows:
+        code = r["keys"]["reason"].strip().split()[0].upper()
+        if code == "UNRESOLVED":
+            failures.append("UNRESOLVED: %s har ingen defensbar klassificering annu - ett "
+                            "groent manifest 3 far inte goma en fil ingen klassificerat"
+                            % norm_path(r["keys"].get("file")))
+
+    # --- ## Undantagna fran ankare: pinned by hash, and it has to travel ----------------
+    cs_doc, cs_path, cs_problem = load_copy_set(repo_root, copy_set)
+    cs_files = set(norm_path(f) for f in (cs_doc.get("files") if cs_doc else [])) \
+        if cs_doc else set()
+    for r in anchor_rows:
+        p = norm_path(r["keys"].get("file"))
+        want_sha = r["keys"].get("sha256", "").strip().lower()
+        claims = r["keys"].get("copy-set", "").strip().lower() in ("ja", "yes")
+        present, err = ref_file_exists(repo_root, ours_sha, p)
+        if present is None:
+            errors.append("cat-file failed for %s at %s: %s" % (p, ours_sha[:12], err))
+            continue
+        if not present:
+            failures.append("EXEMPT_GONE: %s star i `## Undantagna fran ankare` men finns "
+                            "inte i %s" % (p, ours_sha[:12]))
+            continue
+        in_t, err = ref_file_exists(repo_root, upstream_sha, p)
+        if in_t is None:
+            errors.append("cat-file failed for %s at %s: %s" % (p, upstream_sha[:12], err))
+        elif in_t:
+            failures.append("EXEMPT_NOTOURS: %s finns i uppstromsrefen %s - ett ankare-undantag "
+                            "ar ett pastand om en fork-only-fil, och den ar det inte" %
+                            (p, upstream_sha[:12]))
+        got_sha, err = ref_blob_sha256(repo_root, ours_sha, p)
+        if got_sha is None:
+            errors.append("git show failed for %s at %s: %s" % (p, ours_sha[:12], err))
+        elif got_sha != want_sha:
+            failures.append("EXEMPT_SHA: %s har SHA-256 %s i %s, manifestet uppger %s - "
+                            "filens innehall har andrats sedan undantaget skrivits"
+                            % (p, got_sha[:12], ours_sha[:12], want_sha[:12]))
+        if p in added and p not in cs_files:
+            failures.append("EXEMPT_NOT_COPIED: %s ar en tillagd fil som inte bar en ankare, "
+                            "sa copy-set ar enda sattet den far med over - den star inte i %s"
+                            % (p, cs_path or copy_set))
+        elif claims and p not in cs_files:
+            failures.append("EXEMPT_NOT_COPIED: %s pastar copy-set: ja men star inte i %s"
+                            % (p, cs_path or copy_set))
+        elif not claims and p in cs_files:
+            failures.append("EXEMPT_COPIED: %s pastar copy-set: nej men star i %s - faltet "
+                            "beskriver inte vad porten faktiskt bar med sig"
+                            % (p, cs_path or copy_set))
+        if not failures or failures[-1].startswith("EXEMPT"):
+            print("PASS    exempt          %-46s sha256=%s" % (p, (got_sha or "?")[:12]))
+
+    # --- ## Featurekontrakt: stated from our ref, never from the rows --------------------
+    rowset = set(p for p in row_paths if p)
+    # A contract may name any path the port's own inventories account for - a row, an
+    # exemption, an anchor exemption - plus anything upstream owns. Forbidding manifest 1's
+    # seams here would force a contract to leave out exactly the integration points that
+    # make the feature run, and an integration point is what a contract is for.
+    inventoried = rowset | set(p for p in exempt_paths if p) | set(p for p in anchor_paths if p)
+    for r in contracts:
+        feature = r["keys"]["feature"].strip()
+        req_files = [norm_path(f) for f in split_list(r["keys"].get("required_files", ""), ",")]
+        if not req_files:
+            defects.append("contract '%s': required_files is empty - a contract that names no "
+                           "file obliges nothing" % feature)
+            continue
+        for f in req_files:
+            if f not in inventoried and f not in t_tree:
+                failures.append("CONTRACT_FILE: feature '%s' kraver %s, som inte ar en rad "
+                                "eller ett undantag i inventariet och inte finns i "
+                                "uppstromsrefen %s"
+                                % (feature, f, upstream_sha[:12]))
+        for entry in split_list(r["keys"].get("required anchors", ""), ";"):
+            path_part, _, tok_part = entry.partition("::")
+            f = norm_path(path_part)
+            for tok in split_anchors(tok_part):
+                present, detail = anchor_present(repo_root, ours_sha, f, tok)
+                if present is None:
+                    errors.append("git grep failed for contract anchor %r in %s: %s"
+                                  % (tok, f, detail))
+                elif not present:
+                    failures.append("CONTRACT_ANCHOR: feature '%s':s ankare %r finns inte i "
+                                    "%s vid %s - kontraktet ar inte uppfyllt"
+                                    % (feature, tok, f, ours_sha[:12]))
+        target = r["keys"].get("required target", "").strip()
+        found, seen = generated_target_present(repo_root, build_dir, target)
+        if not seen:
+            print("SKIP    target          feature=%-12s target=%s (no generated CMake "
+                  "metadata under %s - the target is NOT accepted, it is unverified)"
+                  % (feature, target, build_dir))
+        elif not found:
+            failures.append("CONTRACT_TARGET: feature '%s' kraver target %s, som inte finns i "
+                            "genererad CMake-metadata under %s"
+                            % (feature, target, build_dir))
+        else:
+            print("PASS    target          feature=%-12s target=%s" % (feature, target))
+
+    # --- copy-set completeness: the old step only proved listed files exist --------------
+    # The subject is the files the closure can actually demand travel with the port: the
+    # anchor exemptions (control 3: they carry no anchor, the copy set is the only thing
+    # that moves them), the companions a row names, and the required files of a feature
+    # contract - "for inkluderade targets". The copy set is the LANE's list; manifest 3's
+    # rows are the wider copy list a port driver reads, so a row outside the copy set is
+    # counted UNCHECKED below, never silently passed and never failed here.
+    if cs_doc is not None:
+        required_here = set(anchor_paths)
+        required_here |= set(norm_path(c) for r in inv_rows for c in
+                             split_list(r["keys"].get("companions", ""), ","))
+        for r in contracts:
+            required_here |= set(norm_path(f) for f in
+                                 split_list(r["keys"].get("required_files", ""), ","))
+        need = {p for p in required_here if p and p in added}
+        absent = sorted(need - cs_files)
+        for p in absent:
+            failures.append("COPYSET_INCOMPLETE: %s kravs av inventariet men saknas i `files` "
+                            "i %s - en for liten copy-set har tidigare garit igenom"
+                            % (p, cs_path or copy_set))
+        if not absent:
+            print("copy set   : %d file(s), %d kravda av inventariet, alla narvarande"
+                  % (len(cs_files), len(need)))
+
+    # --- dependency closure: a build input of an included target must travel -------------
+    closed = 0
+    unchecked = 0
+    contract_files = set()
+    for r in contracts:
+        contract_files |= set(norm_path(f) for f in
+                              split_list(r["keys"].get("required_files", ""), ","))
+    for r in inv_rows:
+        p = norm_path(r["keys"].get("file") or r["keys"].get("our path"))
+        low = p.lower()
+        is_build_input = low.endswith(BUILD_INPUT_SUFFIXES) or \
+            low.rsplit("/", 1)[-1] in BUILD_INPUT_NAMES
+        if not is_build_input:
+            unchecked += 1
+            continue
+        if p in contract_files:
+            if p in added and p not in cs_files and p not in t_tree:
+                failures.append("DEPENDENCY_GONE: %s ar en byggfil som ett featurekontrakt "
+                                "kraver, och den varken finns i copy-set eller i "
+                                "uppstromsrefen - en build av porten faller pa den" % p)
+            else:
+                closed += 1
+        else:
+            # Outside the contracts the gate has no target metadata for: a Python import, a
+            # runtime-loaded plugin, a spike script, a source the lane does not reach. The
+            # brief forbids reporting these as a pass, so they are counted and named.
+            unchecked += 1
+    print("dependencies: %d build input(s) stangda mot copy-set/T, UNCHECKED %d "
+          "(Python-imports, runtime-laddade plugins, godtyckliga skript, kallor utanfor "
+          "kontrakten - avgors inte av statisk analys, aldrig rapporterade som pass)"
+          % (closed, unchecked))
+
+    return failures, defects, errors
+
+
 def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warnings,
-                         copy_set, no_copy_set, build_dir, emit_plan):
+                         copy_set, no_copy_set, build_dir, emit_plan, ours="HEAD",
+                         manifest_set=None):
     """Check one manifest end to end and print its report; return the exit code.
 
     `strict_warnings` is accepted for interface stability with the CLI; a missing
@@ -431,8 +926,30 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         if code != 0 or not resolved:
             fail("ref %r still unresolved after a best-effort fetch" % upstream)
 
+    # The same resolution for OUR ref: an ours-only row is a claim about two refs, and an
+    # unresolved --ours would read as 'the file is absent' and fail every row spuriously.
+    def resolve_ref(name):
+        code, out, err = run_git(["rev-parse", "--verify", "--quiet", name + "^{commit}"],
+                                 cwd=repo_root)
+        if code == 0 and out.strip():
+            return out.strip(), ""
+        if offline:
+            fail("ref %r is not present locally and --offline forbids fetching" % name)
+        sys.stderr.write("note: ref %r unresolved, attempting one best-effort fetch\n" % name)
+        run_git(["fetch", "--no-tags", "--quiet", "origin"], cwd=repo_root)
+        code, out, _ = run_git(["rev-parse", "--verify", "--quiet", name + "^{commit}"],
+                               cwd=repo_root)
+        if code == 0 and out.strip():
+            return out.strip(), ""
+        return None, "ref %r unresolved" % name
+
+    resolved_ours, why = resolve_ref(ours)
+    if resolved_ours is None:
+        fail("%s - every ours-only row would read as an absent file" % why)
+
     print("manifest : %s" % os.path.relpath(manifest, repo_root).replace("\\", "/"))
     print("upstream : %s -> %s" % (upstream, resolved[:12]))
+    print("ours     : %s -> %s" % (ours, resolved_ours[:12]))
     print("repo     : %s" % repo_root)
     print("network  : %s" % ("forbidden (--offline)" if offline else "best-effort fetch allowed"))
     print("rows     : %d" % len(rows))
@@ -469,9 +986,14 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
     warnings = []
     errors = []
     total_anchors = 0
+    ours_only_verified = 0
 
     for row in rows:
         keys = row["keys"]
+        if row.get("section") in INVENTORY_SECTIONS:
+            # An inventory entry (an exemption, an anchor exemption, a contract): it carries
+            # no category, and run_inventory_gate is what checks it against the refs.
+            continue
         category = keys["category"].strip().lower()
         # A 'file:' row (the port manifests) names one path used for both sides; the image
         # manifest keeps its explicit our/upstream pair.
@@ -481,9 +1003,55 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         anchors = split_anchors(keys.get("anchors", ""))
 
         if category == "ours-only":
-            counts["ours-only"]["skipped"] += 1
-            print("SKIP    ours-only       %-46s hunks=%-4s no upstream counterpart"
-                  % (our_path, hunks))
+            # The row claims the file is OURS. Three facts make that a checkable claim, all
+            # read from refs: it exists at --ours, it is absent at --upstream, and every
+            # anchor occurs in the file at --ours. This branch used to print SKIP for all
+            # three, which is why a green manifest 3 only proved the table parsed.
+            present, err = ref_file_exists(repo_root, resolved_ours, our_path)
+            if present is None:
+                errors.append("git cat-file failed for %s at %s: %s"
+                              % (our_path, ours, err))
+                counts["ours-only"]["missing"] += 1
+                continue
+            if not present:
+                counts["ours-only"]["missing"] += 1
+                failures.append("%s: not present at %s - an ours-only row names a file the "
+                                "fork does not have" % (our_path, ours))
+                print("BROKEN  ours-only       %-46s file absent at %s" % (our_path, ours))
+                continue
+            in_t, err = ref_file_exists(repo_root, upstream, our_path)
+            if in_t is None:
+                errors.append("git cat-file failed for %s at %s: %s"
+                              % (our_path, upstream, err))
+                counts["ours-only"]["missing"] += 1
+                continue
+            if in_t:
+                counts["ours-only"]["missing"] += 1
+                failures.append("%s: present at %s - the row is not ours-only, upstream owns "
+                                "this file and the port must not carry it as its own"
+                                % (our_path, upstream))
+                print("BROKEN  ours-only       %-46s present at upstream %s"
+                      % (our_path, upstream[:12]))
+                continue
+            row_missing = []
+            for anchor in anchors:
+                total_anchors += 1
+                present_a, detail = anchor_present(repo_root, resolved_ours, our_path, anchor)
+                if present_a is None:
+                    errors.append("git grep failed for anchor %r in %s: %s"
+                                  % (anchor, our_path, detail))
+                elif not present_a:
+                    row_missing.append(anchor)
+            if not row_missing:
+                counts["ours-only"]["pass"] += 1
+                ours_only_verified += 1
+                print("PASS    ours-only       %-46s hunks=%-4s anchors=%d (at %s)"
+                      % (our_path, hunks, len(anchors), ours))
+            else:
+                counts["ours-only"]["missing"] += 1
+                for anchor in row_missing:
+                    failures.append("%s %s MISSING at %s" % (our_path, anchor, ours))
+                    print("MISSING ours-only       %-46s anchor=%s" % (our_path, anchor))
             continue
 
         if category == "seam":
@@ -583,6 +1151,23 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         print("  %-15s ok=%d missing=%d skipped=%d"
               % (category, stat["pass"], stat["missing"], stat["skipped"]))
 
+    # Manifest 3's inventory: the rows above proved each row's own claim, this proves the
+    # set of rows is the whole inventory. A row-by-row gate over an inventory nobody closed
+    # is a list, which is exactly what the old skip made it.
+    print()
+    inv_failures, inv_defects, inv_errors = run_inventory_gate(
+        repo_root, rows, upstream_sha=resolved, ours_sha=resolved_ours, copy_set=copy_set,
+        build_dir=build_dir, manifest_set=(manifest_set or [manifest]),
+        verified_rows=ours_only_verified)
+    failures.extend(inv_failures)
+    errors.extend(inv_errors)
+    if inv_defects:
+        for defect in inv_defects:
+            sys.stderr.write("SEAMS_MANIFEST_DEFECT: %s\n" % defect)
+        fail("%d inventory defect(s) in the manifest - a path may be inventoried once, a "
+             "reason code must be in the closed set, a contract must name its files"
+             % len(inv_defects))
+
     if errors:
         print()
         for error in errors:
@@ -629,8 +1214,14 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
 
 def check_manifest(manifest, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_root=None,
                    strict_warnings=False, copy_set=None, no_copy_set=False,
-                   build_dir="build-windows", emit_plan=None):
+                   build_dir="build-windows", emit_plan=None, ours="HEAD",
+                   manifest_set=None):
     """Check one manifest and return its exit code; never raises SystemExit.
+
+    `upstream` is the release tag the port is measured against, `ours` the ref the fork's
+    own text is measured in: an `ours-only` row is a claim about both, so it needs both.
+    `manifest_set` is the whole set being gated, which manifest 3's inventory closure reads
+    the manifest 1 '### ' coverage out of.
 
     fail() reports manifest/ref-level problems by raising SystemExit(2); that becomes a
     return value here so a multi-manifest run can decide what to do with it.
@@ -639,14 +1230,15 @@ def check_manifest(manifest, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_r
         return _run_single_manifest(manifest, offline=offline, upstream=upstream,
                                     repo_root=repo_root, strict_warnings=strict_warnings,
                                     copy_set=copy_set, no_copy_set=no_copy_set,
-                                    build_dir=build_dir, emit_plan=emit_plan)
+                                    build_dir=build_dir, emit_plan=emit_plan, ours=ours,
+                                    manifest_set=manifest_set)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_MANIFEST_UNUSABLE
 
 
 def check_manifest_paths(paths, *, offline=False, upstream=DEFAULT_UPSTREAM, repo_root=None,
                          strict_warnings=False, copy_set=None, no_copy_set=False,
-                         build_dir="build-windows", emit_plan=None):
+                         build_dir="build-windows", emit_plan=None, ours="HEAD"):
     """Check every manifest as ONE gate and return the highest exit code over the set
     (a missing anchor, 1, wins over 0). An unusable manifest (2) stops the run at once:
     with a manifest the checker cannot read there is nothing left to trust in the set.
@@ -666,7 +1258,7 @@ def check_manifest_paths(paths, *, offline=False, upstream=DEFAULT_UPSTREAM, rep
         code = check_manifest(path, offline=offline, upstream=upstream, repo_root=repo_root,
                               strict_warnings=strict_warnings, copy_set=copy_set,
                               no_copy_set=no_copy_set, build_dir=build_dir,
-                              emit_plan=emit_plan)
+                              emit_plan=emit_plan, ours=ours, manifest_set=list(paths))
         if code == EXIT_MANIFEST_UNUSABLE:
             return EXIT_MANIFEST_UNUSABLE
         worst = max(worst, code)
@@ -685,6 +1277,10 @@ def main(argv=None):
                              "(default: %s)" % DEFAULT_MANIFEST)
     parser.add_argument("--upstream", default=DEFAULT_UPSTREAM,
                         help="upstream ref to check anchors against (default: %(default)s)")
+    parser.add_argument("--ours", default="HEAD", metavar="REF",
+                        help="the ref the fork's own side is measured in: an `ours-only` "
+                             "row must exist here and be absent at --upstream, and its "
+                             "anchors are grepped here (default: %(default)s)")
     parser.add_argument("--offline", action="store_true",
                         help="use already-fetched refs only; never touch the network")
     parser.add_argument("--repo-root", default=None,

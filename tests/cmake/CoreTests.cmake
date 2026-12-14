@@ -165,6 +165,13 @@ add_test(NAME infernix_cuda_stack_tool_test
 
 add_test(NAME infernix_port_manifest_set_tool_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/port/test_check_manifest_set.py)
+
+# Manifest 3 is a contract, not a list: an ours-only row is checked on the refs (present at
+# --ours, absent at --upstream, every anchor measured path-scoped), the inventory has to
+# close against git diff --diff-filter=A, anchor exemptions are pinned by SHA-256 and by
+# copy-set membership, and a feature contract names real files, anchors and a target.
+add_test(NAME infernix_port_ours_only_gate_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/port/test_ours_only_gate.py)
 # Register spills and local arrays: no kernel of the server may use more per-thread stack or local
 # memory, or hold more local stores and loads (SASS STL, LDL) in its code, than
 # the platform's list records (tools/cuda_stack/cuda_stack_allowlist.json on Windows,
