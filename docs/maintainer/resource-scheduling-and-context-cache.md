@@ -163,7 +163,10 @@ changing the units: while another lane decodes, each layer-walk step enqueues ab
 of one-call work (`kWalkStepTokensBesideDecode`) instead of one call's; a step boundary only
 changes when work is enqueued, never a bit (candidates TX-12, measured below). A decode share,
 where prefill turns yielded until Control/Decode work had had a share of each prefill unit's wall
-time, was measured and removed (2026-11-12). The rule for both is the fastest overall first, and the
+time, is the fork's A/B arm `INFERNIX_TMP_DECODE_SHARE` = s in [0, 1] with
+`INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS` (both default 0: off, logged at startup, read once at Engine
+construction by `decode_share_from_environment()` in `src/runtime/engine/engine_core.h`); it was
+measured and removed upstream (2026-11-12) and stays off by default here. The rule for both is the fastest overall first, and the
 fairer only where the whole is generally as fast. FP4-Local served, three lanes, two requests decoding
 1,500 tokens beside a fresh 21K-token prompt, ABBA with three repeats a pass:
 
@@ -176,7 +179,8 @@ fairer only where the whole is generally as fast. FP4-Local served, three lanes,
 
 The whole set is each repeat's mean of two passes; against the baseline's later pass alone (its first
 pass ran cold) the 4,096-token steps are -0.1..+1.3 %. The decode share cost the whole set 1.6-4.0 %
-and the prompt's TTFT 47 %, so it is not kept.
+and the prompt's TTFT 47 %, so its switches stay at 0 (share 0 is the one batch per unit above)
+unless an A/B arm asks for it.
 
 The fresh queue keeps FIFO tickets, and each blocked request can be successfully bypassed by at most C
 younger requests (by arrival); a decision admitted ahead of it (§5.4) is one of them, unless it took a
