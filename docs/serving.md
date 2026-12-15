@@ -963,8 +963,13 @@ reasoning delta, and continues normal content or tool-call generation. `--thinki
 replaces that guidance with `S`, closed as the model's chat template closes thinking (Qwen3.5, Qwen3.6 and Qwen3.8 with a line break, `</think>` and a blank line, Qwen4 with a bare `</think>`); a close `S` already ends with, in either spelling, gives way to the template's. Inserted tokens count in
 completion usage and the request's `max_tokens`/`max_output_tokens` budget. If the effective output
 capacity extends past the cap but cannot fit the complete tokenizer-derived control suffix plus one
-post-close model token, preparation is rejected with HTTP 400 code
-`thinking_budget_capacity_insufficient` rather than partially inserting control. The server does
+post-close model token, `--thinking-budget-policy` decides what becomes of the request. `strict` (the
+default) rejects the preparation with HTTP 400 code `thinking_budget_capacity_insufficient` rather
+than partially inserting control. `clamp` lowers the budget to the largest one that leaves room for
+that suffix and token and runs the request with it; it never raises a budget, and where not even one
+thinking token fits it drops the budget as `ignore` does. `ignore` runs the request with no thinking
+budget, so model-origin thinking is bounded only by the output limit. A request whose budget fits is
+untouched by the policy. The server does
 not promise that the model will emit nonempty content or a tool call after the marker.
 
 `--reasoning-loop off|stop|conclude` (default `off`) guards thinking-enabled requests without a token
