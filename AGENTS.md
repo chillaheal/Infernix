@@ -255,20 +255,33 @@ runboken med kommandorader, matta tal och fallgropar star i
    kor `py -3.13`, matt i journalen for `windows-2026.12.11`: grinden
    `py -3.13 -I -X utf8 tools/check_image_seams.py ...`, port-testerna i `tests/port/` och
    copy-set-harledningen `py -3.13 -I tools/image_lane_copy_set.py ...`, och konverterar-Pytesten
-   `py -3.13 -X utf8 -m pytest tests/convert/test_cli.py`. Anledningen ar matt, inte smak: grinden
-   kraschar med cp1252 `UnicodeEncodeError` nar den skriver taggens icke-ASCII, sa den far inte koras
-   under en interpreter som inte far `sys.stdout.encoding` att bli UTF-8; `py -3.11`-regeln losar det
-   inte, och i `## Local operations` star inget om tolkningsversionen for portverktygen. Allt
-   utomfor den listan anvander fortfarande `py -3.11`.
+   `py -3.13 -X utf8 -m pytest tests/convert/test_cli.py`. Anledningen ar matt, inte smak: en grind
+   som inte satter sin egen kodning kraschar med cp1252 `UnicodeEncodeError` nar den skriver
+   manifesttext som inte ar cp1252-bar, sa den far inte koras under en interpreter som inte far
+   `sys.stdout.encoding` att bli UTF-8; `py -3.11`-regeln losar det inte, och i
+   `## Local operations` star inget om tolkningsversionen for portverktygen. Allt
+   utomfor den listan anvander fortfarande `py -3.11`. Sedan 2026-12-15 satter grinden sjalv sina
+   egna strommar till UTF-8 (`configure_output_encoding()`, `errors="backslashreplace"`, fore
+   argparse i `main()`) och driverns `-PythonFlags` skickar `-X utf8`; fast flaggan kvar i
+   kommandot: den ar skyddet for en aldre grind och for en `-PythonFlags`-overstyrning. Matt var
+   kraschen kommer fran `LANE_GATE`-utskriften som citerar den matchade raden i den granskade filen
+   (levererad grind utan `-X utf8`: 26 662 av 53 886 rader, sedan `UnicodeEncodeError` i position
+   60-62, exit 1, ingen VERDICT), och utlosaren var en landad markdown-fils rutedrings-tecken
+   (U+251C U+2500) - inte taggens `serve_options.cpp`, som pilotjournalen namner. Ingen enskild fil
+   ager den fara: varje lane-token vars matchade rad bar en icke-cp1252-kodpunkt kan krascha en
+   grind fore fixen.
    Exit 1 ar normalfallet och det levererade tillstandet (per-rapport, inte
    dom): exit 2 = manifestet ar olvandbart, exit 0 = rent. Bedom en korning mot den arkiverade
    baslinjens radniva, aldrig mot returkoden. Borja aldrig fran ett byggfel.
 3. Kor `tools/port_lane.ps1 -DryRun`, sedan `-Apply -SkipSeamCheck`, fran en avdetacherad utcheckning
    av var ref med `-OurRef b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67` - aldrig `-OurRef
    image-generation`: grenen ar 24 filer efter var ref och 8 av dem ar copy-set-filer, sa den tyst
-   tappar image-lane-arbete. KopieringsSlingan (`port_lane.ps1:156-182`) ar ovillkorlig och copy-set
-   innehaller grinden, drivern och mataren, sa en korning UTAN `-SkipSeamCheck` fran en oprimed
-   kalla skriver over dem. Copy-set ar handredigerat (206 poster mot en nyharledd 187), sa
+   tappar image-lane-arbete. KopieringsSlingan (`port_lane.ps1:176-193`; `:156-182` i pilotens
+   driver-version) ar ovillkorlig och copy-set
+   innehaller grinden, drivern och mataren (`docs/maintainer/image-lane.copy-set.json:215`, `:218`,
+   `:219`; `:217` ar `tools/image_lane_copy_set.py`), sa en korning UTAN `-SkipSeamCheck` fran en oprimed
+   kalla skriver over dem. Copy-set ar handredigerat (210 poster mot en nyharledd 188; piloten 206
+   mot 187), sa
    `-DryRun` ar inte avgorende for filmedlemskap. Patchar som inte gar att applicera rapporteras som
    NEEDS_MANUAL och porteras for hand, familj for familj, med bygget som grind efter varje familj;
    forvanta att drivern lamnar lane-integrationen (build-seamen, clamp-legen, serve-benen,
