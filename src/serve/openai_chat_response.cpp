@@ -392,6 +392,8 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     const Json constraint     = product::constraint_observation_json(outcome.constraint);
     const Json final_timings  = timings_json(outcome_timings(outcome));
     const Json output_timings = timings_per_token_ ? final_timings : Json(nullptr);
+    // Once, on whichever chunk closes the stream: the usage chunk when the client asked for usage,
+    // the finish-reason chunk otherwise. A client that reads both still sees the field exactly once.
     std::vector<std::string> events;
     const std::string reasoning_suffix = outcome.reasoning.substr(reasoning_.size());
     if (!reasoning_suffix.empty()) {

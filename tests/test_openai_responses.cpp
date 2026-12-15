@@ -1826,17 +1826,23 @@ int test_streamed_function_calls() {
     const std::vector<std::string> hidden_events = mixed.tool_call_delta(
         {.index = 0, .name = "generate_image", .arguments = R"({"prompt":"x"})", .complete = true});
     // This tree's adapter refuses an unusable delta by throwing: a second delta to a call that is
-    // already complete, and an opening delta that carries no name.
-    const auto refused = [&](const infernix::ToolCallDelta& value) {
+    // already complete, and an opening delta that carries no name. The message is the only signal
+    // this base gives, so the probe records it and the check compares it.
+    const auto refusal_reason = [&](const infernix::ToolCallDelta& value) -> std::string {
         try {
             (void)mixed.tool_call_delta(value);
-        } catch (const std::logic_error&) {
-            return true;
+        } catch (const std::logic_error& error) {
+            return error.what();
         }
-        return false;
+        return {};
     };
     append_mixed(mixed.tool_call_delta({.index = 1, .name = "weather", .arguments = R"({"city":"Pa)"}));
     append_mixed(mixed.tool_call_delta({.index = 1, .arguments = R"(ris"})", .complete = true}));
+    // Probed before finish(): finish() sets finish_built, after which tool_call_delta refuses every
+    // delta at the stream-state guard, so only here does each probe assert the delta's own refusal:
+    // index 0 is a second delta to the now-complete hidden call, index 9 opens a call with no name.
+    const std::string after_complete = refusal_reason({.index = 0, .arguments = "x"});
+    const std::string missing_name   = refusal_reason({.index = 9, .arguments = "x"});
     GenerationOutcome mixed_outcome;
     mixed_outcome.finish_reason = infernix::FinishReason::StopToken;
     mixed_outcome.tool_calls    = {{.name = "generate_image", .arguments_json = R"({"prompt":"x"})"},
@@ -1854,8 +1860,9 @@ int test_streamed_function_calls() {
             if (event.at("item").value("name", "") == "generate_image") { named_picture = true; }
         }
     }
-    failures += check(hidden_events.empty() && refused({.index = 0, .arguments = "x"}) &&
-                          refused({.index = 9, .arguments = "x"}),
+    failures += check(hidden_events.empty() &&
+                          after_complete == "invalid Responses tool-call delta state" &&
+                          missing_name == "invalid Responses tool-call delta state",
                       "the server's own picture call, or an unusable delta, was not handled as it should "
                       "be (a refusal is thrown, and a hidden call ships no event)");
     failures += check(items == 1 && positions == std::vector<int>{0} && !named_picture,
