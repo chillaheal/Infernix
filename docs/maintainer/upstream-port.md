@@ -1,0 +1,463 @@
+# Upstream port runbook (image lane)
+
+The durable procedure for porting the fork's unique work onto a new upstream release tag.
+It was written from the executed pilot `windows-2026.12.11` (plan
+`docs/superpowers/plans/2026-12-14-upstream-port-from-release-tag.md`, Tasks 5-9), so every number
+below is a measured result copied from that pilot's logs, not an estimate. Read the
+[corrections section](#10-measured-facts-that-override-the-plan-prose) before following any plan
+text: the plan's own prose contains claims the pilot falsified.
+
+Normal case is an upstream release, not a merge. The direction is fixed: base = the newest upstream
+release tag, our lane on top. Merging upstream into the fork branch is prohibited (see
+[AGENTS.md](../../AGENTS.md), "Uppstroemsporter").
+
+## 1. Refs and paths of the executed pilot
+
+| Name | Value | Meaning |
+|---|---|---|
+| T (base) | `3c059182da80d2079b2fcb172880497d454b3c36` | tag `windows-2026.12.11`, the commit the port tree is built on |
+| tag object | `2e3dcd2b98ce5e0200585b542cd6f783bb9af889` | `git rev-parse windows-2026.12.11` prints this, not the commit; use `windows-2026.12.11^{commit}` |
+| R (ours) | `b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67` | the fork content used as the driver's `-OurRef` = the donor tree's HEAD, branch `upstream-port-1211` |
+| F | `a93eee5608a35e4e0b14cfccceee3146f402259e` | the classification anchor (two-diff rule) of manifest 2 |
+| superseded | `f9d52bc15d5c8d9f1b8531d87d3459728782147d` | branch `image-generation`; 24 files differ from R, R is one commit ahead, `image-generation` is an ancestor of R |
+| donor | `C:\Users\Micke\Documents\Kodprojekt\Infernix - Flash next\Infernix` | the fork repo; read-only for git during a port |
+| port tree | `C:\Users\Micke\Documents\Kodprojekt\Infernix - Flash next\port\Infernix-windows-2026.12.11` | branch `port/windows-2026.12.11`; pilot HEAD `516c725470554635bf246f49a0ca89d3b2187a33`, 39 commits past T |
+| scratch | `C:\Users\Micke\Documents\Kodprojekt\Infernix - Flash next\.agent\upstream-check\` | every gate/build/driver log named in this file |
+| journal | `Infernix\.agent\port-runs\windows-2026.12.11.md` | the port's run journal |
+
+The port tree is a **git worktree of the donor repo** (`git -C <port> rev-parse --git-dir` =
+`.../Infernix/.git/worktrees/Infernix-windows-2026.12.11`). It shares refs and objects with the
+donor. Consequences that matter: a tag created in one is visible in the other (step 9), and any
+write to refs/index in the donor is a write to the port's repo. During a port, the donor is
+untouchable: no `add`, `commit`, `checkout`, `reset`, `restore`, `clean`, `stash`, `tag`, no push.
+
+## 2. The gate, and what its exit codes mean
+
+The gate is `tools/check_image_seams.py` (port-tree copy, invoked by relative path with
+`cwd = <port tree>`). It is the contract; it is **never edited to make a row pass**. Three
+manifests are audited as one run:
+
+| Manifest | File | File size | Rows the gate audits | Anchors |
+|---|---|---|---|---|
+| 1 | `docs/maintainer/image-integration-points.md` | 2065 lines | 66 (26 must-port, 18 ours-only, 17 seam, 5 port-if-missing) | 108 |
+| 2 | `docs/maintainer/fork-legs-in-upstream-files.md` | 19782 lines | 1394 | 4789 |
+| 3 | `docs/maintainer/fork-only-files.md` | 5260 lines | 458 (206 ordinary + 248 exempt + contracts) | 667 |
+
+Sanctioned invocation (pilot's accepted run; `--offline` never touches the network, `--ours` pins
+the fork side, `--no-copy-set` is required because the copy-set staleness check is the known-red
+control, and `-X utf8` is mandatory):
+
+```
+cd "<port tree>"
+py -3.13 -I -X utf8 tools/check_image_seams.py \
+  --manifest docs/maintainer/fork-only-files.md \
+  --manifest docs/maintainer/fork-legs-in-upstream-files.md \
+  --manifest docs/maintainer/image-integration-points.md \
+  --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67 --offline --no-copy-set
+```
+
+Flags the tool actually takes (`tools/check_image_seams.py --help`, gate blob
+`c8b22d9cc78d1227e365a92a5a36c6e678dc8597`): `-h`, `--manifest PATH[,PATH...]` (repeatable and
+comma-separable; default `docs\maintainer\image-integration-points.md`), `--upstream REF`
+(default `windows-2026.12.11`, so passing the tag explicitly is belt-and-braces), `--ours REF`
+(default `HEAD`, pin it), `--offline`, `--repo-root REPO_ROOT`, `--strict-warnings` (advertised in
+help, **never read by the code** - inherited defect), `--emit-plan PATH` (single manifest only),
+`--copy-set PATH`, `--no-copy-set`, `--build-dir BUILD_DIR` (default `build-windows`),
+`--contract-census` (opt-in display; it adds lines to a log whose sha256 is quoted by reports).
+
+Exit codes, measured against the delivered state (`tools/check_image_seams.py:541-543` defines
+`EXIT_OK = 0`, `EXIT_MISSING_ANCHOR = 1`, `EXIT_MANIFEST_UNUSABLE = 2`; the unusable verdict raises
+at `:573` and prints `SEAMS_*` markers plus `VERDICT: manifest unusable (exit 2)`):
+
+- **exit 0** - every audited row holds. Only reachable in a clean checkout of R with the three
+  manifests present, not in a port tree that lacks the lane.
+- **exit 1** - the manifest is readable and a row is red: `MISSING`, `BROKEN`, `LANE_GATE`,
+  `CONTRACT_*`. **The delivered, accepted pilot state IS exit 1** (`t9-gate-after-2.log`, 940
+  `^MISSING` rows, 964 `^PASS` rows, `VERDICT: FAIL`). Exit 1 is therefore the normal state of a
+  port in flight and of its handoff; it is a per-row report, not "the code is broken". Judge a run
+  by the row-level delta against the archived baseline, never by the exit code alone.
+- **exit 2** - the manifest is unusable (structural defect, unknown category, missing required key,
+  empty manifest set). Fix the manifest, then re-run. Never treat exit 2 as a code problem, and
+  never treat exit 1 as a manifest defect to be edited away.
+
+A row prints `PASS` only when every anchor is present **and** its lane gap is closed
+(`tools/check_image_seams.py:2457`, `if not row_missing and not gate_notes`); a row with all
+anchors and an open lane gap prints neither PASS nor MISSING, which is why row counting must be
+keyed by (`category`, `file`) and not by verdict lines.
+
+## 3. Step-by-step procedure (Tasks 5-9 as executed)
+
+### Step 1 - worktree and branch
+
+```
+git -C "<donor>" worktree add -b port/<tagg> "<port tree>" <T>
+```
+
+The pilot's worktree already existed, so this step was a no-op there; the branch is
+`port/windows-2026.12.11` at T (T is an ancestor of HEAD, `merge-base --is-ancestor` = 0).
+
+### Step 2 - land the tooling and the three manifests in the port tree
+
+Manifests, copy set, driver, gate and the two port tests are fork-owned and absent at T, so they
+must be committed in the port tree **before** the driver runs (the driver reads them from
+`cwd = <source repo>` by cwd-relative literals). Pilot commit: `97808b54853778c32ba98bcee7187baacb528598`
+(`tools/image_lane_copy_set.py`, `tools/image_lane_patch_series.py`); manifests 1-3,
+`image-lane.copy-set.json`, `tools/port_lane.ps1`, `tools/measure_lane_hunks.py`,
+`tools/check_image_seams.py`, `tests/port/*` were already committed from Tasks 1-4.
+
+The gate must be the **port-tree copy**: `tools/check_image_seams.py` is 98,476 B (25,496 B at
+R / the donor working copy), so a run of the driver's copy loop from an unprimed source silently
+downgrades the port's gate to the fork-era tool, which rejects the current manifest format. See
+step 3's hazard.
+
+### Step 3 - prime a source tree, then drive copy plus patch series
+
+The driver copies FROM its own repo root (cwd), so every one of the 208 copy paths must exist on
+disk in the source tree: the copy-set's 206 entries plus the 18 ours-only rows' `our_path` +
+`companions`. Neither the donor (26 `qwen4_exp` files removed by its staged index) nor the port
+tree (202 of 208 absent before the lane lands) qualifies. The pilot created a detached checkout
+of R and ran the driver there:
+
+```
+cd "<donor>"
+git worktree add --detach "..\_r_source" b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
+```
+
+Copy the nine tool/manifest files from the port tree into `_r_source` first (they are byte-identical
+there; the driver invokes them by cwd-relative literals), verify the copy list exists
+(`check_208.py`: `copyset files: 206`, `ours-only plan rows: 18`, `deduped list: 208`,
+`present: 208`, `missing: 0`), then:
+
+```
+cd "<donor>\..\_r_source"
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\tools\port_lane.ps1" \
+  -Target "<port tree>" -Upstream windows-2026.12.11 \
+  -OurRef b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67 -Apply -SkipSeamCheck
+```
+
+Pilot result: `copied 208`, 48 patch rows (23 non-empty patch files), 23 applied clean,
+0 NEEDS_MANUAL, 30 hunks kept / 577 dropped. Content verified, not exit codes:
+`verify_applied.py` = `TOTAL added=405 present=405 missing=0`; `verify_copies.py` =
+`paths=208 identical=208 differs=0 absent=0`; 0 `.rej` files, 0 conflict markers.
+
+Hazards, all measured:
+
+- `-OurRef` **must be R**, never `image-generation`. It has exactly one use site
+  (`port_lane.ps1:203`) and drives patch content; `-DryRun` returns at `:196` before it, so
+  `-DryRun` output is identical for the two refs and proves nothing about them.
+- The copy loop (`port_lane.ps1:156-182`) is unconditional over all 206 copy-set entries + the
+  ours-only rows, and the copy set includes `tools/check_image_seams.py`
+  (`docs/maintainer/image-lane.copy-set.json:211`), `tools/port_lane.ps1` (`:215`) and
+  `tools/measure_lane_hunks.py` (`:213`). A run **without** `-SkipSeamCheck` from an unprimed
+  source clobbers the port's gate, driver and measurer with the fork-era copies, silently. Always
+  pass `-SkipSeamCheck` until the copy-set exclusions land, and hash-verify the gate afterwards.
+- The copy set is hand-edited: 206 committed entries against a fresh derivation of 187
+  (`py -3.13 -I tools/image_lane_copy_set.py --upstream windows-2026.12.11 --check --build-dir
+  build-windows` in the donor = exit 1, 26 `COPYSET_GONE`, 35 `COPYSET_STALE`). So `-DryRun` is
+  not authoritative on file membership; verify membership against R with `git ls-tree`/`cmp`.
+  Regenerate only from a configured port tree, never in the donor (its staged index would bake the
+  mid-merge deletions into the contract).
+- `-Apply` with the gate ON aborts at `port_lane.ps1:144-155` in an unconfigured source tree
+  (`no build directory at ...`). The gate's own verdict comes from step 6's command, not the
+  driver; the driver runs with `-SkipSeamCheck`.
+- A duplicated `upstream_path` in the plan has no per-row patch identity: `:214-222` takes
+  `Get-ChildItem -Filter "*-$suffix")[0]`, so row 2 re-applies row 1's patch (idempotent, exit 0,
+  counted clean) and row 2's own hunks are dropped with no signal. Three paths are duplicated in
+  this plan and were safe only because their patch files were byte-identical (`cmp` on
+  `002-`/`003-apps_serve_main.cpp`, `016-`/`017-src_ops_CMakeLists.txt`); `src/models/CMakeLists.txt`
+  produced no patch file at all. A duplicated path whose rows differ loses one row silently.
+- `image_lane_patch_series.py` diffs T against R by path, so a directory upstream renamed
+  (`src/models/qwen4_exp/` -> `src/models/qwen4/`, `tests/models/qwen4_exp/` -> `tests/models/qwen4/`)
+  yields an empty diff and the row reports "no lane change". The four hard seams and the test-side
+  CMake registrations were lost exactly this way and were hand-ported in step 7.
+
+### Step 4 - configure
+
+The tag's own `build_native.bat` names `Ninja Multi-Config` and a VS 18 Community vcvars path that
+does not exist on this machine, so the pilot copied the donor's launcher byte-for-byte
+(1349 B, sha256 `7581170ec1f44cb1...`) to the port root as `configure_port.bat` - its
+`cd /d "%~dp0"` then works in the worktree with `build-windows` as the build dir:
+
+```
+cd "<port tree>"
+cmd //c configure_port.bat configure
+```
+
+Pilot: exit 0, `Configuring done (1.1s)`, `Generating done (4.0s)`, 248 vcxproj. Found: FFMPEG
+(`C:\vcpkg\installed\x64-windows/include`), JPEG, CURL 8.22.0, CUDAToolkit 13.4.46. Benign:
+`Manually-specified variables were not used by the project: VCPKG_TARGET_TRIPLET`;
+`no PDFIUM_ROOT; PDF documents will be refused`.
+
+### Step 5 - build the lane targets
+
+Never run `run_target.bat` from a port: line 11 hardcodes `cd /d "...\Infernix - Flash
+next\Infernix"`, so it always builds the **donor's** `build-windows` whatever the caller's cwd. A
+mirror exists at `.agent/upstream-check/run_target_port.bat` (identical except that one cd, and it
+still builds with plain `-j 8`, so it does not reproduce the accepted log verbosity). Use the
+explicit form, in a visible window, with a durable log:
+
+```
+cmake --build build-windows --config Release --target <t> -j 2 -- -m:1 -v:n
+```
+
+Why this exact form: redirected `-j 8` MSBuild logs omit child-node output, and
+`-p:BuildProjectReferences=false` with `-j 8` produced 10,500 junk errors (5262 `C1041`,
+4805 `C1083 fwd_cuda`; that run, `task7-build-red-2.txt`, is excluded as evidence). All final
+numbers in the pilot come from `-m:1 -v:n`, and `-j 2` from the RAM ceiling (2.37-3.95 GiB free of
+63.69 GiB at 93-94 percent load). `grep "error :"` is worthless in these logs - MSBuild diagnostics
+are `error C####:` / `LNK####`.
+
+### Step 6 - gate the target side after every family
+
+Run step 2's sanctioned command with `cwd = <port tree>`, and **re-prove the baseline first**
+(`cmp` the new baseline against the archived one before attributing a delta to your work). Judge
+the run by the row-level delta: `^MISSING`, `^PASS`, rows keyed by (`category`, `file`),
+PASS -> not-PASS transitions (must be 0), `LANE_GATE` summary lines and distinct files, and the
+gap `sum(manifest - hits)`. Publish the counting convention beside each number: the pilot's
+"7942 -> 7657" pair is retired because it is not reproducible under any of six tested conventions.
+
+The gate has no target-side control over must-port content in the manifests themselves; the
+target-side half lives in the gate file (`CONTRACT_ANCHOR_TARGET`, `CONTRACT_PIN_R`,
+`CONTRACT_RECORDED_ANCHOR_PAIRS`, target-side must-port/port-if-missing checks), which is why
+preserving `tools/check_image_seams.py` (step 3's hazard) is part of the acceptance.
+
+### Step 7 - port what the patches dropped, family by family
+
+Expect the driver to deliver lane *files* and lose lane *integration*: the pilot kept 30 of 607
+hunks. The work is re-derivation, not merging, and the build is the gate after each family.
+Registration text is copied verbatim from R, never reformulated; classification of every touched
+file goes into manifest 2 as a measured `matning (...)` continuation (6 spaces under `does:`), and
+no manifest row is ever edited to silence a gate.
+
+Families the pilot had to hand-port, with the evidence pattern to reproduce:
+
+- **Build seam (F1)**: `option(INFERNIX_IMAGE ...)`, `add_subdirectory(plugins/image)`,
+  `include(qwen_image/sources.cmake)`, `include(image_lane.sources.cmake)`,
+  `infernix_media_encode` + zlib. Left undone, `infernix-serve` links green with **zero** lane code,
+  which satisfies a naive acceptance and is worthless.
+- **Clamp leg**: `include/infernix/types.h` (`ThinkingBudgetPolicy`),
+  `src/serve/serve_options.cpp` + `src/serve/serve_options.h` (CLI arity, help text, parsing,
+  `ServeOptions::thinking_budget_policy`), `src/runtime/engine/engine_core.h` (enforcement),
+  `output_session.{h,cpp}` accessors in **both** qwen3_5 and inkling2 (the tag added a second
+  family the duck-typed call does not know). The RED -> GREEN pattern (from
+  `task7-build-red-1.txt:362,366,370`): three `error C2039: 'thinking_budget_policy': is not a
+  member of 'infernix::serve::ServeOptions'` at `src/serve/serve_options.cpp(1483,25)`,
+  `(1485,25)`, `(1487,25)` -> land the header field -> the test TU compiles with 0 `error C` /
+  0 `warning C` and the link stops at `LNK1181 ... infernix_serve.lib`
+  (`task7-build-green-testtu.txt:245`, `0 Warning(s) / 1 Error(s)` at `:254-255`). That is the
+  accepted evidence for a leg under a build-only directive; it is not "the test passes".
+  Manifest 3's `feature: clamp` contract names `types.h`, `serve_options.cpp`, `engine_core.h` and
+  the target, never `serve_options.h` - the header leg is only visible through manifest 2's row.
+- **Serve legs**: `ServeOptions` lane fields, `HttpServer` members (`attach_image_module`,
+  `image_module`, `request_log`), RGBA-PNG decode helpers (`decode_png_rgba`), the protocol files'
+  lane calls, `Engine` lease API (`supports_image_interlude`, `run_image_interlude`,
+  `probe_image_yield`), `GenerationOutcome::image_tool_attempts_json`, the `hidden`/`StreamedCall`
+  drift in the three renderers, and the streaming renderer legs.
+- **Ops families (Task 8)** and **the legs that make the lane link (Task 9)**: copy byte-exact from
+  R, register with `if(INFERNIX_IMAGE)`, build the owning target to 0 warnings / 0 errors.
+
+Two deliberate non-ports are legitimate and disclosed in the pilot: the tag's
+`OpenAIChatProtocolError`-shaped refusal channel was not imported (the tag rebuilt
+`tool_call_delta` into a throwing encoder whose throws its own tests assert and whose catch sites
+exist at `src/serve/openai_chat_http.cpp:261`, `openai_responses_http.cpp:655`,
+`anthropic_messages_http.cpp:424`), and the gate keeps printing
+`MISSING fork-leg anchor=OpenAIChatProtocolError` as the visible record of that choice.
+
+### Step 8 - register the lane tests
+
+`tests/CMakeLists.txt:11` at the tag includes only `models/qwen4/tests.cmake`, so the copied
+`tests/models/qwen4_exp/tests.cmake` (whose `:97` includes `image_lane_tests.cmake`),
+`tests/cmake/image_lane_tests.cmake`, `tests/ops/image_lane.tests.cmake` and
+`tests/models/qwen4_exp/image_lane_tests.cmake` are orphans until wired with
+`if(INFERNIX_IMAGE)` includes. Duplicate-target obligation, measured:
+`tests/ops/image_lane.tests.cmake:13` registers `infernix_rope_c64_test`, so the commit that adds
+the lane include must delete the standalone registration of the same target in
+`tests/ops/tests.cmake` - adding without removing is a duplicate-target configure failure.
+Pilot: configure exit 0 (`t9-configure-F.log`) with 66 lane registrations,
+`infernix_rope_c64_test` exactly once.
+
+### Step 9 - acceptance builds (build phase), then the runtime phase, then the tag
+
+Build-acceptance the pilot reached (`t9-build-G-*` logs; command form from step 5):
+
+| Target | Result | Link line |
+|---|---|---|
+| `infernix_serve` | rounds 44 -> 2 -> 0 errors, `Build succeeded. 0 Warning(s) 0 Error(s)`, 0 LNK | `infernix_serve.vcxproj -> ...\build-windows\src\serve\Release\infernix_serve.lib` (`t9-build-G-serve-3.log:3958`, `:3964-3966`) |
+| `infernix-serve` | 0 W / 0 E, 0 LNK | `infernix-serve.vcxproj -> ...\build-windows\apps\Release\infernix-serve.exe` (`t9-build-G-exes-2.log:4058`, `:4076-4078`) |
+| `infernix_serve_options_test` | 0 W / 0 E, 0 LNK | `infernix_serve_options_test.vcxproj -> ...\build-windows\tests\Release\infernix_serve_options_test.exe` (`t9-build-G-exes-2.log:8014`, `:8020-8022`) |
+
+`infernix_serve` is `add_library(infernix_serve STATIC ...)` at `src/serve/CMakeLists.txt:1` in R,
+in T and in the port, so it can **never** print an `.exe` link line; asking for one is a
+mis-worded acceptance clause. The product exe is `add_executable(infernix-serve serve/main.cpp)`
+(`apps/CMakeLists.txt:32`). The exe's first round failed with one `LNK2019
+validate_openai_model(...)` referenced from `infernix_serve.lib(openai_images_http.obj)` inside
+`ImageModule::handle_images`; landing R's byte-identical definition fixed it.
+
+**Nothing above is a runtime proof.** Under a build-only directive (owner's standing order:
+"vi bygger allt först sen det sista vi gör är testa av med riktigt blackout test, inte mitt i"),
+the plan's Task 7 Steps 2/4 and Task 9 Steps 1/2 - run the exe, run `ctest` - belong to the plan's
+final phase with the owner present, and the build phase's acceptance is **link-only**. No exe, no
+ctest, no server, no HTTP, no model load, no GPU, no benchmark, no image generation happens before
+step 9 below.
+
+### Final step - tag the qualified lane
+
+Run this only after the image smoke test passes with the owner present (plan's Task 10 + the
+deferred runtime list): a tag named `image-lane-<tagg>` certifies a green lane, and link-only
+builds do not qualify one. The pilot created **no** tag.
+
+```powershell
+git -C "<port tree>" tag image-lane-windows-2026.12.11
+$SHA = git -C "<port tree>" rev-parse HEAD
+git -C "<donor>" tag image-lane-windows-2026.12.11 $SHA
+git -C "<donor>" rev-parse image-lane-windows-2026.12.11
+```
+
+Expected: the last line prints the same sha as the second command. Worktree caveat, measured: the
+port tree and the donor share one repo, so the first command already creates the tag the third
+addresses; the third command then fails with `tag 'image-lane-windows-2026.12.11' already exists`.
+That is correct, not a defect: do not delete and recreate anything, and do not read the failure as
+a missing tag. The verification line is what certifies the tag, in both trees, at the port's HEAD.
+
+## 4. Gate trajectory of the pilot
+
+| Stage | Log | Exit | Lines | sha256 | Row facts |
+|---|---|---|---|---|---|
+| Task 4/5, port tree, lane absent | `gate-porttree-1.txt` | 1 | crashed (cp1252 `UnicodeEncodeError`, then-`check_image_seams.py:1541`), no manifest-2 section | - | expected sequencing state, not a defect |
+| Task 6, first target-side run | `gate-porttree-2.txt` | 1 | 26487 | - | `seam ok=4 missing=13`, 987 `MISSING` rows, **no** `checked` line for manifest 2 (the crash) |
+| Task 6 fix round 1, forced `-X utf8` | `gate-fr1u-m2.txt` | 1 | - | - | first-ever complete target-side manifest-2 audit: `fork-leg ok=302 missing=461`, `fork-owns ok=309 missing=233`, `fork-adds ok=5 missing=28` = **722 of 1393 red** |
+| Task 7 accepted baseline | `r5-gate-closing-3manifests.txt` (= `t8-gate-baseline-repro.txt`) | 1 | 53511 | `a81336b116fc3016...` | clamp `pairs=10 pinned=10 ok=10 failed=0`; image `pairs=24 pinned=18 ok=16 failed=8`, comment-only=7; target-side `rows=31 files-in-tree=28 absent=3 anchors=53 present=53 missing=0` |
+| Task 8 | `t8-gate-after.txt` | 1 | 53460 | `0240bff639f41f57...` | -51 lines, fully enumerated (132 removed / 81 added): 11 MISSING anchor rows green, 3 PASS rows, `fp8/sources.cmake` LANE_GATE 36->1 and 17->21, renumbering in `src/core/CMakeLists.txt` |
+| Task 9, 7 leg commits | `t9-gate-after.log` | 1 | 53773 | `4a887f894bc18011...` | `^MISSING` 1015 -> 951, `^PASS` 947 -> 964, 0 PASS->red |
+| Task 9, delivered (fix round 1) | `t9-gate-after-2.log` | 1 | 53887 | `2887470604ff5b952fe54d8201d5c126878dc97eec42afc17e9ec22fb0536d89` | `^MISSING` **940**, `^PASS` **964**, 0 PASS->red, LANE_GATE 708 summary rows / 707 files, gap 1853 -> 1562 -> **1493**, manifest rows 458 / **1394** / 66, gate blob `c8b22d9cc78d...` unchanged end to end |
+
+The clean-ref control: the same gate in a detached checkout of R with the three manifests is
+**exit 0** (`gate-rsource-1.txt`: `checked 108 anchors across 66 rows`, all 66 PASS,
+`VERDICT: OK - every must-port anchor is present at 3c059182da80`), and exit 0 over manifests 1+2
+(`gate-rsource-manifest2.txt`, `gate-rsource-manifest2-after.txt`). A FAIL in the donor's working
+copy comes from its 1676-file staged index, not from the manifests.
+
+## 5. Standing red: what a future port inherits and must not "fix"
+
+- **Manifest 2 target-side backlog.** Measured forced through `-X utf8`: 722 of 1393 fork rows red
+  in Task 6 (`gate-fr1u-m2.txt`); the delivered state is `fork-leg missing=452`,
+  `fork-owns missing=230`, `fork-adds missing=26` over 1394 rows
+  (`t9-gate-after-2.log:27210-27212`, 708 rows). The port carries well under half of the leg text
+  manifest 2 registers. That is real work, not a manifest bug.
+- **Dependency closure is not static.** Manifest 3's dependency line prints `UNCHECKED 206` in the
+  accepted run (`t9-gate-after-2.log:255`, `--no-copy-set`); the strict `--copy-set` run of Task
+  3/3B printed `UNCHECKED 214`. Both mean: Python imports, runtime-loaded plugins, arbitrary
+  scripts and sources outside the contracts are never closed by static analysis and are never
+  reported as passing. The build closes them.
+- **Three structurally unsatisfiable rows** - the expectation is measured on R's smaller blob, so
+  no port code can ever reach it. The gate was not edited and the rows stay red for the
+  gate-hardening task; do not "fix" them by lowering a number:
+  `src/ops/linear/q8/q8_dispatch.h` 10 hits / manifest 7 (`t9-gate-after-2.log:8953`),
+  `src/ops/linear/q8/sources.cmake` 47 / 39 (`:9084`),
+  `src/runtime/expert_offload/sources.cmake` 29 / 23 (`:14343`).
+- **Seven comment-only contract pairs** (`contract-target-comment-only feature=image pairs=7`,
+  `t9-gate-after-2.log:251`): R names the token only in comment lines, so the target side is not
+  measured against them. They print every run; they are documentation, not evidence.
+- **Manifest 3 rows for tag-created files** (e.g. `src/text/tokenizer.{h,cpp}`,
+  `inkling2/frontend/output_session.{h,cpp}`) can only be red on the ours side: manifest 2's
+  ours-side presence test is working-tree bound (`check_image_seams.py:1513`), so a row for a file
+  absent at R flips the clean-R control to exit 1. They live in `## Urval` + `## Handlista` prose.
+- Manifest 1's `seam ok=9 missing=8` (`t9-gate-after-2.log:53778`) and the target-side
+  `files-absent=3` SKIP rows are the same story: rows whose file exists only in the lane.
+
+## 6. Deferred runtime qualification (the plan's last phase, owner present)
+
+None of this ran in the pilot, and no lane claim is complete until it does:
+
+1. The streaming proof: the three schema cases in `tests/test_openai_schema.cpp`,
+   `tests/test_anthropic_schema.cpp`, `tests/test_openai_responses.cpp` (INFERNIX_IMAGE-guarded),
+   the four renderer cases in `tests/test_chat_image_tool.cpp`
+   (`test_chat_renderer_hides_the_server_run_call`,
+   `test_chat_renderer_keeps_client_call_numbering_dense`,
+   `test_anthropic_renderer_hides_the_server_run_call`,
+   `test_responses_renderer_hides_the_server_run_call`), and one real streaming request.
+2. The 66 registered lane targets: registration and configure are verified, execution is not.
+3. The brief's eight host tests: `prefix_cache_index`, `metrics_contract`, `console_stats`,
+   `request_log`, `artifact_materialization`, `screened_head`, `nvfp4_a8`, `serve_options`.
+4. The FP32/FP64 naive oracle qualification of the q8 / Fp16 accumulation route (the four
+   `F16AccScales::Fp16` sites, `s8x2_to_f16x2_bits`, the Q8 scale staging,
+   `tests/ops/linear/test_f16_accumulate.cpp`). The route compiles and links; nothing in the pilot
+   establishes that its numbers are correct, and it must not be described as numerically correct.
+5. The five-part `decode_png_rgba` qualification, covering the behaviours the port added beyond R:
+   tRNS keying for colour types 0/2, `PLTE`/row-bits throws, the `palette_alpha` 255 fallback.
+6. The `--expert-profile` conversion run (`tools/convert/__main__.py` leg,
+   `tools/convert/qwen4_exp.py`, `tools/expert_cache_replay/profile.py`). Compiled Python plus a
+   passing `py_compile` is not a produced artifact.
+7. One image generation and one image edit against the new base, on the real route, and the
+   `--thinking-budget-policy clamp` behaviour end to end.
+8. R's three progress doors that still have no call site.
+
+## 7. Build-only directive
+
+While a port runs, the standing owner directive is: build everything first, the real blackout test
+is the plan's last step. Allowed: configure, `cmake --build` of named targets, the gate, the port
+tests as standalone `py -3.13 -I` scripts, `py_compile`, pytest for converter Python. Forbidden:
+running any built exe, any `ctest`, any `infernix-serve`, HTTP, model load, GPU work, benchmark.
+The live serve on :8888 is the operator's gateway and is never touched.
+
+## 8. Journal and commit hygiene
+
+Append the run to `Infernix\.agent\port-runs\<tagg>.md` as you go: per task, the command lines as
+typed, exit codes, counts, log names, and what was NOT run. Append the durable index lines to
+`Infernix\.agent\STATE.md` (`## Controller-lage ...` sections). Data files are ASCII; Swedish prose
+may use a/aa/ae/oo as the repo already does. Every claim names the file, log or line it came from.
+
+Commits land only in the port tree, one coherent commit per concern, Conventional Commit subjects
+with lowercase types (`docs(maintainer): ...`, `feat(serve): ...`). The port tree is dirty by
+design (the pilot's handoff state: 17 ` M` + 62 `??`, staged 0), so stage named paths and verify
+with `git -C <port> diff --cached --name-only` before each commit. Never `git add -A`, never
+`git add -N`, never `git stash`: Task 7's first commit swept 21 pre-staged Task 6 entries
+(27 files) into an unrelated `feat(serve)` commit precisely because the index was not empty.
+
+## 9. Reading list before the next port
+
+- `docs/maintainer/image-integration-points.md` (manifest 1),
+  `docs/maintainer/fork-legs-in-upstream-files.md` (manifest 2),
+  `docs/maintainer/fork-only-files.md` (manifest 3),
+  `docs/maintainer/image-lane.copy-set.json` - read these before touching code.
+- `tools/port_lane.ps1` header, the pilot's task reports under
+  `.superpowers/sdd/2026-12-14-upstream-port-from-release-tag/` (`task-5-report.md` ..
+  `task-9-report.md`), and the run journal for the tag.
+
+## 10. Measured facts that override the plan prose
+
+The plan and the Task 11 brief were written before the pilot. Each of these was measured during it
+and is binding here:
+
+1. **`-OurRef image-generation` is superseded.** The pilot's source ref is
+   R = `b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67`. `image-generation` (`f9d52bc15...`) is 24 files
+   behind R (R is its descendant, one commit ahead) and 8 of those 24 are copy-set files, so it
+   must never be the `-OurRef`.
+2. **`py -3.13 -I tools/check_image_seams.py ...` is not the working command.** Isolated mode
+   implies `-E`, so `PYTHONIOENCODING` is ignored (`sys.stdout.encoding` stays `cp1252`), and the
+   gate dies with a `UnicodeEncodeError` on the tag's own non-ASCII
+   (`src/serve/serve_options.cpp:1636` U+00A7, `:1687` U+2014), at the `LANE_GATE` print - measured
+   at `check_image_seams.py:1541` in the pilot's gate vintage, now `:2468` and `:2525`. The
+   sanctioned form is `py -3.13 -I -X utf8 tools/check_image_seams.py ...` with
+   `cwd = <port tree>`. The gate's own UTF-8 startup fix is gate-hardening work; `-X utf8` is the
+   interim measurement flag.
+3. **"Exit 1 = one manifest row is wrong, not the code" is false as written.** Exit 1 is the
+   normal, accepted state of this port (`t9-gate-after-2.log`: 940 `^MISSING`, 964 `^PASS`,
+   `VERDICT: FAIL`). Exit 2 is the manifest-unusable code (`EXIT_MANIFEST_UNUSABLE` at
+   `tools/check_image_seams.py:543`); exit 0 is clean. See step 2's exit-code table.
+4. **The gate's flags are `--manifest/--upstream/--ours/--offline/--no-copy-set/--build-dir`**
+   (measured from `--help`, step 2). `--manifest` takes a comma-separated list and is repeatable;
+   `--upstream` already defaults to the release tag; `--ours` defaults to HEAD and must be pinned;
+   `--strict-warnings` is advertised and never read.
+5. **The driver's copy loop is unconditional** (`port_lane.ps1:156-182`) over the 206-entry copy
+   set, which contains the gate, the driver and the measurer
+   (`docs/maintainer/image-lane.copy-set.json:211`, `:213`, `:215`); the copy set is hand-edited
+   (206 entries vs a fresh 187), so `-DryRun` is not authoritative on membership. Details in
+   step 3.
+6. **`run_target.bat:11` hardcodes a `cd /d` into the donor**, so it never builds a port; the
+   mirror `.agent/upstream-check/run_target_port.bat` exists but still uses `-j 8`. The accepted
+   build form is `cmake --build build-windows --config Release --target <t> -j 2 -- -m:1 -v:n`
+   (step 5).
+7. **Build-only acceptance is link-only.** The plan's Task 7 Steps 2/4 and Task 9 Steps 1/2 ask for
+   the exe and `ctest`; under the owner's directive those are the plan's final phase, and the
+   clamp leg's accepted evidence is the RED->GREEN compile pattern in step 7, not a passing test.
