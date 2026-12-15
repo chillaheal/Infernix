@@ -144,6 +144,7 @@ bool ProgramImpl::prefill_joins(std::span<const SequenceHandle> units, SequenceH
 
 PrefillGroupProgress ProgramImpl::advance_prefill_group(std::span<const SequenceHandle> sequences,
                                                         runtime::TokenMaskProvider* masks) {
+    LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     const GrammarScope grammar(*this, masks);
     const auto start     = Clock::now();
     const cudaStream_t s = device_.stream;

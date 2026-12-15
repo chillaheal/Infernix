@@ -51,6 +51,18 @@ void Program::maintain() {
 // It settles a deferred round only when the SSD expert tier resizes (ProgramImpl::quiet_expert_tier).
 void Program::maintain_busy() { impl_->maintain_ram(false); }
 
+bool Program::submit_door_open() const noexcept { return impl_->submit_open(); }
+
+bool Program::interlude_degraded() const noexcept { return impl_->interlude_degraded(); }
+
+bool Program::interlude_preempt_outstanding() const noexcept { return impl_->interlude_preempt_outstanding(); }
+
+std::uint64_t Program::interlude_preempt_epoch() const noexcept { return impl_->interlude_preempt_epoch(); }
+
+void Program::signal_interlude_quiesced(std::uint64_t epoch) noexcept { impl_->signal_interlude_quiesced(epoch); }
+
+bool Program::interlude_yieldable() noexcept { return impl_->interlude_yieldable(); }
+
 void Program::start_ram_resize(std::uint64_t reserve_bytes, bool trim_host_tier) {
     impl_->start_ram_resize(reserve_bytes, trim_host_tier);
 }
@@ -199,6 +211,224 @@ runtime::prefix_cache::PersistResult Program::attach_prefix_cache_file(const std
 }
 
 std::optional<runtime::prefix_cache::PersistResult> Program::prefix_shutdown_save() const { return impl_->prefix_shutdown_save(); }
+
+ImageYieldProbe Program::probe_image_yield(std::uint64_t target_bytes, std::uint64_t margin_bytes) const {
+    return impl_->probe_image_yield(target_bytes, margin_bytes);
+}
+
+std::uint64_t Program::run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                           const std::function<bool(const ImageInterludeContext&)>& job,
+                                           std::uint64_t drain_deadline_ms) {
+    // Single-flight: one interlude per Program, and nothing waits behind this gate -- a caller that
+    // reaches it concurrently is told so, never silently serialized, and the serving layer turns that
+    // into 429 image_interlude_in_flight for the request.
+    if (!impl_->interlude_mu_.try_lock()) {
+        throw std::runtime_error("image interlude: another interlude is already in flight");
+    }
+    const std::lock_guard<std::mutex> flight(impl_->interlude_mu_, std::adopt_lock);
+
+    // Reach a YIELDABLE frontier in ONE attempt: begin_image_quiesce closes the door, drains within
+    // `drain_deadline_ms`, and checks the LLM is not holding the residency ring. The door stays CLOSED for
+    // the whole handoff -- reopening between attempts would admit new LLM work exactly where the handoff
+    // must be bounded. A false return means begin_image_quiesce cleanly unwound (door reopened, nothing
+    // moved), so we fail ONLY this image job: the LLM keeps serving (never Degraded).
+    if (!impl_->begin_image_quiesce(drain_deadline_ms)) {
+        throw std::runtime_error("image interlude: no yieldable LLM frontier within the deadline; "
+                                 "the image job was rejected and the LLM resumed");
+    }
+
+    detail::ProgramImpl::ImageYieldLease lease;
+    try {
+        lease = impl_->yield_for_image(target_bytes, margin_bytes);
+    } catch (...) {
+        // yield_for_image is transactional: it unwound its own pools back to the pre-yield snapshot, so the
+        // Program is still cleanly Quiesced and the image leased nothing. Reopen the door and reject ONLY
+        // this image job -- the LLM keeps serving. An image request must never take the engine down; park
+        // Degraded only if even reopening proves the device state unrestorable.
+        std::string yield_message = "the image yield failed";
+        try {
+            std::rethrow_exception(std::current_exception());
+        } catch (const std::exception& failure) {
+            yield_message = failure.what();
+        }
+        try {
+            impl_->end_image_quiesce();
+        } catch (const std::exception& reopen_failure) {
+            impl_->mark_interlude_degraded();
+            throw std::runtime_error("image interlude: " + yield_message + "; the engine could not be reopened (" +
+                                     reopen_failure.what() + "); the Program is Degraded until process restart");
+        }
+        throw; // recovered cleanly: only this image job is rejected, the LLM resumed
+    }
+
+    // The explicit, reportable interlude exit: returns "" once the restoration is CONFIRMED and the
+    // door reopened; otherwise parks the Program Degraded (door closed, process = recovery unit)
+    // and returns the failure text to fold into the thrown error.
+    auto restore_and_reopen = [&]() -> std::string {
+        try {
+            impl_->release_from_yield(lease);
+        } catch (const std::exception& failure) {
+            impl_->mark_interlude_degraded();
+            return std::string("restoration failed: ") + failure.what();
+        }
+        try {
+            impl_->end_image_quiesce();
+            return {};
+        } catch (const std::exception& failure) {
+            impl_->mark_interlude_degraded();
+            return std::string("the submit door did not reopen: ") + failure.what();
+        }
+    };
+
+    cudaStream_t image_stream = nullptr;
+    // A cudaStream_t takes the current device of the thread that CREATES it, and this thread is
+    // whichever serving worker asked for a picture: src/core/device.cu binds a DeviceContext to the
+    // thread that builds it and nothing else, so this worker had no chosen device at all. The lane's
+    // Bufs allocate with cudaMallocAsync, which the runtime documents as allocating "from the memory
+    // pool associated with the stream's device", so a stream left on the worker's default would put the
+    // image job's bytes -- and the LLM's restore, which goes looking for them with plain cudaMalloc --
+    // on a device the engine never picked. The engine's own DeviceContext is the source of that choice
+    // (the Engine built it from EngineOptions::device); the thread is put straight back afterwards.
+    const int engine_device = impl_->device_.device;
+    int       thread_device = -1;
+    // False until the cudaGetDevice below has actually read thread_device. Without it a failed probe would
+    // leave the sentinel -1 in place and teardown would report a bogus "cudaSetDevice (the serving worker
+    // back to device -1)" beside the real cause; there is no thread binding to put back when none was read.
+    bool thread_known = false;
+
+    // cudaStreamDestroy is as device-bound as cudaStreamCreate, so the teardown binds the same way and
+    // never leaves this worker thread switched. Best effort and never silent: if the bind to the engine's
+    // device itself fails the stream is still destroyed (on whatever device this thread holds) rather than
+    // skipped, because a leaked stream strands bytes the lane's single account of the card can no longer
+    // name -- and every refusal comes back as text the caller folds into the interlude error.
+    auto destroy_image_stream = [&]() -> std::string {
+        if (image_stream == nullptr) { return {}; }
+        std::string report;
+        bool        ours = false; // did a call below produce a sticky error that is OURS to consume?
+        const cudaError_t bind = cudaSetDevice(engine_device);
+        if (bind != cudaSuccess) {
+            ours   = true;
+            report = "cudaSetDevice (the engine's device " + std::to_string(engine_device) +
+                     " for the teardown): " + cudaGetErrorString(bind);
+        }
+        if (const cudaError_t destroyed = cudaStreamDestroy(image_stream); destroyed != cudaSuccess) {
+            ours = true;
+            if (!report.empty()) { report += "; "; }
+            report += std::string("cudaStreamDestroy (the image stream of device ") +
+                      std::to_string(engine_device) + "): " + cudaGetErrorString(destroyed);
+        }
+        // Only tried when this thread was actually moved AND its original device was read: otherwise it was
+        // never switched by us and the worker's binding is nobody else's to change. The thread_known test
+        // keeps a never-read sentinel out of the message rather than asking CUDA about device -1.
+        if (bind == cudaSuccess && thread_known) {
+            if (const cudaError_t back = cudaSetDevice(thread_device); back != cudaSuccess) {
+                ours = true;
+                if (!report.empty()) { report += "; "; }
+                report += "cudaSetDevice (the serving worker back to device " + std::to_string(thread_device) +
+                          "): " + cudaGetErrorString(back);
+            }
+        }
+        if (ours) { (void)cudaGetLastError(); } // all of it is in the text returned
+        image_stream = nullptr;
+        return report;
+    };
+
+    // Every device call here is an INTERLUDE failure, never an exception that reaches the server's
+    // worker thread: the stream (if any) is destroyed, the yield is unwound through restore_and_reopen
+    // -- which parks the Program Degraded when the restoration is uncertain -- and the folded reason
+    // becomes the interlude error the caller reports. The refusal's own CUDA flag is consumed because
+    // it is already in the text thrown, and a sticky one would be charged to the next unrelated call.
+    auto interlude_device_failure = [&](const char* call, cudaError_t error) {
+        const std::string teardown    = destroy_image_stream();
+        (void)cudaGetLastError(); // the caller's failing call raised it, and it is in the text thrown below
+        const std::string restoration = restore_and_reopen();
+        std::string tail = restoration.empty() ? std::string("the LLM pools were restored") : restoration;
+        if (!teardown.empty()) { tail = teardown + "; " + tail; } // folded, never dropped
+        throw std::runtime_error("image interlude: " + std::string(call) + " on the engine's device " +
+                                 std::to_string(engine_device) + " failed (" + cudaGetErrorString(error) +
+                                 "); " + tail);
+    };
+
+    if (const cudaError_t probe = cudaGetDevice(&thread_device); probe != cudaSuccess) {
+        interlude_device_failure("reading the calling thread's current device (cudaGetDevice)", probe);
+    }
+    thread_known = true; // thread_device now holds the device this worker actually stood on
+    // Blocking stream (not cudaStreamNonBlocking): the legacy default stream orders against it, so
+    // image work the job submits on either route stays sequenced without cross-stream events.
+    if (const cudaError_t bind = cudaSetDevice(engine_device); bind != cudaSuccess) {
+        interlude_device_failure("binding the creating thread (cudaSetDevice)", bind);
+    }
+    if (const cudaError_t created = cudaStreamCreate(&image_stream); created != cudaSuccess) {
+        interlude_device_failure("cudaStreamCreate", created);
+    }
+    if (const cudaError_t back = cudaSetDevice(thread_device); back != cudaSuccess) {
+        // The stream exists on the engine's device; handing it back before refusing keeps the lane's
+        // single account of the card clean, and the worker's binding is what could not be restored.
+        interlude_device_failure("restoring the calling thread's device (cudaSetDevice)", back);
+    }
+    ImageInterludeContext context{lease.freed_bytes, lease.device_free_bytes, image_stream};
+    try {
+        job(context);
+    } catch (...) {
+        const std::string teardown = destroy_image_stream();
+        std::string job_message = "non-standard job exception";
+        try {
+            std::rethrow_exception(std::current_exception());
+        } catch (const std::exception& failure) {
+            job_message = failure.what();
+        }
+        const std::string restoration = restore_and_reopen();
+        if (restoration.empty()) {
+            if (teardown.empty()) {
+                throw; // job failed but healthy: the job's own exception propagates, the LLM resumed
+            }
+            // The LLM resumed, so this is not a Degraded parking and the job's exception still stands --
+            // but a stream or a worker binding the lane could not hand back is not the job's fault either,
+            // so it is reported beside the job's text instead of being swallowed by the rethrow.
+            throw std::runtime_error("image interlude job failed: " + job_message + "; " + teardown +
+                                     "; the LLM pools were restored and the Program is Running");
+        }
+        // The store of record keeps BOTH failures; so does the thrown error, and the teardown's too.
+        throw std::runtime_error("image interlude job failed: " + job_message + "; " + restoration +
+                                 (teardown.empty() ? std::string() : "; " + teardown) +
+                                 "; the Program is Degraded until process restart");
+    }
+    const std::string teardown = destroy_image_stream();
+    // Success is never published before the restoration is confirmed.
+    if (const std::string restoration = restore_and_reopen(); !restoration.empty()) {
+        throw std::runtime_error("image interlude job completed but: " +
+                                 (teardown.empty() ? restoration : teardown + "; " + restoration) +
+                                 "; the Program is Degraded until process restart");
+    }
+    if (!teardown.empty()) {
+        // The job succeeded and the LLM is whole again, so the only doubt left is the lane's own teardown.
+        throw std::runtime_error("image interlude job completed but: " + teardown +
+                                 "; the LLM pools were restored and the Program is Running");
+    }
+    return lease.freed_bytes;
+}
+
+namespace {
+// Consumed by ProgramImpl::take_image_restore_fault: the number of release_from_yield calls that must
+// throw before touching the pools, for the interlude's failure-trichotomy device test. 0 disarms.
+std::atomic<std::uint32_t> g_restore_fault{0};
+} // namespace
+
+namespace detail {
+bool ProgramImpl::take_image_restore_fault() noexcept {
+    std::uint32_t left = g_restore_fault.load(std::memory_order_relaxed);
+    while (left != 0) {
+        if (g_restore_fault.compare_exchange_weak(left, left - 1)) { return left == 1; }
+    }
+    return false;
+}
+} // namespace detail
+
+namespace testing {
+// Arms the injected restoration failure for the device test: the next `checks`-th release_from_yield
+// throws before touching the pools (simulating an uncertain restoration). 0 disarms.
+void set_image_restore_fault(std::uint32_t checks) noexcept { g_restore_fault.store(checks, std::memory_order_relaxed); }
+} // namespace testing
 
 std::optional<runtime::prefix_cache::PersistResult> Program::save_prefix_cache_now(const CancellationView& abandoned) {
     impl_->settle_deferred();
