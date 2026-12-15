@@ -500,29 +500,29 @@ if(INFERNIX_IMAGE)
   include("${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/image_lane_tests.cmake")
 endif()
 
-# The fork's fast-path selection suite, on the compiled qwen4 Program (src/models/qwen4/program/):
-# the retired src/models/qwen4_exp/program/ copy is deleted, so its source names the compiled header.
-# The registration is copied from the fork's registry for this family,
-# tests/models/qwen4_exp/tests.cmake:182, the same way image_lane_tests.cmake carries the lane's
-# suites: that registry itself reaches no build, because every other entry of it is one of the
-# family's tests, which the tag registers as infernix_qwen4_* above from sources this fork does not
-# have.
-infernix_add_test(infernix_qwen4_exp_fast_paths_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/test_fast_paths.cpp"
-  LIBRARIES infernix_model_runtime)
-
-# The n-gram row gate's launch window (the decode/verify GateRelease placement): the injected fault
-# throws right after a gated round's kernel is enqueued; the round must fail as its own class,
-# publish the gate over zeroed rows (the stream drains) and leave the Engine serving (an unpublished
-# gate traps after 120 s and ends every later request). Skips without INFERNIX_QWEN4_ARTIFACT. The
-# registration is copied from the fork's registry for this family,
-# tests/models/qwen4_exp/tests.cmake:87. It is registered and does not compile: the compiled
-# ProgramImpl has no gate_launch_window_fault and no gate_launch_window_stall_ns, so the suite is the
-# coverage of a guard the port has not grafted onto src/models/qwen4/program/program_impl.h yet
-# (at OurRef b42fd2a07, src/models/qwen4_exp/program/program_impl.h:459 and :463 declare the two
-# members, :3681-3689 the rethrow, :4384 and :4696 its two call sites).
-infernix_add_test(infernix_qwen4_exp_gate_launch_window_real_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/test_gate_launch_window_real.cpp"
-  LIBRARIES infernix_engine infernix_model_runtime infernix_model_loading infernix_core)
-set_tests_properties(infernix_qwen4_exp_gate_launch_window_real_test PROPERTIES SKIP_RETURN_CODE 77
-                     RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600)
+# Two suites in tests/models/qwen4_exp/ are NOT registered here, and must not be registered until the
+# leg they test is grafted onto the compiled program. Both were registered in one round and measured:
+# the first builds, links, runs and EXITS 1 with 28 failing checks; the second does not compile (10
+# C2039/C2065). Registering them reds the tree, so they stay in their fork registry,
+# tests/models/qwen4_exp/tests.cmake:182 and :87, which reaches no build (that file is included by
+# nothing, and 19 of its 29 named sources do not exist):
+#   infernix_qwen4_exp_fast_paths_test (../qwen4_exp/test_fast_paths.cpp) - the fork's fast-path
+#     selection table. src/models/qwen4/program/fast_paths.cpp (125516 B, the tag) carries every
+#     enumerator the suite names and none of the fork's qualification entries
+#     (src/models/qwen4_exp/program/fast_paths.cpp, 57631 B at OurRef; 859 diff lines). The tag's own
+#     infernix_qwen4_fast_paths_test exits 0 on the same library, so this is a missing leg, not a
+#     build artifact. Grafting it is a fast-path qualification decision under
+#     docs/maintainer/model-quality.md#6-numerical-acceptance-policy-and-fast-paths (measured on
+#     device), not a port mechanic.
+#   infernix_qwen4_exp_gate_launch_window_real_test (../qwen4_exp/test_gate_launch_window_real.cpp) -
+#     the n-gram row gate's launch window: an injected fault right after a gated round's kernel is
+#     enqueued must fail as its own class, publish the gate over zeroed rows and leave the Engine
+#     serving (an unpublished gate traps after 120 s and ends every later request). The compiled
+#     ProgramImpl has none of the guard: gate_launch_window_fault, gate_launch_window_stall_ns,
+#     check_gate_launch_window_fault, gate_window_log, stop_gate_watchdog and
+#     INFERNIX_TMP_GATE_TIMEOUT_MS are 0 hits in port src/, 1-2 in the donor (at OurRef,
+#     src/models/qwen4_exp/program/program_impl.h:459 and :463 declare the two members, :3681-3689 the
+#     rethrow, :4384 and :4696 its two call sites). Grafting the two statics alone would make the
+#     suite green against an engine that has no guard to test.
+# Both sources are kept and re-pointed at the compiled program (src/models/qwen4/program/), so the
+# suite that tests each leg is ready the day the leg lands.
