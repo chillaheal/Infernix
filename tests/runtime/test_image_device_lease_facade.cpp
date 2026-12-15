@@ -18,6 +18,13 @@
 
 #include "infernix/image/device_lease.h"
 
+// The compiled model families' interlude surface, pinned below: the lane's whole serving contract is a
+// compile-time concept over Instance::ModelContract::Program, and this is the image-lane suite that is
+// built on every host configuration.
+#include "runtime/engine/engine_core.h"
+#include "runtime/engine/qwen4_instance.h"
+#include "runtime/engine/inkling2_instance.h"
+
 #include <cstdint>
 #include <iostream>
 #include <mutex>
@@ -32,6 +39,19 @@ using infernix::image::ImageDeviceLease;
 using infernix::image::ImageYieldLeaseToken;
 using infernix::image::LeaseState;
 using infernix::image::ResidencyEviction;
+
+// The compiled qwen4 Program must carry the image interlude surface -- engine_core.h's kProgramInterlude
+// concept over Instance::ModelContract::Program. Everything the lane serves hangs off it at compile time:
+// the Engine's submit door, the image service's 503 fallback, /v1/capabilities, the image entry in
+// /v1/models, and the coexistence suites. A graft that lands on an uncompiled copy of the model -- the
+// defect this port round found -- keeps every static gate PASSing and answers the product with 503
+// image_interlude_unsupported, because the concept is evaluated against the Program the product builds.
+static_assert(infernix::runtime::EngineCore<infernix::runtime::Qwen4Instance>::kProgramInterlude,
+              "the compiled qwen4 Program must carry the image interlude surface");
+// The other half of the intent engine_core.h documents: only the family that owns the interlude answers
+// true. Inkling 2 stays false by the concept, and that is the design, not a gap to fix.
+static_assert(!infernix::runtime::EngineCore<infernix::runtime::Inkling2Instance>::kProgramInterlude,
+              "Inkling 2 has no image interlude: the concept must stay false there");
 
 constexpr std::uint64_t kMiB = 1ULL << 20;
 constexpr std::uint64_t kFrameBytes = 64ULL * kMiB;

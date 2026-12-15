@@ -1550,6 +1550,23 @@ int test_common_objects() {
                           empty["data"][0]["meta"]["n_ctx_train"] == 0,
                       "empty model metadata still renders the configured context");
 
+    // The image resource is advertised only when the image route is configured, and then as its own
+    // entry: a plain OpenAI model object, with no chat context or llama.cpp meta to mislead about it.
+    failures +=
+        check(Json::parse(make_models_list("qwen", 7, 240000, metadata, ChatTemplateCaps{}))["data"].size() == 1U,
+              "no image artifact means one advertised model");
+    const Json with_image = Json::parse(
+        make_models_list("qwen", 7, 240000, metadata, ChatTemplateCaps{}, "Qwen-Image-2.1-FP8-v3"));
+    failures += check(with_image["data"].size() == 2U &&
+                          with_image["data"][1]["id"] == "Qwen-Image-2.1-FP8-v3" &&
+                          with_image["data"][1]["object"] == "model" &&
+                          with_image["data"][1]["owned_by"] == "infernix",
+                      "the image resource is listed beside the chat model");
+    // The dual key is this tree's contract (upstream added it for Codex CLI's catalog refresh): the
+    // image entry must reach BOTH arrays, or a Codex client sees a catalog the router cannot match.
+    failures += check(with_image["models"].is_array() && with_image["models"] == with_image["data"],
+                      "the image entry did not travel with the chat entry under the models key");
+
     // supports_tools: a declared tool's name must reach the counted prompt. The fake counters stand
     // for templates: 10 tokens of conversation, plus what each renders for the declared tool.
     const auto template_counting = [](int tool_preamble, bool renders_name,
