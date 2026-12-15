@@ -876,10 +876,8 @@ void OutputSession::validate_generation_capacity(std::uint32_t effective_output_
     }
 }
 
-std::uint32_t OutputSession::thinking_control_suffix_size() const noexcept {
-    return impl_ == nullptr
-               ? 0U
-               : static_cast<std::uint32_t>(impl_->thinking_control_tokens->size());
+std::uint32_t OutputSession::thinking_capacity_room_tokens() const noexcept {
+    return impl_ == nullptr ? 0U : thinking_close_tokens(impl_->thinking_control_tokens->size());
 }
 
 runtime::OutputDecision OutputSession::preview_terminal(FinishReason reason) {

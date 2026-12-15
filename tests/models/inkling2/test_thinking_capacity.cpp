@@ -110,7 +110,7 @@ ink::OutputSession budget_session(std::uint32_t budget, std::size_t control_toke
 
 // The room a budget needs past itself, as the Engine's Clamp leg takes it from the session.
 std::uint32_t clamp_room(const ink::OutputSession& session) {
-    return session.thinking_control_suffix_size() + 1U;
+    return session.thinking_capacity_room_tokens();
 }
 
 void clamp_case(std::uint32_t budget, std::size_t control_tokens) {

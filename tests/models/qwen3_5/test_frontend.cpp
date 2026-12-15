@@ -3818,7 +3818,7 @@ int test_thinking_budget_control(const Frontend& frontend) {
     // The Engine's Clamp leg (runtime/engine/engine_core.h) takes the room a budget needs past itself from the session
     // and rebuilds it with budget = effective_output - room, which it then re-validates at effective_output. That
     // passes exactly when the figure the leg takes is the one this check asks, so the leg takes it whole.
-    const auto clamp_room = [](const auto& value) { return value.thinking_control_suffix_size() + 1U; };
+    const auto clamp_room = [](const auto& value) { return value.thinking_capacity_room_tokens(); };
     const std::uint32_t room = clamp_room(session);
     failures += check(room == frontend.thinking_close_tokens(),
                       "the room the Clamp leg takes is not the family's close size");

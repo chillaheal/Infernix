@@ -418,11 +418,12 @@ public:
                     throw RequestError(RequestErrorKind::ThinkingBudgetCapacityInsufficient,
                                        error.what());
                 }
-                // The thinking budget cannot fit: Clamp lowers it to the largest value that still
-                // leaves room for the thinking-close suffix plus one model token; Ignore drops it so
-                // model-origin thinking is unbounded. Rebuild the session with the adjusted thinking
-                // so the capacity check passes, and carry the adjusted thinking into the request.
-                const std::uint32_t control_suffix = output.thinking_control_suffix_size() + 1U;
+                // The thinking budget cannot fit: Clamp lowers it to the largest value that still leaves the room the
+                // session itself asks past a budget (thinking_capacity_room_tokens, the figure its own
+                // validate_generation_capacity checks, which the leg adds nothing to); Ignore drops it so model-origin
+                // thinking is unbounded. Rebuild the session with the adjusted thinking so the capacity check passes,
+                // and carry the adjusted thinking into the request.
+                const std::uint32_t control_suffix = output.thinking_capacity_room_tokens();
                 ThinkingControlOptions adjusted_thinking = options.execution.thinking;
                 const std::uint32_t max_fit =
                     (effective_output >= control_suffix) ? effective_output - control_suffix : 0U;
