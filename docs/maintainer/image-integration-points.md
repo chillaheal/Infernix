@@ -1075,7 +1075,7 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 5
     anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int), validate_image_options(options)
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 10
+    lines: 23
     does: The OPTIONS seam. The four --image-* flags, their arity, their value checks, their help text
       and their diagnostics all live in `src/serve/image_serve_options.{h,cpp}`; this file keeps four
       typed calls - the arity question inside upstream's `serve_option_arities()`/`ServeOptionArity`
@@ -1113,6 +1113,43 @@ fork's shape of everything else in those files is not the lane's business.
       `anchors:`: `image_option_arity(name)` (:212), `image_help_text()` (:910),
       `parse_image_option(arg, options, require_value, parse_nonnegative_int)` (:1061) and
       `validate_image_options(options)` (:1825).
+      RE-RECORDED by Task 15h (2026-12-15): `lines:` is now 23, the measured figure, and the 13-line
+      delta is attributed, so the counter is explainable from this row alone. Measured with the gate's
+      own semantics - a line counts when it carries ANY `residue:` token, the list split on commas by
+      `split_anchors` (`tools/check_image_seams.py:952-954`, `:986-990`) - with
+      `py -3.13 -I -X utf8 .agent/upstream-check/t15h-measure.py` run from the port tree's cwd, and
+      `git --no-pager show <ref>:src/serve/serve_options.cpp` in the donor for the R and T sides. The
+      23 decompose exactly as 10 + 13 = 23. The row's own 10 seam lines: :2 (the
+      `serve/image_serve_options.h` include), :212 (`image_option_arity(name)`), :214 (the
+      `INFERNIX_IMAGE=OFF` arm), :844 (upstream's own `--vision-offload` help text, as the row says),
+      :910 (`+ image_help_text() +`), :1059, :1060, :1061 (the parser-hook comment and call), :1823 and
+      :1825 (`validate_image_options(options)`). The 13 lane-arity-table lines, all inside
+      `serve_option_arities()`: :168, :172, :173, :174, :175, :176, :177, :182, :184, :187, :191, :198,
+      :200 - the lane's five `product::ConfigOption{"--image-*"}` entries, the merged-array builder
+      (`kImageServeOptionArities`, `merge_serve_option_arities()`, `kServeOptionAritiesWithImage`) and
+      that table's `INFERNIX_IMAGE=OFF` arm. Attribution, measured with
+      `git --no-pager blame --date=short -L 168,177 -L 182,187 -L 191,191 -L 198,200 -- src/serve/serve_options.cpp`:
+      12 of the 13 (every line except the :168 comment) come from the port's own arity-array landing
+      `fef87c26f` "fix(serve): fold the image lane's five --image-* arities into the accessor"
+      (`git --no-pager show --numstat fef87c26f -- src/serve/serve_options.cpp` = 35 added / 1 deleted),
+      and the :168 comment line comes from `6daddb77c` "docs(serving): document --thinking-budget-policy
+      beside its siblings". This is the same landing the ledger's Task 15B entry records
+      (progress.md:563-570), whose copy of the merged array this is.
+      Why the recorded figure was 10: that is the R-side count, the same vintage as manifest 2's
+      `engine_core.h` row's 79. Measured: `R:src/serve/serve_options.cpp` (1191 lines) has exactly 10
+      token-carrying lines (:2, :137, :139, :531, :582, :673, :674, :675, :1175, :1177 - the R-side
+      counterparts of the ten the row enumerates, whose numbers there are the pre-shift ones the Task 5
+      note cites), and `windows-2026.12.11:src/serve/serve_options.cpp` (1745 lines) has 1 (:799,
+      upstream's own `--vision-offload` help text), the tag having no lane at all. The 13 arity-table
+      lines are lane content in the file this row governs, which is precisely what the Task 5 note above
+      predicts for "a landing that touches this file without re-measuring it", and Task 15e's reason for
+      not re-recording - the green baseline printed no hit list, so the 10 were not recoverable from the
+      log - is answered: they are recovered and enumerated above, and they reproduce the gate's hit list
+      exactly. Nothing leaked and nothing was dropped: the seam itself is intact, the gate prints
+      `BROKEN seam src/serve/serve_options.cpp calls=7` (all four typed calls found, and the four
+      `anchors:` above are the pins that keep it that way), and the row was red only on the counter.
+      Of this row's keys, `anchors:` and `residue:` are unchanged from the Task 15e state; no anchor was
+      added, weakened, deleted or widened, and the counter now says what the tree measures.
 
 ### src/serve/serve_options.h
     our path: src/serve/serve_options.h
