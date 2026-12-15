@@ -499,3 +499,14 @@ infernix_add_real_group(infernix_qwen4_artifact_pass_dflash2_real_test FAMILY qw
 if(INFERNIX_IMAGE)
   include("${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/image_lane_tests.cmake")
 endif()
+
+# The fork's fast-path selection suite, on the compiled qwen4 Program (src/models/qwen4/program/):
+# the retired src/models/qwen4_exp/program/ copy is deleted, so its source names the compiled header.
+# The registration is copied from the fork's registry for this family,
+# tests/models/qwen4_exp/tests.cmake:182, the same way image_lane_tests.cmake carries the lane's
+# suites: that registry itself reaches no build, because every other entry of it is one of the
+# family's tests, which the tag registers as infernix_qwen4_* above from sources this fork does not
+# have.
+infernix_add_test(infernix_qwen4_exp_fast_paths_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/test_fast_paths.cpp"
+  LIBRARIES infernix_model_runtime)

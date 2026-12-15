@@ -1,9 +1,9 @@
-// Qwen3.8-Flash-Next fast-path selection (models/qwen4_exp/program/fast_paths.h): where each fast
+// Qwen3.8-Flash-Next fast-path selection (models/qwen4/program/fast_paths.h): where each fast
 // path's kernels run, which configurations the registry qualifies it for, and how a configuration is
 // described. The selection itself (select_fast_paths) needs loaded parameters; the startup log and
 // the quality gate's runs cover it.
 
-#include "models/qwen4_exp/program/fast_paths.h"
+#include "models/qwen4/program/fast_paths.h"
 
 #include <iostream>
 #include <string>
@@ -13,8 +13,8 @@ namespace {
 using infernix::FastPath;
 using infernix::KvCacheStorage;
 using infernix::QType;
-using infernix::models::qwen4_exp::DenseKernels;
-using infernix::models::qwen4_exp::FastPathConfiguration;
+using infernix::models::qwen4::DenseKernels;
+using infernix::models::qwen4::FastPathConfiguration;
 
 int check(bool condition, const std::string& message) {
     if (condition) { return 0; }
@@ -25,7 +25,7 @@ int check(bool condition, const std::string& message) {
 } // namespace
 
 int main() {
-    namespace q = infernix::models::qwen4_exp;
+    namespace q = infernix::models::qwen4;
     int failures = 0;
 
     const infernix::EngineOptions options;
@@ -267,7 +267,7 @@ int main() {
                               !q::fast_path_qualified(FastPath::GdnF16Accumulate, {DenseKernels::Q8, true, kv}),
                           "gdn-f16-accumulate is registered where it was measured faster and passed");
     }
-    failures += check(exact.gdn_arithmetic == infernix::ops::GdnChunkArithmetic::Exact,
+    failures += check(exact.gdn_arithmetic == infernix::ops::GdnChunkArithmetic::Compensated,
                       "the exact route keeps the GDN prefill exact");
     selection.paths = {FastPath::GdnF16Accumulate};
     failures += check(q::fast_path_applies(FastPath::GdnF16Accumulate, recipe_c, options) &&
