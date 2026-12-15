@@ -220,7 +220,9 @@ private:
     OperationalLog operational_log_;
     JsonlRequestLog request_jsonl_;
     // The image lane, attached once by attach_image_module. The ONLY image state this class keeps: the
-    // routes, the /health fields and the capability blocks are the lane's, reached through image_module().
+    // routes and the /health fields are the lane's, reached through image_module(). The tag's /health
+    // carries the lane's fields through append_image_health_fields; the capability route the fork
+    // carried (`/v1/capabilities`) is not in this tree, so nothing here promises it.
     ImageModule* image_ = nullptr;
     Metrics metrics_;
     RequestHistory metrics_json_history_;
