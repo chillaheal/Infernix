@@ -10033,14 +10033,14 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
 
     file: tests/cmake/CoreTests.cmake
     category: fork-adds
-    hunks: 3
-    lines: 7
-    residue: infernix_gate_launch_window_trap_test, ${CMAKE_CURRENT_LIST_DIR}/../test_machine_calibration.cpp, infernix_machine_calibration_test, cudaErrorLaunchFailure, GateRelease, RUN_SERIAL
-    anchors: infernix_gate_launch_window_trap_test, ${CMAKE_CURRENT_LIST_DIR}/../test_machine_calibration.cpp, infernix_machine_calibration_test, test_machine_calibration
-    does: bada sidorna rorde filen efter F: var gren 42 added / 0 deleted, basen 104 added / 0 deleted (raw mot F: inversions 23 och excess 42 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
-      bevis F->ours: raw numstat 42 added / 0 deleted, -w numstat 42 / 0; raw-line inversions 23, extra kopior 34, var-only-rader mot F 10
-      bevis F->tag: raw numstat 104 added / 0 deleted, -w numstat 104 / 0; raw-line inversions 42, extra kopior 89
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 129 rader, var-only-rader (rader som inte finns i bas-blobben) 10, klustrade i 3 hunken; lines: 7 ar antalet rader i var blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 7 av 10 = 70%; 3 av vaara-only-raderna bar inget av residue-tokenen.
+    hunks: 2
+    lines: 4
+    residue: ${CMAKE_CURRENT_LIST_DIR}/../test_machine_calibration.cpp, infernix_machine_calibration_test, infernix_port_copy_set_completeness_test, test_copy_set_completeness.py
+    anchors: infernix_port_copy_set_completeness_test, test_copy_set_completeness.py, infernix_machine_calibration_test, ${CMAKE_CURRENT_LIST_DIR}/../test_machine_calibration.cpp
+    does: bada sidorna rorde filen efter F: var gren 124 added / 0 deleted, basen 104 added / 0 deleted (raw mot F: 0 deleted, darfor 0 inversions och 0 extra kopior). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`. Texten ar det enda stallet kravet star: de tre port-testen registrerade har (infernix_port_manifest_set_tool_test, infernix_port_ours_only_gate_test och infernix_port_copy_set_completeness_test, den sista tillagd av denna porten for att vakta copy-set-golvet), sa tar nagon bort en registrering forsvinner dess ankare och grinden svarar MISSING fork-leg pa raden.
+      bevis F->ours: raw numstat 124 added / 0 deleted, -w numstat 124 / 0; raw-line inversions 0, extra kopior 0, var-only-rader mot F 124
+      bevis F->tag: raw numstat 104 added / 0 deleted, -w numstat 104 / 0; raw-line inversions 0, extra kopior 0
+      matning (var fil mot windows-2026.12.11-blobben, 2026-12-15): 20 tillagda rader / 0 borttagna i 2 hunken (git diff --no-index --numstat/-U0, tagg-blobben 191 rader, var fil 211 rader 11099 bytes); lines: 4 ar antalet rader i var fil som bar nagon av de 4 residue-tokenen (grep -c -F per token, union): 143 infernix_add_test(infernix_machine_calibration_test, 144 SOURCES test_machine_calibration.cpp, 183 add_test(NAME infernix_port_copy_set_completeness_test, 184 COMMAND .../tests/port/test_copy_set_completeness.py. De fyra aldre residue-token och ankarna infernix_gate_launch_window_trap_test, cudaErrorLaunchFailure, GateRelease och RUN_SERIAL har 0 traffar i filen och ar bortagna fran bada falten; raden var MISSING (anchor=infernix_gate_launch_window_trap_test, och lines: 7 mot matt 2) fore denna matning, matt i grindloggen t13-gate-strict-after.txt:15778-15781, och ar PASS efter.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 104 lines)
 
     file: tests/cmake/InfernixTests.cmake
