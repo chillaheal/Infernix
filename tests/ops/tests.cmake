@@ -722,5 +722,11 @@ infernix_add_family_op_test(infernix_inkling2_vision_test FAMILY inkling2
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_inkling2_vision.cu"
   LIBRARIES infernix_ops)
 
+# DiT complex 3-axis RoPE (use_real=false): synthetic BF16 q/k against a FP64 complex oracle over a
+# real positional cis table. Skips (77) with no CUDA device.
+infernix_add_op_test(infernix_rope_c64_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_rope_c64.cu"
+  LIBRARIES infernix_ops infernix_image_ops)
+
 # The family executables of every op test above (infernix_ops_<family>_test).
 infernix_finish_op_families()
