@@ -437,6 +437,21 @@ a missing tag. The verification line is what certifies the tag, in both trees, a
 | Task 9, 7 leg commits | `t9-gate-after.log` | 1 | 53773 | `4a887f894bc18011...` | `^MISSING` 1015 -> 951, `^PASS` 947 -> 964, 0 PASS->red |
 | Task 7 round 2, gate + copy set hardened | `t7b-item3-final.txt` | 1 | 53886 | `478017887e92dc20af01f5862c5a2ff44d830af89d9bc7b942a60d6aae406d74` | **byte-identical to the accepted baseline `t12b-gate-after.txt`** (that log's own sha256, 53,886 lines; the `t9-gate-after-2.log` figure below is the pilot's 53,887-line capture of the same content, one trailing line apart). Row-keyed `(status, category, file)`: 1917 rows / 1293 distinct, 940 MISSING / 964 PASS / 5 SKIP / 8 BROKEN, 3 VERDICT FAIL, **0 flips** over all four commits. Gate `f596413e6912...` (168,854 B / 2796 lines), driver `7fb91e763e0f...` (16,618 B / 295 lines), copy set `74ebec142f73...` (210 entries, 14,057 B / 222 lines). Runs without `-X utf8` complete; a contract row missing `required anchors:` exits 2 with the gate's own verdict. |
 | Task 9, delivered (fix round 1) | `t9-gate-after-2.log` | 1 | 53887 | `2887470604ff5b952fe54d8201d5c126878dc97eec42afc17e9ec22fb0536d89` | `^MISSING` **940**, `^PASS` **964**, 0 PASS->red, LANE_GATE 708/707 (provenance and the form that reproduces it: the paragraph below), gap 1853 -> 1562 -> **1493**, manifest rows 458 / **1394** / 66, gate blob `c8b22d9cc78d...` unchanged end to end |
+| t10-exp, offline, tree as delivered (restore mode) | `.agent/upstream-check/t10exp-gate-offline-pristine.txt` | 1 | 54109 | `338b115894d963d4232c8c26e441ef7b7c1faa34c37770be8394ee37a1036cac` | 1907 measured rows: **PASS 964 / MISSING 931 / SKIP 4 / BROKEN 8**, 3 VERDICT FAIL; the ported-legs row answers `PASS fork-adds tests/models/qwen4/tests.cmake hunks=1 anchors=4` |
+| t10-exp, tamper round-trip on the pending-legs block (two runs in one file, markers at its :2 and :54127) | `.agent/upstream-check/t11-tamper-gate.txt` | 1 | 108237 | `d0a90047d69935fff2912f3cbe591bd54222901260c8914481c3b67ea7b8aaf3` | block removed: the row answers `MISSING fork-adds tests/models/qwen4/tests.cmake` once per anchor, all four of them (`:17022-17025` - `infernix_qwen4_exp_gate_launch_window_real_test`, `infernix_qwen4_exp_fast_paths_test`, `gate_launch_window_fault`, `INFERNIX_TMP_GATE_TIMEOUT_MS`); restored: `PASS fork-adds tests/models/qwen4/tests.cmake hunks=1 anchors=4` (`:71147`). The row is enforcing, not decorative |
+| t10-exp, strict run with the copy set ON - **reported by commit `face98486`, no archived log of that run** | - | 1 | 54108 -> 54109 | - | `^PASS` 964 -> 965, `^SKIP` 2, `copy set : 206 file(s), 13 kravda av inventariet, alla narvarande`, 0 `COPYSET_GONE`. The same pair exists as archived stdout captures from the fix round, `t10exp-gate-strict-pristine.txt` (54108, `1340caa7e4df3e9d...`) and `t10exp-gate-strict-after.txt` (54109, `94f0760406bf9baf...`); those are fix-round captures, not a re-run of this row |
+
+**The three t10-exp rows - command form and judging rule, measured 2026-12-15.** All three run the
+delivered gate from the port tree's cwd, offline, over the three manifests:
+`py -3.13 -I -X utf8 tools/check_image_seams.py --manifest docs/maintainer/fork-only-files.md
+--manifest docs/maintainer/fork-legs-in-upstream-files.md --manifest
+docs/maintainer/image-integration-points.md --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
+--offline --no-copy-set` (the strict variant drops `--no-copy-set`). The archived logs are stdout
+captures of exactly that command, exit 1 is the delivered state, and each run is judged row-level
+against the 53,886-line `t7b-item3-final.txt` baseline, never by exit code. The tamper run is driven
+by `.agent/upstream-check/t11_tamper_test.py`: it locates the pending-legs comment at
+`tests/models/qwen4/tests.cmake:503-541` by its first line, deletes the contiguous comment run, runs
+the gate, and writes the original bytes back in a `finally`, verified by sha256.
 
 **LANE_GATE 708/707 - provenance, counted the way pair 7942/7657 was retired.** The pair is
 `task-9-report.md:425`'s published convention (its table row `LANE_GATE summary lines / distinct
