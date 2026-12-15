@@ -510,3 +510,19 @@ endif()
 infernix_add_test(infernix_qwen4_exp_fast_paths_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/test_fast_paths.cpp"
   LIBRARIES infernix_model_runtime)
+
+# The n-gram row gate's launch window (the decode/verify GateRelease placement): the injected fault
+# throws right after a gated round's kernel is enqueued; the round must fail as its own class,
+# publish the gate over zeroed rows (the stream drains) and leave the Engine serving (an unpublished
+# gate traps after 120 s and ends every later request). Skips without INFERNIX_QWEN4_ARTIFACT. The
+# registration is copied from the fork's registry for this family,
+# tests/models/qwen4_exp/tests.cmake:87. It is registered and does not compile: the compiled
+# ProgramImpl has no gate_launch_window_fault and no gate_launch_window_stall_ns, so the suite is the
+# coverage of a guard the port has not grafted onto src/models/qwen4/program/program_impl.h yet
+# (at OurRef b42fd2a07, src/models/qwen4_exp/program/program_impl.h:459 and :463 declare the two
+# members, :3681-3689 the rethrow, :4384 and :4696 its two call sites).
+infernix_add_test(infernix_qwen4_exp_gate_launch_window_real_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/test_gate_launch_window_real.cpp"
+  LIBRARIES infernix_engine infernix_model_runtime infernix_model_loading infernix_core)
+set_tests_properties(infernix_qwen4_exp_gate_launch_window_real_test PROPERTIES SKIP_RETURN_CODE 77
+                     RUN_SERIAL TRUE LABELS "gpu;real" TIMEOUT 3600)

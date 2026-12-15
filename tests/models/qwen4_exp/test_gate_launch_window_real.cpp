@@ -16,7 +16,7 @@
 //   --watchdog runs alone: it sets a switch the registry reads once per process, so a shared process
 //   would run it against the default bound; main refuses the combination.)
 
-#include "models/qwen4_exp/program/program_impl.h"
+#include "models/qwen4/program/program_impl.h"
 #include "runtime/contract/execution.h"
 #include "infernix/engine.h"
 
@@ -32,7 +32,7 @@
 
 namespace {
 
-using namespace infernix::models::qwen4_exp::detail;
+using namespace infernix::models::qwen4::detail;
 
 constexpr std::uint32_t kPrompt  = 512;
 constexpr std::uint32_t kOutputs = 24;
