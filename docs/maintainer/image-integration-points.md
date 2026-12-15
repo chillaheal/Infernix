@@ -168,9 +168,9 @@ comparison set read from the row's `upstream path:` **at the tag** - the general
 | `src/serve/request_log.h` | must-port | 3 | 5 | 12 |
 | `src/serve/request_log.cpp` | must-port | 2 | 3 | 9 |
 | `include/infernix/types.h` | must-port | 2 | 1 | 2 |
-| `src/models/qwen4_exp/program/program_impl.h` | must-port | 16 | 17 | 68 |
-| `src/models/qwen4_exp/program/program.h` | must-port | 5 | 5 | 30 |
-| `src/models/qwen4_exp/program/program.cpp` | must-port | 5 | 15 | 51 |
+| `src/models/qwen4/program/program_impl.h` | must-port | 16 | 17 | 68 |
+| `src/models/qwen4/program/program.h` | must-port | 5 | 5 | 30 |
+| `src/models/qwen4/program/program.cpp` | must-port | 5 | 15 | 51 |
 | `src/runtime/expert_offload/expert_residency.h` | must-port | 1 | 0 | 0 |
 | `src/media/decode/png_decode.h` | must-port | 1 | 2 | 5 |
 | `src/media/decode/png_decode.cpp` | must-port | 1 | 8 | 12 |
@@ -1304,8 +1304,8 @@ fork's shape of everything else in those files is not the lane's business.
       `test_image_queue_deadline_real`, `test_image_stream_device_real`), which Task 6 runs. What Task 5
       ran is the compile of `infernix_engine` plus the host suites that link it.
 
-### src/models/qwen4_exp/program/program_impl.h
-    our path: src/models/qwen4_exp/program/program_impl.h
+### src/models/qwen4/program/program_impl.h
+    our path: src/models/qwen4/program/program_impl.h
     upstream path: src/models/qwen4/program/program_impl.h
     category: must-port
     hunks: 17
@@ -1437,8 +1437,8 @@ fork's shape of everything else in those files is not the lane's business.
       `src/serve/CMakeLists.txt` only in the `else()` branch of the `if(INFERNIX_IMAGE)` gate. Pure re-add;
       the `INFERNIX_IMAGE` flag is the build toggle that makes the chat tree portable on its own.
 
-### src/models/qwen4_exp/program/program.h
-    our path: src/models/qwen4_exp/program/program.h
+### src/models/qwen4/program/program.h
+    our path: src/models/qwen4/program/program.h
     upstream path: src/models/qwen4/program/program.h
     category: must-port
     hunks: 5
@@ -1460,8 +1460,8 @@ fork's shape of everything else in those files is not the lane's business.
       Declares the lease entry points and the quiesce/release hooks on Program, plus the
       image stream member. Tied to program_impl.h; moves when the lease facade does.
 
-### src/models/qwen4_exp/program/program.cpp
-    our path: src/models/qwen4_exp/program/program.cpp
+### src/models/qwen4/program/program.cpp
+    our path: src/models/qwen4/program/program.cpp
     upstream path: src/models/qwen4/program/program.cpp
     category: must-port
     hunks: 15
