@@ -101,6 +101,13 @@ struct F16AccLayout {
     static_assert(kSharedBytes <= 99 * 1024, "the f16-accumulate schedule's stages exceed shared memory");
 };
 
+// Whether `Schedule` is the split-register form of a base schedule: the 16-warp consumer set whose producer
+// warpgroup hands its registers over (F16AccSplitRegisters, below). Declared here because the consumer's
+// ldmatrix addressing form is chosen by it, and nvcc resolves a dependent template-id only against the
+// declarations visible at the template's definition.
+template <class Schedule>
+inline constexpr bool kF16AccSplitRegisters = requires { Schedule::kConsumerRegisters; };
+
 // The B fragments come by ldmatrix, one per four n8 tiles, instead of two 16-bit shared loads per tile and
 // k16 step (that form ran at ~215 of 419 FP16 TF at 4K-32K tokens; ldmatrix: FP4-Local pp32768 +1.4 % end to
 // end, 2026-10-25). Lane (g, t) holds codes 4t .. 4t + 3 of row g of each tile's 16-byte k slice; the encoder
@@ -152,7 +159,16 @@ f16acc_compute_stage(const unsigned char* activation_stage, const std::uint8_t* 
     // the per-step offsets: with the one-base form it reloads one value from local memory every stage (SASS: 1 STL,
     // 1 LDL inside its K loop; N 1280 K 2560 T 1024 33.8 -> 35.9 us, T 4096 / 16384 +1.7 / +0.9 %), while the
     // per-step form has no local access there (candidates IP-09b). Every other instance takes the one base.
-    constexpr bool kStepOffsets = GroupScales && Schedule::kBlockTokens == 64 && Schedule::kBlockRows == 256;
+    // The split-register schedules take it too: the one-base form keeps a_base, b_base, swizzle, a_step and
+    // b_step live across all eight unrolled k16 steps, and the split consumers' 112-register cap
+    // (kConsumerRegisters) has no room for them, so ptxas pays for the bases in local memory. The per-step
+    // form addresses the same bytes from the stage base, per step, and measures lower on every split shape
+    // (the 2026-12-16 cuda_stack census, over the 30 Q8 and row-scaled split kernels: STACK 1528 -> 1296,
+    // STL 517 -> 443, LDL 565 -> 473 in total; the fork's binary measures the same mangled kernels lower).
+    // The plain 17-warp schedules keep the one base, Q8 (FP16 group scales) included: the same census put
+    // the per-step form 40 bytes, 11 STL and 11 LDL above the one-base form over its 10 plain Q8 kernels.
+    constexpr bool kStepOffsets = kF16AccSplitRegisters<Schedule> ||
+                                  (GroupScales && Schedule::kBlockTokens == 64 && Schedule::kBlockRows == 256);
     // Q8: the chunk's FP16 group scales of rows c_row and c_row + 1 of each n8 tile, read-only loads issued
     // at the chunk's first k16 step and used after its last (one half2 register per n8 tile: the T128 ring
     // runs at its 96-register cap).
@@ -549,9 +565,6 @@ struct F16AccSplitRegisters : Base {
         kLaunchRegisters + (kLaunchRegisters - kProducerRegisters) / (Base::kConsumerWarps / 4) / 8 * 8;
     static_assert(kConsumerRegisters > kLaunchRegisters && kConsumerRegisters <= 248);
 };
-
-template <class Schedule>
-inline constexpr bool kF16AccSplitRegisters = requires { Schedule::kConsumerRegisters; };
 
 template <class Schedule>
 inline constexpr bool kF16AccSplitEligible = [] {
