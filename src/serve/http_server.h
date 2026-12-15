@@ -45,6 +45,21 @@ struct ImageCapabilities {
     nlohmann::json image_edit       = nullptr;
 };
 
+// GET /v1/capabilities: what this process actually serves. The OpenAI model object has no capability
+// field, so a client that needs to know whether an image route exists (and under which id) asks here.
+// This is a documented Infernix extension, not an OpenAI or Anthropic object; clients are free to
+// ignore it.
+//
+// The document's image half is `image`, and the image lane is its only author: this function adds the two
+// blocks and the two endpoint names when a lane produced them and adds nothing at all when none did, which
+// is the plain server's document. It reads no limit and names no family: every number the image blocks
+// carry is a field of the selected family's contract, published by the lane that draws by it
+// (ImageModule::capabilities_block), so the document a client reads and the contract the request parsers
+// enforce are the same fields of the same object. A document with no lane in it has no image number to read.
+[[nodiscard]] std::string make_capabilities_json(const ServeOptions& options,
+                                                std::string_view chat_model_id,
+                                                const ImageCapabilities& image);
+
 // infernix-serve's exit status after an Engine-wide failure stopped it, so a launcher can restart
 // it; startup and other failures exit with 1.
 inline constexpr int kEngineFailureExitStatus = 2;
@@ -135,6 +150,11 @@ public:
     void stop();
 
     [[nodiscard]] const std::string& public_model_id() const noexcept { return public_model_id_; }
+    // The image resource's public id: the attached lane's answer, and empty on a server with no lane and on
+    // a lane with no pipeline -- which is what makes /v1/models list the chat model alone and the capability
+    // document report the image surface as absent. The lane owns the reading (the artifact's stem); this is
+    // the door the server's own two readers go through.
+    [[nodiscard]] std::string image_model_id() const;
 
 private:
     // A generation request from its submission to the Engine to its terminal record; it is listed in
@@ -187,6 +207,7 @@ private:
     void handle_response_compact(const httplib::Request& req, httplib::Response& res);
     void handle_models(const httplib::Request& req, httplib::Response& res) const;
     void handle_model(const httplib::Request& req, httplib::Response& res) const;
+    void handle_capabilities(const httplib::Request& req, httplib::Response& res) const;
 
     void record_request_start(const RequestLogContext& context);
     [[nodiscard]] infernix::GenerationSchedulingObserver
@@ -222,7 +243,8 @@ private:
     // The image lane, attached once by attach_image_module. The ONLY image state this class keeps: the
     // routes and the /health fields are the lane's, reached through image_module(). The tag's /health
     // carries the lane's fields through append_image_health_fields; the capability route the fork
-    // carried (`/v1/capabilities`) is not in this tree, so nothing here promises it.
+    // carried (`/v1/capabilities`) is registered here, and publishes the lane's answer through
+    // image_capabilities_of.
     ImageModule* image_ = nullptr;
     Metrics metrics_;
     RequestHistory metrics_json_history_;
