@@ -327,7 +327,15 @@ SECTION_KEYS = {
 SECTION_REQUIRED = {
     EXEMPT_FILE_SECTION: ("file", "category", "reason", "does"),
     ANCHOR_EXEMPT_SECTION: ("file", "category", "reason", "sha256", "copy-set"),
-    CONTRACT_SECTION: ("feature", "required_files", "required target"),
+    # `required anchors` belongs here (I-R5-1). The contract branch below reads the key with
+    # keys[...], not keys.get(...), so a manifest that DROPS the key has to be stopped by the
+    # missing-key guard at the top of validate_inventory_row: without it the guard passes, the
+    # branch runs, and the run dies with an uncaught KeyError (exit 1, no VERDICT line) - a
+    # crash where the gate owes a manifest defect. Measured on a scratch copy of the delivered
+    # manifests with the key deleted from both contract rows; the key is required by the
+    # document's own contract-row specification above, and every other required key of every
+    # other inventory section is listed the same way.
+    CONTRACT_SECTION: ("feature", "required_files", "required anchors", "required target"),
 }
 # The category an inventory entry must carry (R2-2). The key is inert in those sections -
 # the row loop skips INVENTORY_SECTIONS, so no category check ever runs there - which is
