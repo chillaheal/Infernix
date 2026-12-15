@@ -511,7 +511,7 @@ endif()
 # 9 present, 19 absent; a pattern that also matches .c/.cc/.h names one more, image_lane_tests.c, an
 # artefact of its .c branch hitting image_lane_tests.cmake). The requirements live in the manifests:
 # docs/maintainer/fork-legs-in-upstream-files.md (the row for this file) and
-# docs/maintainer/fork-only-files.md:565 and :578 (the port: line of each suite's row). This comment
+# docs/maintainer/fork-only-files.md:565 and :579 (the port: line of each suite's row). This comment
 # is the pointer; those rows are the record.
 #   infernix_qwen4_exp_fast_paths_test (../qwen4_exp/test_fast_paths.cpp) - the fork's fast-path
 #     qualification table. src/models/qwen4/program/fast_paths.cpp (HEAD blob 124160 B, 1356 lines;
