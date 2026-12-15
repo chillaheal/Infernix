@@ -248,7 +248,19 @@ runboken med kommandorader, matta tal och fallgropar star i
    docs/maintainer/image-integration-points.md --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
    --offline --no-copy-set`. `-X utf8` ar obrigatigt: `py -3.13 -I` innebar `-E`, sa
    `PYTHONIOENCODING` ignoreras och grinden dor pa en cp1252 `UnicodeEncodeError` under
-   `LANE_GATE`-utskriften. Exit 1 ar normalfallet och det levererade tillstandet (per-rapport, inte
+   `LANE_GATE`-utskriften.
+   Undantag fran `py -3.11`-regeln langre upp i `## Local operations` (och tabellraden "Python
+   tooling | Python 3.11 py_compile and affected tests"): den regeln galler oforandrat for vanligt
+   Python-arbete i det har tradet, och uppstromsportens verktyg ar det enda angivna undantaget. De
+   kor `py -3.13`, matt i journalen for `windows-2026.12.11`: grinden
+   `py -3.13 -I -X utf8 tools/check_image_seams.py ...`, port-testerna i `tests/port/` och
+   copy-set-harledningen `py -3.13 -I tools/image_lane_copy_set.py ...`, och konverterar-Pytesten
+   `py -3.13 -X utf8 -m pytest tests/convert/test_cli.py`. Anledningen ar matt, inte smak: grinden
+   kraschar med cp1252 `UnicodeEncodeError` nar den skriver taggens icke-ASCII, sa den far inte koras
+   under en interpreter som inte far `sys.stdout.encoding` att bli UTF-8; `py -3.11`-regeln losar det
+   inte, och i `## Local operations` star inget om tolkningsversionen for portverktygen. Allt
+   utomfor den listan anvander fortfarande `py -3.11`.
+   Exit 1 ar normalfallet och det levererade tillstandet (per-rapport, inte
    dom): exit 2 = manifestet ar olvandbart, exit 0 = rent. Bedom en korning mot den arkiverade
    baslinjens radniva, aldrig mot returkoden. Borja aldrig fran ett byggfel.
 3. Kor `tools/port_lane.ps1 -DryRun`, sedan `-Apply -SkipSeamCheck`, fran en avdetacherad utcheckning
@@ -262,7 +274,11 @@ runboken med kommandorader, matta tal och fallgropar star i
    forvanta att drivern lamnar lane-integrationen (build-seamen, clamp-legen, serve-benen,
    test-registreringarna) och handportera den. Bygg med
    `cmake --build build-windows --config Release --target <t> -j 2 -- -m:1 -v:n`, aldrig via
-   `run_target.bat` (dess rad 11 bygger alltid donatorns trad).
+   `run_target.bat` (dess rad 11 bygger alltid donatorns trad). `-j 2` ar ett minnesvillkor, inte en
+   preferens: pilotens byggen kor pa en maskin med 2.37-3.95 GiB ledigt av 63.69 GiB totalt
+   (`task-8-report.md:309`, `task-9-report.md:169`, `:901`), och vid den belastningen far `-j 8` undan
+   MSBuilds child-noder sa loggen slutar rapportera de faktiska felen; `-m:1 -v:n` ar det som ger en
+   lankbar log.
 4. Var gron punkt: `infernix-serve` 0 diagnostik / 0 LNK med lankrad, `infernix_serve_options_test`
    lankad (`infernix_serve` ar ett STATIC-bibliotek och kan aldrig skriva ut en exe-lankning),
    host-tester via ctest, och en bildgenerering + en bildedit mot den nya basen (image-lanen ar var
