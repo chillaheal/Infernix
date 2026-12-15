@@ -301,12 +301,14 @@ probe_chat_template_caps(const std::function<int(const GenerationRequest&)>& cou
 
 std::string make_models_list(const std::string& model_id, std::int64_t created,
                              std::uint32_t max_model_len, const ModelMetadata& metadata,
-                             const ChatTemplateCaps& caps) {
+                             const ChatTemplateCaps& caps, std::string_view image_model_id) {
     // vLLM/llama.cpp-compatible discovery metadata for the configured per-request context limit.
     // Codex CLI's model-catalog refresh decodes a top-level `models` field and falls back to
-    // guessed metadata without it, so the same array is written under both keys.
-    const Json models = Json::array(
-        {make_model_object_json(model_id, created, max_model_len, metadata, caps)});
+    // guessed metadata without it, so the same array is written under both keys -- the image
+    // entry belongs to both, or a Codex client sees a catalog the router cannot match.
+    Json data = Json::array({make_model_object_json(model_id, created, max_model_len, metadata, caps)});
+    if (!image_model_id.empty()) { data.push_back(make_image_model_object_json(image_model_id, created)); }
+    const Json models = data;
     const Json payload = {{"object", "list"}, {"data", models}, {"models", models}};
     return payload.dump();
 }
@@ -315,6 +317,10 @@ std::string make_model_object(const std::string& model_id, std::int64_t created,
                               std::uint32_t max_model_len, const ModelMetadata& metadata,
                               const ChatTemplateCaps& caps) {
     return make_model_object_json(model_id, created, max_model_len, metadata, caps).dump();
+}
+
+std::string make_image_model_object(std::string_view image_model_id, std::int64_t created) {
+    return make_image_model_object_json(image_model_id, created).dump();
 }
 
 std::string make_error_body(const ApiError& error) {

@@ -50,12 +50,16 @@ struct ChatTemplateCaps {
 [[nodiscard]] ChatTemplateCaps
 probe_chat_template_caps(const std::function<int(const GenerationRequest&)>& count_prompt_tokens);
 
+// The /v1/models list. `image_model_id` is the image resource's public id, empty when no image
+// pipeline is attached. It is listed as a bare model object because the fields that describe a
+// language model (max_model_len, n_ctx, ftype) say nothing true about a diffusion pipeline.
 std::string make_models_list(const std::string& model_id, std::int64_t created,
                              std::uint32_t max_model_len, const ModelMetadata& metadata,
-                             const ChatTemplateCaps& caps);
+                             const ChatTemplateCaps& caps, std::string_view image_model_id = {});
 std::string make_model_object(const std::string& model_id, std::int64_t created,
                               std::uint32_t max_model_len, const ModelMetadata& metadata,
                               const ChatTemplateCaps& caps);
+std::string make_image_model_object(std::string_view image_model_id, std::int64_t created);
 std::string make_error_body(const ApiError& error);
 std::int64_t unix_time_now();
 
