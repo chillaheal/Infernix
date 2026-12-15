@@ -490,6 +490,11 @@ public:
 
     [[nodiscard]] bool is_available() const {
         std::lock_guard lock(queue_mutex_);
+        // A Degraded interlude is terminal: the restoration could not be confirmed, so the device state is
+        // unproven and nothing may be admitted. The serving layer answers it with the engine_unavailable 503.
+        if constexpr (kProgramInterlude) {
+            if (instance_.program->interlude_degraded()) { return false; }
+        }
         return !stopping_ && !failed_;
     }
 
@@ -1414,13 +1419,40 @@ private:
         if (changed) { publish_runtime_stats(); }
     }
 
+    // Whether the submit door is held closed by an image interlude. The engine then deliberately cannot
+    // admit any work at all for the whole length of a generation, which is routinely longer than the
+    // admission queue timeout, so queue deadlines must not run down meanwhile. A Degraded Program is
+    // excluded: there the door never reopens, so waiting is futile and the queue must keep expiring.
+    // Read before queue_mutex_ is taken -- the degraded check takes the Program's execution lock and the
+    // engine must not hold both at once.
+    [[nodiscard]] bool admission_door_held_by_interlude() {
+        if constexpr (!kProgramInterlude) { return false; }
+        else { return !instance_.program->submit_door_open() && !instance_.program->interlude_degraded(); }
+    }
+
     [[nodiscard]] bool expire_pending_requests() {
         std::vector<std::shared_ptr<Request>> cancelled;
         std::vector<std::shared_ptr<Request>> expired;
         bool have_pending = false;
         {
+            const bool door_held = admission_door_held_by_interlude();
             std::lock_guard lock(queue_mutex_);
             const auto now = Clock::now();
+            // Deadlines advance only while admission is possible, so a request parked behind an interlude is
+            // judged by the time it could actually have been admitted, not by the generation's wall clock.
+            if (door_held) {
+                if (interlude_door_held_since_ == Clock::time_point{}) { interlude_door_held_since_ = now; }
+            } else if (interlude_door_held_since_ != Clock::time_point{}) {
+                const auto hold_started = interlude_door_held_since_;
+                interlude_door_held_since_ = {};
+                // Each request keeps only the part of the hold that ran AFTER its own submission: one
+                // that arrives a moment before the door reopens has waited nothing, and must not be
+                // handed the whole generation as extra budget.
+                for (const auto& request : pending_) {
+                    const auto from = hold_started > request->submitted ? hold_started : request->submitted;
+                    if (now > from) { request->deadline += now - from; }
+                }
+            }
             for (auto it = pending_.begin(); it != pending_.end();) {
                 if ((*it)->cancelled.load(std::memory_order_acquire)) {
                     cancelled.push_back(*it);
@@ -2140,6 +2172,94 @@ private:
             return true;
         }
         return false;
+    }
+
+    // The worker loop's three answers about the submit door, so the loop keeps ONE call site for a whole
+    // coexistence interlude: RunRound = the door is open, fall through to the round body; Held = the door
+    // is closed, the loop has waited and must continue; StopLoop = terminal Degraded, the loop returns
+    // without the shutdown saves.
+    enum class DoorService : std::uint8_t {
+        RunRound,
+        Held,
+        StopLoop,
+    };
+
+    // The worker's side of an interlude, as one named helper: the worker loop calls this and never names
+    // the lane itself. While the Program holds the submit door closed the loop starts NO execution work --
+    // the interlude owns the device; queued, active and cancelled requests wait. Preempt the in-flight
+    // prefill to a yieldable VRAM point and ack the epoch, date the hold so the queue deadlines learn that
+    // admission is impossible, then wait for the reopen. It keys off the kProgramInterlude trait and the
+    // Program's own door/preempt/ack surface and nothing else: for a Program without that surface the body
+    // is discarded and the door is always open.
+    [[nodiscard]] DoorService service_interlude_door() {
+        if constexpr (!kProgramInterlude) {
+            return DoorService::RunRound;
+        } else {
+            if (instance_.program->submit_door_open()) { return DoorService::RunRound; }
+            if (instance_.program->interlude_degraded()) {
+                // Terminal: an interlude restoration failed and the device state is unproven, so
+                // nothing may execute and the shutdown saves are skipped -- requests fail and
+                // the process becomes the recovery unit.
+                std::scoped_lock execution_lock(execution_mutex_);
+                fail_all_locked(
+                    std::make_exception_ptr(RequestError(RequestErrorKind::Unavailable,
+                    "inference engine is Degraded: an image interlude restoration failed; "
+                    "restart the process")),
+                    false);
+                return DoorService::StopLoop;
+            }
+            if (instance_.program->interlude_preempt_outstanding()) {
+                // The interlude needs a yieldable VRAM point: pause every Prefill lane so the
+                // walk's residency ring returns, commit the pauses, then ack the epoch. The door stays
+                // closed -- only the in-flight prefill is preempted; nothing new is admitted.
+                preempt_for_interlude();
+                if (instance_.program->interlude_yieldable()) {
+                    instance_.program->signal_interlude_quiesced(instance_.program->interlude_preempt_epoch());
+                }
+            }
+            std::unique_lock lock(queue_mutex_);
+            // This is the only code the loop reaches for the whole hold: the round body in its caller,
+            // and with it expire_pending_requests(), is skipped by the continue. The hold is therefore
+            // dated here, on the first pass through the door after the close, or no queue deadline would
+            // ever learn that admission was impossible.
+            if (interlude_door_held_since_ == Clock::time_point{}) {
+                interlude_door_held_since_ = Clock::now();
+            }
+            queue_cv_.wait_for(lock, std::chrono::milliseconds(2), [this] {
+                return stopping_ || instance_.program->submit_door_open();
+            });
+            return DoorService::Held;
+        }
+    }
+
+    // The image interlude (submit door closed) asked the worker to reach a yieldable VRAM point. Pause every
+    // Prefill-phase resident lane replay-safe and commit each pause: abandoning a prefill walk is what
+    // returns the residency ring, and only the LAST prefill pause frees it (prefilling_besides), after which
+    // yield_for_image no longer freezes the expert pool. Reuses the round's commit primitive; runs under the
+    // Engine execution lock only (never the Program's), admits nothing, and never calls the waker. The
+    // preempted requests stay in paused_ and Replay when the door reopens.
+    void preempt_for_interlude() {
+        std::scoped_lock execution_lock(execution_mutex_);
+        auto boundary = begin_host_phase();
+        while (instance_.program->has_context_transaction()) {
+            if (!progress_context_transaction(boundary)) { break; } // settle a transaction that raced the close
+        }
+        for (;;) {
+            if (instance_.program->interlude_yieldable()) { break; }
+            std::optional<std::uint32_t> victim;
+            for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+                if (slots_[lane] && slots_[lane]->model_state == EngineRequestState::Prefill) {
+                    victim = lane;
+                    break;
+                }
+            }
+            if (!victim) { break; }                    // no Prefill lane left; the caller re-reads yieldable
+            if (!pause_resident(*victim)) { break; }   // cannot pause; the Program soft-fails after the ack check
+            while (instance_.program->has_context_transaction()) {
+                (void)progress_context_transaction(boundary); // commit Pausing -> Paused/Replay (ring returns)
+            }
+        }
+        finish_engine_phase(boundary, EngineHostPhase::Boundary);
     }
 
     // A paused request keeps its ledger; its resume binding restores from the deepest cached
@@ -3289,6 +3409,12 @@ private:
 
     void worker_loop() noexcept {
         for (;;) {
+            // The interlude's entire worker side is this one named call (service_interlude_door, beside
+            // preempt_for_interlude): it preempts to a yieldable point, acks the epoch, dates the hold and
+            // waits for the reopen. The round body below runs only while the door is open.
+            const DoorService door = service_interlude_door();
+            if (door == DoorService::StopLoop) { return; }
+            if (door == DoorService::Held) { continue; }
             bool maintain_busy = false;
             {
                 std::unique_lock lock(queue_mutex_);
