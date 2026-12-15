@@ -135,8 +135,11 @@ That name is **taken**: `git -C "<donor>" worktree list` today shows
 dies with `fatal: '..._r_source' already exists`. The future-run form names a worktree per tag:
 
 ```powershell
-git -C "<donor>" worktree add --detach "..\_r_source_<tagg>" b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
+git -C "<donor>" worktree add --detach "..\_r_source_<tagg>" <R>
 ```
+
+`<R>` ar var ref for den release-porten galler (pilotens `b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67`),
+aldrig taggens egen sha - kalltradet ska innehalla vart lane-arbete, inte uppstroms.
 
 Freeing a name is `git -C "<donor>" worktree remove "<path>"`, or `git -C "<donor>" worktree prune`
 after the directory is gone. Never `remove --force` a primed source that still carries uncommitted
