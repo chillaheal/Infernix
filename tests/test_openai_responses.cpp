@@ -1824,7 +1824,7 @@ int test_streamed_function_calls() {
         mixed_wire.insert(mixed_wire.end(), next.begin(), next.end());
     };
     const std::vector<std::string> hidden_events = mixed.tool_call_delta(
-        {.index = 0, .name = "generate_image", .arguments = R"({"prompt":"x"})"});
+        {.index = 0, .name = "generate_image", .arguments = R"({"prompt":"x"})", .complete = true});
     // This tree's adapter refuses an unusable delta by throwing: a second delta to a call that is
     // already complete, and an opening delta that carries no name.
     const auto refused = [&](const infernix::ToolCallDelta& value) {
