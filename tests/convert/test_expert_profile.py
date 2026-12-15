@@ -16,7 +16,7 @@ from tools.artifact.expert_profile import MAGIC, OBJECT_ID, ROLE, U32_MAX, encod
 from tools.artifact.reader import Artifact
 from tools.convert.model import Model
 from tools.convert.pipeline import convert
-from tools.convert.qwen4_exp import attach_expert_profile
+from tools.convert.qwen4 import attach_expert_profile
 from tools.convert.recipe import Recipe
 from tools.expert_cache_replay import host_tier
 from tools.expert_cache_replay.profile import profile_from_expert_state, profile_from_traces

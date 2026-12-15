@@ -13633,6 +13633,29 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 232 rader, var-only-rader (rader som inte finns i bas-blobben) 1, klustrade i 1 hunken; lines: 31 ar antalet rader i var blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 0 av 1 = 0%; 1 av vaara-only-raderna bar inget av residue-tokenen.
       direction: HISTORY_UNRESOLVED (F->ours removed 0 lines, F->tag added 248 lines)
 
+    file: tools/convert/qwen4.py
+    category: fork-leg
+    hunks: 2
+    lines: 8
+    residue: attach_expert_profile, shipped_profile, expert_profile
+    anchors: attach_expert_profile, shipped_profile, expert_profile
+    does: var gren landas i taggens modul, inte som var egen fil. Taggen bytte namn pa
+      tools/convert/qwen4_exp.py till tools/convert/qwen4.py, sa en kopia av var fil hade
+      lamnat tva moduler for samma familj i tradet; var fil ar darfor INTE portad, och
+      tests/convert/test_expert_profile.py importerar attach_expert_profile fran taggens
+      namn. Grenen ar en handunion (fork-leg): importen av tools.artifact.expert_profile som
+      shipped_profile och funktionen attach_expert_profile, text-exakt fran R:s blobb.
+      bevis F->ours: raw numstat 446 added / 112 deleted, matt pa tools/convert/qwen4_exp.py
+      (F har var namn, taggen har det inte): git -C <donor> diff --numstat F OurRef -- tools/convert/qwen4_exp.py
+      bevis F->tag: raw numstat 1103 added / 0 deleted pa tools/convert/qwen4.py - taggen la
+      till filen under det nya namnet, F har inget av namnen
+      matning (var blobb mot bas-blobben): var-only-rader 1103, klustrade i 1 hunk; taggens
+      modul bar inget av residue-tokenen fore grenen, sa de 8 raderna ar grenen alest: 1 import
+      och 7 rader inuti attach_expert_profile, matt i porttradets working tree med grindens
+      egen rule (nagon rad som bar nagon av de 3 tokenen)
+      direction: RENAME_ON_TAG (F->ours removed 112 lines, F->tag added 1103 lines under ett
+      annat filnamn)
+
     file: tools/convert/recipe.py
     category: fork-owns
     hunks: 2
