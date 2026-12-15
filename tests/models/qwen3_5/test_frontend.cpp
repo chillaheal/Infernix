@@ -3815,6 +3815,34 @@ int test_thinking_budget_control(const Frontend& frontend) {
     failures += check(frontend.thinking_close_tokens() == control.size() + 1U,
                       "thinking_close_tokens is not the control plus one post-close model token");
 
+    // The Engine's Clamp leg (runtime/engine/engine_core.h) takes the room a budget needs past itself from the session
+    // and rebuilds it with budget = effective_output - room, which it then re-validates at effective_output. That
+    // passes exactly when the figure the leg takes is the one this check asks, so the leg takes it whole.
+    const auto clamp_room = [](const auto& value) { return value.thinking_control_suffix_size() + 1U; };
+    const std::uint32_t room = clamp_room(session);
+    failures += check(room == frontend.thinking_close_tokens(),
+                      "the room the Clamp leg takes is not the family's close size");
+    // The clamped budget is the largest one that fits: the capacity check accepts the budget with exactly its room
+    // past it and refuses one token less.
+    const std::uint32_t capacity = 2U + room; // the budget of this session plus the room it needs
+    failures += check(!throws_invalid_argument([&] { session.validate_generation_capacity(capacity); }),
+                      "the capacity check refused the budget plus the room the Clamp leg gives it");
+    failures += check(throws_invalid_argument([&] { session.validate_generation_capacity(capacity - 1U); }),
+                      "the capacity check accepted one token less than the room it asks");
+    failures += check(
+        !throws_invalid_argument([&] {
+            frontend.make_output_session(prompt, stop, {}, infernix::ThinkingControlOptions{.budget = capacity - room})
+                .validate_generation_capacity(capacity);
+        }),
+        "the clamped budget did not pass the capacity check the leg re-validates");
+    failures += check(
+        throws_invalid_argument([&] {
+            frontend.make_output_session(prompt, stop, {},
+                                         infernix::ThinkingControlOptions{.budget = capacity - room + 1U})
+                .validate_generation_capacity(capacity);
+        }),
+        "the capacity check accepted a budget one token above the clamped one");
+
     const auto control_decision = session.preview_control(control, 18);
     failures +=
         check(control_decision.accepted_tokens == control.size() && !control_decision.finished() &&

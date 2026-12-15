@@ -155,6 +155,12 @@ infernix_add_test(infernix_inkling2_chat_template_test
   LIBRARIES infernix_jinja infernix::json
   NEEDS_SOURCE_DIR)
 
+# The thinking-budget capacity room (OutputSession) against the output session's own capacity check, at the room the
+# Engine's Clamp leg takes (host only).
+infernix_add_test(infernix_inkling2_thinking_capacity_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_thinking_capacity.cpp"
+  LIBRARIES infernix_model_runtime infernix_text infernix::json)
+
 # --spec dspark: the drafter's configuration against the geometry its kernels are built for (host only).
 infernix_add_test(infernix_inkling2_dspark_config_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_dspark_config.cpp"
