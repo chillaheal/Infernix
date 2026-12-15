@@ -2169,13 +2169,23 @@ def run_inventory_gate(repo_root, rows, *, upstream_sha, ours_sha, copy_set, bui
 
     # --- copy-set completeness: the old step only proved listed files exist --------------
     # The subject is the files the closure can actually demand travel with the port: the
-    # anchor exemptions (control 3: they carry no anchor, the copy set is the only thing
-    # that moves them), the companions a row names, and the required files of a feature
-    # contract - "for inkluderade targets". The copy set is the LANE's list; manifest 3's
+    # anchor exemptions that DECLARE travel (control 3: they carry no anchor, the copy set is
+    # the only thing that moves them, and `copy-set:` is the row's own declared transport
+    # requirement - a floor may not demand what the row says must not travel), the companions
+    # a row names, and the required files of a feature contract - "for inkluderade targets".
+    # The copy set is the LANE's list; manifest 3's
     # rows are the wider copy list a port driver reads, so a row outside the copy set is
     # counted UNCHECKED below, never silently passed and never failed here.
     if cs_doc is not None:
-        required_here = set(anchor_paths)
+        # The SAME test the membership control above uses (`claims`, computed from the row's
+        # own `copy-set:` key) decides the floor, so a declaration can never be overruled by
+        # the set it is measured against. Measured on this port: manifest 2's four keep-ours
+        # copies under the retired src/models/qwen4_exp/program/ name declare `copy-set: nej`,
+        # their twins src/models/qwen4/program/<same basename> are what the generated projects
+        # compile, and the port deleted the copies in eecf55040 - so demanding them in `files`
+        # was a bug, and the only control left on them is the row's `sha256:` pin.
+        required_here = set(norm_path(r["keys"].get("file")) for r in anchor_rows
+                            if r["keys"].get("copy-set", "").strip().lower() in ("ja", "yes"))
         required_here |= set(norm_path(c) for r in inv_rows for c in
                              split_list(r["keys"].get("companions", ""), ","))
         for r in contracts:

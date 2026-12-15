@@ -176,6 +176,12 @@ add_test(NAME infernix_port_manifest_set_tool_test
 # copy-set membership, and a feature contract names real files, anchors and a target.
 add_test(NAME infernix_port_ours_only_gate_test
   COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/port/test_ours_only_gate.py)
+# Copy-set golvet far inte overstyra en ankare-undantags egen `copy-set:`-deklaration: `nej`
+# betyder att filen INTE far farda med, och de fyra pensionerade kopior av
+# src/models/qwen4_exp/program/ ar fallet som beviste det. Testet bygger sin egen fixtur med
+# egna refar, sa det kraver ingen portad tran.
+add_test(NAME infernix_port_copy_set_completeness_test
+  COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/port/test_copy_set_completeness.py)
 # Register spills and local arrays: no kernel of the server may use more per-thread stack or local
 # memory, or hold more local stores and loads (SASS STL, LDL) in its code, than
 # the platform's list records (tools/cuda_stack/cuda_stack_allowlist.json on Windows,
