@@ -15,8 +15,10 @@
 #include "ops/linear/q6/q6_dispatch.h"
 #include "ops/linear/q8/q8_dispatch.h"
 #include "ops/linear/q8/q8_dual_int8_ops.h"
+#include "ops/linear/q8/q8_f16acc.h"
 #include "ops/linear/qsa_group.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -86,6 +88,17 @@ void validate_linear_semantics(const Tensor& x, const Weight& w, const Tensor& o
     if (!aligned_to(x.data, 16) || !aligned_to(out.data, 16)) {
         throw std::invalid_argument("linear: x/out must be non-null and 16-byte aligned");
     }
+    // Contract (linear.h): out must not overlap x. The BF16 A16 GEMM is not in-place safe; aliasing
+    // out onto x yields a data-dependent cross-threadblock WAR hazard that corrupts larger-magnitude
+    // inputs run-to-run (silent non-determinism, no trap). Enforce the no-alias contract so a
+    // violation fails loudly instead of corrupting silently.
+    const std::uintptr_t xbase = reinterpret_cast<std::uintptr_t>(x.data);
+    const std::uintptr_t obase = reinterpret_cast<std::uintptr_t>(out.data);
+    const std::uint64_t xbytes = (std::uint64_t)checked_numel(x, "x") * 2u;
+    const std::uint64_t obytes = (std::uint64_t)checked_numel(out, "out") * 2u;
+    if (xbase < obase + obytes && obase < xbase + xbytes) {
+        throw std::invalid_argument("linear: out must not overlap x (in-place is unsupported)");
+    }
     validate_linear_policy(policy);
 }
 
@@ -114,7 +127,7 @@ void dispatch_linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy
             detail::q8_dual_int8_linear(x, w, out, limbs, *workspace, stream);
             return;
         }
-        detail::q8_dispatch(x, w, out, policy, routes, stream);
+        detail::q8_dispatch(x, w, out, policy, routes, workspace, stream);
         return;
     case QType::BF16:
         detail::bf16_dispatch(x, w, out, policy, stream);
@@ -211,10 +224,13 @@ std::size_t linear_workspace_capacity_bytes(QType qtype, std::int32_t output_row
         (void)detail::select_q8_launch(output_rows, input_rows, min_tokens, policy, LinearRoutes::Exact);
         (void)detail::select_q8_launch(output_rows, input_rows, max_tokens, policy, LinearRoutes::Exact);
         // The encoded activations of q8-dual-int8 / a8-activations (the padded K of a Q8 matrix is K rounded up to
-        // 128; the admitted problems have none).
-        return column_invariant(policy) ? 0
-                                        : detail::q8_dual_int8_workspace_bytes(output_rows, input_rows, input_rows,
-                                                                               max_tokens, routes);
+        // 128; the admitted problems have none), and the f16-accumulate route's encoded activation wherever the
+        // interval reaches it. The arena must hold the larger of the two: the routes share it, not the query.
+        return column_invariant(policy)
+                   ? 0
+                   : std::max(detail::q8_dual_int8_workspace_bytes(output_rows, input_rows, input_rows, max_tokens,
+                                                                   routes),
+                              detail::q8_f16acc_workspace_capacity_bytes(output_rows, input_rows, max_tokens));
     case QType::BF16:
         // The column-invariant route (checked above) takes no workspace.
         if (!column_invariant(policy)) {
@@ -395,7 +411,7 @@ void linear_qsa_group(const Tensor& x, const Weight& w, Tensor* const* parts, Li
         // is stored).
         detail::q8_dual_int8_qsa_group(x, w, out, detail::q8_dual_int8_limbs(routes), workspace, stream);
     } else if (w.qtype == QType::Q8_G32_FP16) {
-        detail::q8_qsa_group(x, w, out, stream);
+        detail::q8_qsa_group(x, w, out, routes, &workspace, stream);
     } else {
         (void)detail::validate_mxfp8_weight(w, "linear_qsa_group");
         // MXFP8's routes give a column the same bits at every T; column invariance masks the others.

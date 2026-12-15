@@ -12,6 +12,7 @@
 #include "ops/gdn_input_proj/q8/q8_gdn_conv_prefill.h"
 #include "ops/gdn_input_proj/q8/q8_gdn_input_kernels.h"
 #include "ops/gdn_input_proj/q8/q8_gdn_input_plan.h"
+#include "ops/linear/q8/q8_f16acc.h"
 #include "ops/linear/q8/q8_dual_int8_ops.h"
 #include "ops/linear/q8/q8_shapes.h"
 #include "ops/linear/fp8/fp8_geometry.h"
@@ -436,6 +437,14 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& qkv, 
                 detail::launch_q8_n16384_k2560_split(x_column, weight, qkv_column, z_column,
                                                      LinearRoutes::Exact, stream);
             }
+            return;
+        }
+        if (has_route(routes, LinearRoutes::F16Accumulate) && detail::q8_f16acc_admits(weight.n, weight.k, cols) &&
+            weight.padded_shape[1] == weight.k) {
+            if (workspace == nullptr) {
+                throw std::invalid_argument("q8 gdn_input_proj: the f16-accumulate route requires caller workspace");
+            }
+            detail::q8_gdn_input_f16acc(x, weight, qkv, z, *workspace, stream);
             return;
         }
         detail::launch_q8_n16384_k2560_split(x, weight, qkv, z, routes, stream);
@@ -941,10 +950,13 @@ std::size_t gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int
             {input_rows, 8192, 4096, parent_rows, input_rows, min_tokens}, column_invariant(policy));
         (void)detail::q8_gdn_input_resolve_plan(
             {input_rows, 8192, 4096, parent_rows, input_rows, max_tokens}, column_invariant(policy));
-        // q8-dual-int8 / a8-activations: the encoded activations.
+        // q8-dual-int8 / a8-activations: the encoded activations, and the f16-accumulate route's encoded
+        // activation wherever the interval reaches it. The arena must hold the larger of the two.
         return column_invariant(policy)
                    ? 0
-                   : detail::q8_dual_int8_workspace_bytes(parent_rows, input_rows, input_rows, max_tokens, routes);
+                   : std::max(detail::q8_dual_int8_workspace_bytes(parent_rows, input_rows, input_rows, max_tokens,
+                                                                   routes),
+                              detail::q8_f16acc_workspace_capacity_bytes(parent_rows, input_rows, max_tokens));
     }
     throw std::invalid_argument("gdn_input_proj workspace: unsupported parent profile");
 }
