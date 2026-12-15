@@ -10715,6 +10715,18 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 293 rader, var-only-rader (rader som inte finns i bas-blobben) 83, klustrade i 6 hunken; lines: 3 ar antalet rader i var blobb som bar nagon av de 1 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 3 av 83 = 4%; 80 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 9 lines, F->tag added 315 lines)
 
+    file: tests/models/qwen4/tests.cmake
+    category: fork-adds
+    hunks: 1
+    lines: 11
+    residue: infernix_qwen4_exp_fast_paths_test, infernix_qwen4_exp_gate_launch_window_real_test, gate_launch_window_fault, gate_launch_window_stall_ns, check_gate_launch_window_fault, gate_window_log, stop_gate_watchdog, INFERNIX_TMP_GATE_TIMEOUT_MS, image_lane_tests, src/models/qwen4_exp/program/program_impl.h
+    anchors: infernix_qwen4_exp_gate_launch_window_real_test, infernix_qwen4_exp_fast_paths_test, gate_launch_window_fault, INFERNIX_TMP_GATE_TIMEOUT_MS
+    does: var text i den taggen-agda filen: bildbanans include (vaara rader 493-501, portad av 869dc1b8b) och pending-legs-blocket (503-541) som haller de tva qwen4_exp-suite utanfor bygget tills sinen ar ympad pa den kommilerade Program. Texten ar det enda stallet kravet star, sa raden ar det tvingande minnet: tar nagon bort blocket forsvinner ankarna och grinden svarar MISSING fork-leg.
+      bevis F->ours: raw numstat 541 added / 0 deleted, -w numstat 541 / 0; raw-line inversions 0, extra kopior 0, var-only-rader mot F 541 (filen finns inte pa F)
+      bevis F->tag: raw numstat 491 added / 0 deleted, -w numstat 491 / 0; raw-line inversions 0, extra kopior 0
+      matning (var fil mot windows-2026.12.11-blobben, 2026-12-15): 50 tillagda rader / 0 borttagna i 1 hunk (git diff --no-index --numstat/-U0, tagg-blobben 491 rader, var fil 541 rader 33246 bytes); lines: 11 ar antalet rader i var fil som bar nagon av de 10 residue-tokenen (grep -c -e per token, union).
+      direction: HISTORY_UNRESOLVED (F har ingen version av filen, F->tag added 491 lines)
+
     file: tests/models/resume_cold_probe.h
     category: fork-owns
     hunks: 1

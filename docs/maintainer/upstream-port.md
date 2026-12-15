@@ -237,7 +237,12 @@ Hazards, all measured:
   `grep -rn "qwen4_exp/tests.cmake"` over `*.cmake` and `CMakeLists.txt` hits only a comment
   (`tests/models/qwen4_exp/image_lane_tests.cmake:9`); `tests/CMakeLists.txt` includes
   `models/qwen4/tests.cmake` (`:11`), never `models/qwen4_exp/tests.cmake`, and
-  `tests/models/qwen4/tests.cmake:500` includes `../qwen4_exp/image_lane_tests.cmake` only. The
+  `tests/models/qwen4/tests.cmake:500` includes `../qwen4_exp/image_lane_tests.cmake` only. Measured
+  2026-12-15: that file is 541 lines and, from its 503, also carries the 39-line pending-legs comment
+  that keeps the two suites of `tests/models/qwen4_exp/` the tag has no equivalent of out of the
+  build - it registers nothing, adds no include, and its requirement is the row for
+  `tests/models/qwen4/tests.cmake` in manifest 2, whose four anchors fail the gate if the text is
+  deleted. The
   upstream-name counterparts of all 21 (`tests/models/qwen4/test_*.cpp`) DO exist at HEAD, so the
   build the tree actually configures is complete, and manifest 1:1891-1893 documents the file as
   "produces a file nothing includes". Latent, and NOT closed by the copy set: a replay that includes
