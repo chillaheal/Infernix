@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -163,9 +164,42 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--plan"},
 };
 
+#ifdef INFERNIX_IMAGE
+// The image lane's five options, spelled and valued as its own table of this name
+// (serve/image_serve_options.cpp:17-23) spells them: each takes a value and none repeats. The
+// lane's entries stay in that file, where its parser reads them; this copy is only what the
+// accessor needs, so the table agrees with the help block serve_usage_text splices in below.
+constexpr std::array kImageServeOptionArities{
+    product::ConfigOption{"--image-artifact"},
+    product::ConfigOption{"--image-family"},
+    product::ConfigOption{"--image-text-processor"},
+    product::ConfigOption{"--image-prompt-enhancer-url"},
+    product::ConfigOption{"--image-retention-days"},
+};
+
+// The upstream table with the lane's five appended: one contiguous span for the accessor, which
+// reports the whole of what this build's --help advertises and its parser accepts.
+constexpr std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()>
+merge_serve_option_arities() {
+    std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()> merged{};
+    std::size_t index = 0;
+    for (const ServeOptionArity& option : kServeOptionArities) { merged[index++] = option; }
+    for (const ServeOptionArity& option : kImageServeOptionArities) { merged[index++] = option; }
+    return merged;
+}
+
+constexpr auto kServeOptionAritiesWithImage = merge_serve_option_arities();
+#endif
+
 } // namespace
 
-std::span<const product::ConfigOption> serve_option_arities() noexcept { return kServeOptionArities; }
+std::span<const product::ConfigOption> serve_option_arities() noexcept {
+#ifdef INFERNIX_IMAGE
+    return kServeOptionAritiesWithImage; // the lane's --image-* options are advertised by --help
+#else
+    return kServeOptionArities; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
+}
 
 namespace {
 
