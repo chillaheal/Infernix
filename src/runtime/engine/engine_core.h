@@ -139,7 +139,9 @@ public:
             separate_ngram_seed_ = options.fast_paths && !options.lossless;
         }
         diagnostics_ = options.diagnostic_observer;
-        scheduler_.set_decode_share(decode_share_from_environment());
+        const DecodeShare decode_share = decode_share_from_environment();
+        scheduler_.set_decode_share(decode_share);
+        decode_share_armed_ = decode_share.share > 0.0;
         if (options.context_cache.enabled &&
             !options.context_cache.hybrid.persistent_file.empty()) {
             prefix_save_interval_ = options.context_cache.hybrid.persistent_save_interval;
@@ -3653,7 +3655,8 @@ private:
                 }
                 controls = std::move(selected_control);
                 finish_engine_phase(boundary, EngineHostPhase::Boundary);
-                const auto decode_started = Clock::now();
+                const auto decode_started =
+                    decode_share_armed_ ? Clock::now() : Clock::time_point{};
                 if (!controls.empty()) {
                     set_host_work_class(HostWorkClass::Control);
                     const auto control_started = Clock::now();
@@ -3695,13 +3698,15 @@ private:
                     charge_service(mark);
                     executed = true;
                 }
-                if (controls.empty() && decode.empty()) {
-                    scheduler_.decode_work_absent();
-                } else {
-                    scheduler_.decode_work_finished(static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                                             decode_started)
-                            .count()));
+                if (decode_share_armed_) {
+                    if (controls.empty() && decode.empty()) {
+                        scheduler_.decode_work_absent();
+                    } else {
+                        scheduler_.decode_work_finished(static_cast<std::uint64_t>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                                                 decode_started)
+                                .count()));
+                    }
                 }
                 if (instance_.program->has_context_transaction()) {
                     set_host_work_class(HostWorkClass::Control);
@@ -3743,7 +3748,8 @@ private:
                 }
                 // A protected unit (Replay, a recovering request) never gives way to the decode
                 // share; any other waits while the share still owes Control/Decode time.
-                const bool shared_unit = lane && !slots_[*lane]->is_replaying() &&
+                const bool shared_unit = decode_share_armed_ && lane &&
+                                         !slots_[*lane]->is_replaying() &&
                                          !slots_[*lane]->recovery_pending;
                 if (lane && !(shared_unit && scheduler_.prefill_yields())) {
                     const auto request = slots_[*lane];
@@ -3796,7 +3802,9 @@ private:
                             if (group.size() > 1) {
                                 run_prefill_group(group, snapshot_cancellations());
                                 // The group's rows commit their prompt together (run_prefill_group).
-                                complete = request->prefill_remaining_tokens() == 0;
+                                if (shared_unit) {
+                                    complete = request->prefill_remaining_tokens() == 0;
+                                }
                             } else {
                                 complete = run_prefill_step(*lane, snapshot_cancellations());
                             }
@@ -3914,6 +3922,9 @@ private:
     std::shared_ptr<Request> context_owner_;
     std::vector<std::shared_ptr<Request>> paused_;
     Scheduling scheduler_;
+    // The share's switches read above 0 (decode_share_from_environment). Share 0 is the tag's behaviour,
+    // so a worker cycle that never arms it skips the share's clock reads and its decode-ready scan.
+    bool decode_share_armed_ = false;
     std::array<bool, kMaximumConcurrency> runnable_units_{};
     // This cycle's prefill permit's lane and its companions (reserve_resident_units; engine-architecture "Prefill
     // order"): lanes whose whole remaining prompt joins the permit's prompt call. Empty without one.

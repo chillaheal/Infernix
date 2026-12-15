@@ -33,8 +33,8 @@ constexpr Registration kSwitches[] = {
     {"INFERNIX_TMP_GRAPH_EDGES", Scope::Every, Kind::Value},
     // The scheduler's decode share (runtime/engine/engine_core.h, decode_share_from_environment): a
     // prefill unit's share of decode batches and the remaining tokens below which it stops. Same bits.
-    {"INFERNIX_TMP_DECODE_SHARE", Scope::All, Kind::Value},
-    {"INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS", Scope::All, Kind::Value},
+    {"INFERNIX_TMP_DECODE_SHARE", Scope::Every, Kind::Value},
+    {"INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS", Scope::Every, Kind::Value},
     // Diagnostic: the CPU team's rates on 32 records in three memories, logged at startup
     // (runtime/expert_offload/expert_offload.cpp, cpu_probe_detail; candidates §11.2 OR-08).
     {"INFERNIX_TMP_CPU_PROBE_DETAIL", Scope::All, Kind::Flag},

@@ -17,11 +17,14 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string expected = argv[1];
-    // Inkling 2's startup line lists the switches that act on it (the decode graphs' edge census), not the
-    // offloaded-expert ones, and an offload switch's value, malformed or not, does not fail its start.
+    // Inkling 2's startup line lists the switches that act on it (the decode graphs' edge census and the
+    // scheduler's decode share, both read by the Engine core every Program runs), not the offloaded-expert
+    // ones, and an offload switch's value, malformed or not, does not fail its start.
     try {
         const std::string inkling = switches::describe(switches::Scope::Inkling2);
         if (inkling.find("INFERNIX_TMP_GRAPH_EDGES=") == std::string::npos ||
+            inkling.find("INFERNIX_TMP_DECODE_SHARE=") == std::string::npos ||
+            inkling.find("INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS=") == std::string::npos ||
             inkling.find("INFERNIX_TMP_CONTINUING_PROMPT") != std::string::npos ||
             inkling.find("INFERNIX_TMP_LINK_SHARE") != std::string::npos ||
             inkling.find("INFERNIX_TMP_GW_SHAPE") != std::string::npos) {
