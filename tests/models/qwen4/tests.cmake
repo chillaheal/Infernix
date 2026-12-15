@@ -489,3 +489,13 @@ infernix_add_real_group(infernix_qwen4_artifact_pass_candidate_real_test FAMILY 
   "prefill_group candidate")
 infernix_add_real_group(infernix_qwen4_artifact_pass_dflash2_real_test FAMILY qwen4 PASS artifact_pass CASES
   "resume_cold dflash2")
+
+# The image lane's coexistence suites (the yield, the interlude forwards, the production route, the
+# failure machine and the queue budget): tests/models/qwen4_exp/image_lane_tests.cmake. One line, in
+# the place the suites themselves used to occupy. Gated by INFERNIX_IMAGE (they drive the image interlude
+# through the lane; the chat-internal device-lease facade contract has its own always-built host test).
+# The lane's own file keeps its name at OurRef, in the sibling directory the manifest pins it to; the
+# tag's registration point for this family is this file, included from tests/CMakeLists.txt.
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/image_lane_tests.cmake")
+endif()

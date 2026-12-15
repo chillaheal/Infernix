@@ -268,6 +268,13 @@ infernix_add_family_op_test(infernix_candidate_selector_test FAMILY sampling
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_candidate_selector.cpp"
   LIBRARIES infernix_ops)
 
+# The image lane's own op suites (the DiT kernels and the joint-sequence ceiling):
+# tests/ops/image_lane.tests.cmake. One line, in the place the suites themselves used to occupy.
+# Gated by INFERNIX_IMAGE (the DiT kernels live in infernix_image_ops, built only with the lane).
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/image_lane.tests.cmake")
+endif()
+
 # The DSpine code bridge and refinement Ops against FP64 oracles of their formulas.
 infernix_add_family_op_test(infernix_dspine_test FAMILY sampling
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_dspine.cpp"
@@ -721,12 +728,6 @@ infernix_add_family_op_test(infernix_inkling2_dspark_test FAMILY inkling2
 infernix_add_family_op_test(infernix_inkling2_vision_test FAMILY inkling2
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_inkling2_vision.cu"
   LIBRARIES infernix_ops)
-
-# DiT complex 3-axis RoPE (use_real=false): synthetic BF16 q/k against a FP64 complex oracle over a
-# real positional cis table. Skips (77) with no CUDA device.
-infernix_add_op_test(infernix_rope_c64_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_rope_c64.cu"
-  LIBRARIES infernix_ops infernix_image_ops)
 
 # The family executables of every op test above (infernix_ops_<family>_test).
 infernix_finish_op_families()
