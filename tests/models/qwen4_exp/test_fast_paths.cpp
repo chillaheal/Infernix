@@ -268,7 +268,7 @@ int main() {
                           "gdn-f16-accumulate is registered where it was measured faster and passed");
     }
     failures += check(exact.gdn_arithmetic == infernix::ops::GdnChunkArithmetic::Compensated,
-                      "the exact route keeps the GDN prefill exact");
+                      "the exact route keeps the GDN prefill on its compensated arithmetic");
     selection.paths = {FastPath::GdnF16Accumulate};
     failures += check(q::fast_path_applies(FastPath::GdnF16Accumulate, recipe_c, options) &&
                           selection.forward().gdn_arithmetic == infernix::ops::GdnChunkArithmetic::Fp16Accumulate,
