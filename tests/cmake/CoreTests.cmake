@@ -67,6 +67,14 @@ foreach(name value IN ZIP_LISTS malformed_names malformed_values)
     ENVIRONMENT "INFERNIX_TMP_CONTINUING_PROMPT=${value}")
 endforeach()
 
+# The decode share's switches (runtime/engine/engine_core.h, decode_share_from_environment): armed,
+# its readers get the arm's values and the startup line lists them; every entry above is the unset
+# arm (share 0, the behaviour without the switch).
+add_test(NAME infernix_temporary_switches_decode_share_test
+  COMMAND infernix_temporary_switches_test 0 decode_share)
+set_tests_properties(infernix_temporary_switches_decode_share_test PROPERTIES
+  ENVIRONMENT_MODIFICATION "INFERNIX_TMP_CONTINUING_PROMPT=unset:;INFERNIX_TMP_DECODE_SHARE=set:0.5;INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS=set:32768")
+
 # The prefill expert stream's gated plans with copy-ahead (candidates BX-09): slots, tables and record bytes; CSF banks'
 # records expanded in their slots.
 infernix_add_test(infernix_expert_stream_test SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_expert_stream.cpp"

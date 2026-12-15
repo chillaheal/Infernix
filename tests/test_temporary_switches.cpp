@@ -6,13 +6,14 @@
 #include "core/temporary_switches.h"
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 int main(int argc, char** argv) {
     namespace switches = infernix::temporary_switches;
-    if (argc != 2) {
-        std::cerr << "usage: infernix_temporary_switches_test malformed|<expected fraction>\n";
+    if (argc < 2 || argc > 3) {
+        std::cerr << "usage: infernix_temporary_switches_test malformed|<expected fraction> [decode_share]\n";
         return 2;
     }
     const std::string expected = argv[1];
@@ -45,6 +46,25 @@ int main(int argc, char** argv) {
     if (switches::continuing_prompt() != std::stod(expected)) {
         std::cerr << "INFERNIX_TMP_CONTINUING_PROMPT read as " << switches::continuing_prompt() << ", expected "
                   << expected << '\n';
+        return 1;
+    }
+    // The decode share's switches, read by decode_share_from_environment() at Engine construction:
+    // registered, so the readers resolve (an unregistered name throws std::logic_error), the arm's
+    // value reaches them, and every Qwen-family start's line lists them (unset: the scheduler's
+    // share 0, the behaviour without the switch).
+    const bool armed = argc == 3 && expected == "0" && argv[2] == std::string("decode_share");
+    if (switches::number("INFERNIX_TMP_DECODE_SHARE", 0.0, 0.0, 1.0) != (armed ? 0.5 : 0.0) ||
+        switches::integer("INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS", 0, 0,
+                          std::numeric_limits<std::uint32_t>::max()) != (armed ? 32768 : 0)) {
+        std::cerr << "the decode share switches read wrongly\n";
+        return 1;
+    }
+    const std::string suffix = armed ? "=0.5" : "=unset";
+    const std::string token  = armed ? "=32768" : "=unset";
+    if (const std::string line = switches::describe(switches::Scope::All);
+        line.find("INFERNIX_TMP_DECODE_SHARE" + suffix) == std::string::npos ||
+        line.find("INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS" + token) == std::string::npos) {
+        std::cerr << "the startup line lists the decode share switches wrongly: " << line << '\n';
         return 1;
     }
     std::cout << "PASS temporary switches\n";
