@@ -1562,6 +1562,11 @@ int test_common_objects() {
                           with_image["data"][1]["object"] == "model" &&
                           with_image["data"][1]["owned_by"] == "infernix",
                       "the image resource is listed beside the chat model");
+    failures += check(!with_image["data"][1].contains("max_model_len") &&
+                          !with_image["data"][1].contains("meta"),
+                      "the image entry claims no language-model capabilities");
+    failures += check(with_image["data"][0]["meta"]["n_ctx"] == 240000,
+                      "the chat entry keeps its full meta next to the image entry");
     // The dual key is this tree's contract (upstream added it for Codex CLI's catalog refresh): the
     // image entry must reach BOTH arrays, or a Codex client sees a catalog the router cannot match.
     failures += check(with_image["models"].is_array() && with_image["models"] == with_image["data"],

@@ -1,4 +1,5 @@
-# The image lane's coexistence suites on the qwen4_exp Program.
+# The image lane's coexistence suites, on the compiled qwen4 Program (src/models/qwen4/program/program.h):
+# the retired src/models/qwen4_exp/program/ copy is deleted, so these sources name the compiled header.
 #
 # These are the LLM<->image suites: the one-shot yield that hands physical VRAM back, the first real
 # image op and the whole DiT forward running on the yielded region, the production route through

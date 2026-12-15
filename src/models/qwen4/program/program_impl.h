@@ -4572,6 +4572,7 @@ public:
     static bool graphs_inert_testing() noexcept { return active_->graphs_inert(); }
     static bool submit_open_testing() noexcept { return active_->submit_open(); }
 
+private:
     // Test support for the interlude's KV term: takes the elastic pool above its base through the same
     // grow_kv a long request uses, then marks it busy so nothing hands the pages back before the yield
     // runs. A request's own lane release shrinks the pool at once, so this is how a certification reaches
@@ -4590,6 +4591,7 @@ public:
         kv_busy();
     }
 
+public:
     // ---- device-lease facade implementation ---------------------------------------------------------
     // The ONE place that reaches residency_/plan_/pool_/kv_vmm_/vram_mutex_/execution state for the yield /
     // quiesce / rollback algorithm in device_lease.cpp. Each method is a thin wrapper over a private member,
