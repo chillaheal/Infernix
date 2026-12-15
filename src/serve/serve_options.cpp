@@ -165,10 +165,10 @@ constexpr std::array kServeOptionArities{
 };
 
 #ifdef INFERNIX_IMAGE
-// The image lane's five options, spelled and valued as its own table of this name
-// (serve/image_serve_options.cpp:17-23) spells them: each takes a value and none repeats. The
-// lane's entries stay in that file, where its parser reads them; this copy is only what the
-// accessor needs, so the table agrees with the help block serve_usage_text splices in below.
+// The image lane's five options, copied from its own table in serve/image_serve_options.cpp with
+// the arity that table carries: each takes a value and none repeats. That table is the parse
+// authority and stays what the lane's parser reads; this copy is only what the accessor needs, so
+// the table agrees with the help block serve_usage_text splices in below.
 constexpr std::array kImageServeOptionArities{
     product::ConfigOption{"--image-artifact"},
     product::ConfigOption{"--image-family"},
