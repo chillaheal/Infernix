@@ -402,7 +402,7 @@ static void test_resident_ledger_is_additive() {
     // test_peak_reservation_is_claimed_by_the_site_that_wins drives both shapes, and
     // test_every_peak_winner_has_a_site is the gate that refuses an arm that lost its way to a site.
     {
-        qi::ResidentLedger qi::ResidentLedger::* const arms[] = {
+        std::uint64_t qi::ResidentLedger::* const arms[] = {
             &qi::ResidentLedger::dit_max_object_bytes,
             &qi::ResidentLedger::dit_max_block_object_bytes,
         };
