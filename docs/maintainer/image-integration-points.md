@@ -1090,6 +1090,29 @@ fork's shape of everything else in those files is not the lane's business.
       to start (build-green, test-green, and the failure looks like a bad command line). One of the
       counted lines is upstream's own `--vision-offload` help text. The four ServeOptions members
       themselves stay upstream-owned (see `src/serve/serve_options.h`).
+      RED, disclosed by Task 15e (2026-12-15) and deliberately NOT re-recorded: this row is red in
+      the port tree. The gate measures 23 token-carrying lines against `lines: 10`
+      (`LANE_GATE src/serve/serve_options.cpp: 23 line(s) carry a lane token, manifest says 10`);
+      the archived baseline `.agent/upstream-check/t12b-gate-strict.txt` had it green
+      (`PASS seam src/serve/serve_options.cpp calls=7 lane-lines=10`), so the drift came in with the
+      port's own landing - exactly what the Task 5 note above predicts for a landing that touches
+      this file without re-measuring it. The 23 measured lines are :2, :168, :172, :173, :174, :175,
+      :176, :177, :182, :184, :187, :191, :198, :200, :212, :214, :844, :910, :1059, :1060, :1061,
+      :1823, :1825 (the gate's own semantics, `tools/check_image_seams.py:986-990`, on the eight
+      `residue:` tokens as this row lists them, unchanged). The increase sits in the lane's own arity
+      table and its merge, which the port landed at :172-:198 - `constexpr std::array
+      kImageServeOptionArities{` (:172) with its five `product::ConfigOption{"--image-*"}` entries
+      (:173-:177), the merged-array declarations (:182, :184, :187), `constexpr auto
+      kServeOptionAritiesWithImage = merge_serve_option_arities();` (:191) and `return
+      kServeOptionAritiesWithImage;` (:198) - plus the parse-loop comment at :1060; they match the
+      row's broad `image`/`Image` tokens. The baseline run was green and printed no hit list, so the
+      row's original 10 lines are not recoverable from the log: the 13-line delta has to be audited
+      line by line against the lane's copy-list, and that audit is the owner's, not Task 15e's (owner
+      decision 2026-12-15), so `lines:` stays 10 and the row stays red. Of this row's keys nothing
+      was changed. The four typed calls it guards are all present in the working tree and pinned by
+      `anchors:`: `image_option_arity(name)` (:212), `image_help_text()` (:910),
+      `parse_image_option(arg, options, require_value, parse_nonnegative_int)` (:1061) and
+      `validate_image_options(options)` (:1825).
 
 ### src/serve/serve_options.h
     our path: src/serve/serve_options.h
