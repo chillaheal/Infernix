@@ -228,3 +228,49 @@ only when that work is in scope. Install or upgrade dependencies only when the t
 
 Create commits only when requested. Use Conventional Commit subjects with concise lowercase types
 such as `feat`, `fix`, `perf`, `bench`, `test`, `build`, `refactor`, `docs`, or `chore`.
+
+## Uppströmsporter
+
+Normalfallet ar en uppstroms release, inte en merge. Riktningen ar hard, och den fullstandiga
+runboken med kommandorader, matta tal och fallgropar star i
+[Upstream port runbook](docs/maintainer/upstream-port.md):
+
+1. Bas = senaste release-taggen fran uppstroms remote (`windows-YYYY.MM.DD`), aldrig main-tipp och
+   aldrig en merge av uppstroms in i var gren: vi har ingen merge-base (`git merge-base` mellan var
+   ref `b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67` och taggen `windows-2026.12.11` exit 1, 491
+   commits hos oss mot 3319 hos taggen). R mot T ar darfor inte nagon delta-orakel:
+   `git rev-list`/`git diff` mellan var ref och taggen raknar allt i bade hall och kan inte saga
+   vad som ar vart arbete. Klasificering mats mot F (`a93eee5608a35e4e0b14cfccceee3146f402259e`)
+   och manifesten, se `docs/maintainer/image-integration-points.md`.
+2. Las de tre manifesten forst och kor grinden mot dem, med cwd = port-tradet:
+   `py -3.13 -I -X utf8 tools/check_image_seams.py --manifest docs/maintainer/fork-only-files.md
+   --manifest docs/maintainer/fork-legs-in-upstream-files.md --manifest
+   docs/maintainer/image-integration-points.md --ours b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67
+   --offline --no-copy-set`. `-X utf8` ar obrigatigt: `py -3.13 -I` innebar `-E`, sa
+   `PYTHONIOENCODING` ignoreras och grinden dor pa en cp1252 `UnicodeEncodeError` under
+   `LANE_GATE`-utskriften. Exit 1 ar normalfallet och det levererade tillstandet (per-rapport, inte
+   dom): exit 2 = manifestet ar olvandbart, exit 0 = rent. Bedom en korning mot den arkiverade
+   baslinjens radniva, aldrig mot returkoden. Borja aldrig fran ett byggfel.
+3. Kor `tools/port_lane.ps1 -DryRun`, sedan `-Apply -SkipSeamCheck`, fran en avdetacherad utcheckning
+   av var ref med `-OurRef b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67` - aldrig `-OurRef
+   image-generation`: grenen ar 24 filer efter var ref och 8 av dem ar copy-set-filer, sa den tyst
+   tappar image-lane-arbete. KopieringsSlingan (`port_lane.ps1:156-182`) ar ovillkorlig och copy-set
+   innehaller grinden, drivern och mataren, sa en korning UTAN `-SkipSeamCheck` fran en oprimed
+   kalla skriver over dem. Copy-set ar handredigerat (206 poster mot en nyharledd 187), sa
+   `-DryRun` ar inte avgorende for filmedlemskap. Patchar som inte gar att applicera rapporteras som
+   NEEDS_MANUAL och porteras for hand, familj for familj, med bygget som grind efter varje familj;
+   forvanta att drivern lamnar lane-integrationen (build-seamen, clamp-legen, serve-benen,
+   test-registreringarna) och handportera den. Bygg med
+   `cmake --build build-windows --config Release --target <t> -j 2 -- -m:1 -v:n`, aldrig via
+   `run_target.bat` (dess rad 11 bygger alltid donatorns trad).
+4. Var gron punkt: `infernix-serve` 0 diagnostik / 0 LNK med lankrad, `infernix_serve_options_test`
+   lankad (`infernix_serve` ar ett STATIC-bibliotek och kan aldrig skriva ut en exe-lankning),
+   host-tester via ctest, och en bildgenerering + en bildedit mot den nya basen (image-lanen ar var
+   produkt, den far inte lamnas okord). Ett bygbart trad ar INTE en gron lane: under ett
+   bygg-endast-direktiv ar lankning den enda acceptens som gilt, och exe, ctest, server, HTTP,
+   modellinlasmning och GPU hor till planens sista steg med agaren narvarande. Tagga
+   `image-lane-<tagg>` (kommandoraden i runbokens finala steg) forst nar smoke-testet ar godkant -
+   taggnamnet certifierar en kor lane - och skriv korjournalen i `.agent/port-runs/<tagg>.md`.
+
+Det ar forbjudet att mergea uppstroms in i fork-grenen. Nattportar till en egen gren, med en
+release-tagg som bas enligt punkt 1.
