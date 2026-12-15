@@ -21,7 +21,9 @@
 // Host-only, no GPU. Skips (77) without INFERNIX_QWENVL_PROCESSOR (the processor dir holding
 // tokenizer.json / tokenizer_config.json) or INFERNIX_IMAGE_ORACLE (holding the oracle dirs).
 
-#include "models/qwen3_5/frontend/tokenizer.h"
+// The tokenizer's home at this tag is src/text (infernix::text); at our ref it was the qwen3_5
+// frontend, whose header the tag deleted with the file this suite guards.
+#include "text/tokenizer.h"
 
 #include <nlohmann/json.hpp>
 
@@ -37,8 +39,8 @@
 namespace {
 
 using json = nlohmann::json;
-using Tokenizer = infernix::models::qwen3_5::frontend::Tokenizer;
-using TokenizerResources = infernix::models::qwen3_5::frontend::TokenizerResources;
+using Tokenizer = infernix::text::Tokenizer;
+using TokenizerResources = infernix::text::TokenizerResources;
 
 void die(const std::string& message) { std::printf("  ERROR %s\n", message.c_str()); std::exit(1); }
 
