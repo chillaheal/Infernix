@@ -1099,6 +1099,19 @@ and reasoning-token details; choices carry `logprobs: null` when log probabiliti
 requested, and aggregate assistant messages carry `refusal: null` because refusal output is not
 supported.
 
+The picture call this server runs for itself (`generate_image`, built with the image lane,
+`INFERNIX_IMAGE`) reaches the client as nothing at all, and the renderers are what keep it there: the
+Engine streams it as any other call, and its deltas earn no chunk, no Chat `index`, no Anthropic
+content block and no `index`, no Responses Item and no `output_index`, while the calls beside it are
+numbered as if it had never been in the round (Chat `delta.tool_calls` indices stay 0, 1, 2 ...; an
+Anthropic tool block keeps the index the text block left it; the Items around it keep their output
+positions). It stays in each renderer's own list of streamed calls, because that round's result counts
+it and the terminal match above runs by position; a hidden call the result does not carry is dropped
+from the list there, which is what lets a picture round close its stream with no call at all. What the
+draw did rides the lane's `image_tool_attempts` witness on the one chunk that closes the stream. A
+delta this tree's adapter cannot use - one that reaches a call already complete, or opens one with no
+name - is refused there, as every other unusable delta is.
+
 Generated text goes out in whole UTF-8 characters, on every API and streamed or not: a character
 whose bytes span several tokens is sent with its last byte, and a reply that ends inside one (an
 output limit between its tokens) ends with U+FFFD in place of the incomplete character, as does

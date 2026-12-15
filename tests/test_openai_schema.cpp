@@ -1364,6 +1364,21 @@ int test_stream_response() {
     failures += check(throws_logic([&] { (void)diverged.finish(tool_outcome); }) &&
                           throws_logic([&] { (void)streamed.tool_call_delta({.index = 3, .name = "Edit"}); }),
                       "stream encoder accepted streamed calls that differ from the result");
+#ifdef INFERNIX_IMAGE
+    // The Engine's number is not the client's: a call the server runs for itself earns no chunk and
+    // no index, and the calls around it are numbered as if it had never been there. The hidden call is
+    // the image lane's server-executed generate_image tool; with the lane off (chat_image_tool_hidden
+    // false) no call is hidden, so this block is the lane's contract alone.
+    OpenAIChatStream hidden(identity(), false);
+    (void)hidden.start();
+    const std::string silent =
+        hidden.tool_call_delta({.index = 0, .name = "generate_image", .arguments = R"({"prompt":"x"})"});
+    const Json visible = parse_sse(
+        hidden.tool_call_delta({.index = 1, .name = "Edit", .arguments = R"({"file")"}));
+    failures += check(silent.empty() &&
+                          visible["choices"][0]["delta"]["tool_calls"][0]["index"] == 0,
+                      "a server-run call reached the wire, or cost a published index");
+#endif // INFERNIX_IMAGE
     return failures;
 }
 

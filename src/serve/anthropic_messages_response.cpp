@@ -698,20 +698,53 @@ std::vector<std::string> AnthropicMessagesStream::close_generation(const Generat
 }
 
 std::vector<std::string> AnthropicMessagesStream::tool_call_delta(const infernix::ToolCallDelta& delta) {
-    const bool opens = delta.index == calls_.size();
-    if (!started_ || finished_ || (opens && delta.name.empty()) ||
-        (!opens && (delta.index + 1U != calls_.size() || calls_.back().complete || !delta.name.empty()))) {
+    if (!started_ || finished_) {
+        throw std::logic_error("invalid Anthropic tool-call delta state");
+    }
+    // The call the Engine means, found by the number the Engine gave it. It is not this list's size:
+    // a call the server runs for itself never enters the published message, and the Engine restarts
+    // its numbering every continuation round, so the two have never been the same sequence.
+    std::size_t position = calls_.size();
+    for (std::size_t index = 0; index < calls_.size(); ++index) {
+        if (calls_[index].engine_index == delta.index) { position = index; break; }
+    }
+    const bool opens = position == calls_.size();
+    if (opens) {
+        if (delta.name.empty()) { throw std::logic_error("invalid Anthropic tool-call delta state"); }
+        // The Engine numbers a turn's calls from zero without gaps, and every one of them reaches
+        // this encoder. An index past the end would leave this list and the Engine's numbering out of
+        // step, which is the state the terminal match in call_blocks is written to reject.
+        if (delta.index != calls_.size()) { throw std::logic_error("invalid Anthropic tool-call delta state"); }
+    } else if (calls_[position].complete ||
+               (!delta.name.empty() && delta.name != calls_[position].call.name)) {
+        // A name belongs to the delta that opens a call. Repeating it changes nothing; changing it
+        // would pour one tool's arguments into another tool's block.
         throw std::logic_error("invalid Anthropic tool-call delta state");
     }
     std::vector<std::string> events;
     if (opens) {
-        append(events, close_thinking());
-        append(events, flush_citations());
-        append(events, close_text());
+        const bool hidden = chat_image_tool_hidden(delta.name);
+        if (!hidden) {
+            // A block the client never sees must not close the text block either: the visible call
+            // that follows, or the end of the generation, does that with the blocks it owns.
+            append(events, close_thinking());
+            append(events, flush_citations());
+            append(events, close_text());
+        }
         calls_.push_back(StreamedCall{
-            .call   = ToolCall{.id = anthropic_call_id(searches_, delta.name), .name = delta.name},
-            .index  = next_index_++,
-            .hidden = chat_image_tool_hidden(delta.name)});
+            .call         = ToolCall{.id = anthropic_call_id(searches_, delta.name), .name = delta.name},
+            .engine_index = delta.index,
+            .index        = hidden ? -1 : next_index_++,
+            .hidden       = hidden});
+        position = calls_.size() - 1U;
+        if (hidden) {
+            // The server runs this call itself: it earns no content block, and the blocks around it
+            // keep their published positions.
+            StreamedCall& silent = calls_[position];
+            silent.call.arguments_json += delta.arguments;
+            silent.complete            = delta.complete;
+            return events;
+        }
         const char* type = is_search_tool(searches_, delta.name) ? "server_tool_use" : "tool_use";
         events.push_back(event("content_block_start",
                                Json{{"type", "content_block_start"},
@@ -721,8 +754,16 @@ std::vector<std::string> AnthropicMessagesStream::tool_call_delta(const infernix
                                                            {"name", delta.name},
                                                            {"input", Json::object()}}}}));
     }
-    StreamedCall& call = calls_.back();
+    // Not necessarily the last call opened: two calls of one turn may interleave, and each extends
+    // its own block.
+    StreamedCall& call = calls_[position];
     call.call.arguments_json += delta.arguments;
+    if (call.hidden) {
+        // Still bookkeeping, never the wire: the generation's result is matched against this list by
+        // position, and that match demands the call's own completeness, which only this delta carries.
+        if (delta.complete) { call.complete = true; }
+        return events;
+    }
     if (!delta.arguments.empty()) {
         events.push_back(event("content_block_delta",
                                Json{{"type", "content_block_delta"},
@@ -776,7 +817,8 @@ std::vector<std::string> AnthropicMessagesStream::call_blocks(const AnthropicRes
                       calls_[position].call.arguments_json == call.arguments_json;
         }
         if (!matches) { throw std::logic_error("streamed Anthropic tool calls do not match terminal output"); }
-        if (!calls_.back().complete) {
+        if (!calls_.back().complete && calls_.back().index >= 0) {
+            // A call the server ran for itself has no block to close: it never earned an index.
             events.push_back(event("content_block_stop",
                                    Json{{"type", "content_block_stop"}, {"index", calls_.back().index}}));
         }
