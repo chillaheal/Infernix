@@ -551,6 +551,47 @@ EXIT_MISSING_ANCHOR = 1
 EXIT_MANIFEST_UNUSABLE = 2
 
 
+def configure_output_encoding():
+    """Put the gate's own output streams on UTF-8, whatever the interpreter's default is.
+
+    The gate prints manifest text verbatim: Swedish `does:` fragments, the tag's own
+    comment lines, the `LANE_GATE` notes that quote the source lines they matched. On a
+    `py -3.13 -I` interpreter with no encoding argument those streams inherit the console
+    codepage, and the run dies inside its own print: measured on the delivered manifests
+    with the sanctioned command minus `-X utf8`, the gate wrote 26,662 lines and then
+    raised UnicodeEncodeError from the `LANE_GATE` print at the fork-row branch (gate:2468,
+    and its twin at the row-gate branch), exiting 1 with no verdict of its own - the audit
+    reported nothing, because the auditor could not write its report.
+
+    `-X utf8` on the command line is the sanctioned invocation and
+    tools/port_lane.ps1 now passes it, and `py -3.13 -I` implies `-E`, so
+    `PYTHONIOENCODING` cannot be the fix. That leaves the encoding in the hands of every
+    wrapper and every hand-run command in the runbook, and a checker that dies on its own
+    stdout in the middle of a port audit is not a checker.
+
+    `backslashreplace`, not `replace`: this log is the audit record. It is hashed, quoted
+    in the reports and the reviews, and diffed row by row against an accepted baseline, so
+    a character must never be dropped or folded into '?'. An escaped \\xe4 is lossless - the
+    reader sees exactly which codepoint the manifest carries - it keeps the whole log
+    encodable by any console, and unlike `replace` it cannot mask the fact that a row
+    contains non-ASCII. For the same reason it is applied to stderr as well as stdout:
+    `SEAMS_MANIFEST_DEFECT` lines quote manifest text too.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            # A harness replaced the stream with something that is not a TextIOWrapper.
+            # Its owner chose its encoding; the gate has no business overriding it.
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (ValueError, OSError):
+            # A stream that refuses to be reconfigured keeps what it has: a gate that
+            # cannot set its own encoding must still run the audit.
+            pass
+
+
 def run_git(args, cwd):
     """Run git with argv as a list (never a shell string) and capture text output."""
     proc = subprocess.run(
@@ -2687,6 +2728,10 @@ def check_manifest_paths(paths, *, offline=False, upstream=DEFAULT_UPSTREAM, rep
 
 
 def main(argv=None):
+    # The gate prints manifest text, so it owns its output encoding: see
+    # configure_output_encoding. Done before argparse so that even a usage error on
+    # stderr is writable on a cp1252 console.
+    configure_output_encoding()
     parser = argparse.ArgumentParser(
         prog="check_image_seams.py",
         description="Verify the image-lane seam manifest's anchors against an upstream ref. "

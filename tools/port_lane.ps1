@@ -27,7 +27,11 @@
     re-derivation work, not merge work: expect them in NEEDS_MANUAL and budget days, not minutes.
 
 .EXAMPLE
-    py -3.13 -I tools\check_image_seams.py --upstream windows-2026.12.11 --offline
+    py -3.13 -I -X utf8 tools\check_image_seams.py --upstream windows-2026.12.11 --offline
+    The gate's streams are UTF-8 from its own startup (configure_output_encoding), and the
+    default -PythonFlags below passes -X utf8 as well. -I implies -E, so PYTHONIOENCODING is
+    ignored and cannot be the fix: without both, a run dies on a cp1252 UnicodeEncodeError
+    inside its own LANE_GATE print.
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\port_lane.ps1 -Target C:\temp\upstream-checkout -Upstream windows-2026.12.11 -DryRun
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\port_lane.ps1 -Target C:\temp\upstream-checkout -Apply
 #>
@@ -52,7 +56,14 @@ param(
     # being placed by hand.
     [switch]$CopiesOnly,
     [string]$Python = 'py',
-    [string[]]$PythonFlags = @('-3.13', '-I'),
+    # -X utf8 is required for the gate, not decoration: it prints manifest text (Swedish
+    # does: fragments, the tag's own comments, the LANE_GATE notes that quote matched source
+    # lines) and dies with a cp1252 UnicodeEncodeError under an interpreter that gives stdout
+    # the console codepage. -I implies -E, so PYTHONIOENCODING is ignored and cannot fix it.
+    # tools/check_image_seams.py now also puts its own streams on UTF-8 at startup, so this
+    # flag is the belt and that function is the braces: a run that overrides -PythonFlags, or
+    # an older gate, must still be able to print its verdict.
+    [string[]]$PythonFlags = @('-3.13', '-I', '-X', 'utf8'),
     [switch]$SkipSeamCheck,
     [switch]$Apply,
     [switch]$DryRun,
