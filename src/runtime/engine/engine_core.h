@@ -7,6 +7,7 @@
 #include "core/temporary_switches.h"
 #include "core/timer_resolution.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the lease API
 #include "runtime/contract/execution.h"
 #include "runtime/contract/program.h"
 #include "runtime/contract/resources.h"
@@ -99,6 +100,7 @@ public:
 
     EngineCore(Instance& instance, DeviceContext& device, const EngineOptions& options)
         : instance_(instance), device_(device), max_context_(options.max_context),
+          thinking_budget_policy_(options.thinking_budget_policy),
           max_concurrency_(options.max_concurrency), decision_lanes_(options.decision_lanes),
           prefill_groups_(options.prefill_groups),
           max_outstanding_(static_cast<std::size_t>(options.max_concurrency) +
@@ -209,6 +211,64 @@ public:
     // tiers under memory pressure, --ram-resize) by asking for maintenance through this waker; the
     // worker runs it under the execution lock, maintain() while idle and maintain_busy() before its
     // next round while requests run.
+    // A Program with the image-interlude submit door (Qwen4Exp): while the door is closed the worker
+    // starts NO execution work at all -- the interlude owns the device; queued, active and cancelled
+    // work resumes at the door reopening.
+    static constexpr bool kProgramInterlude = requires(typename Instance::ModelContract::Program& program,
+                                                       std::uint64_t bytes,
+                                                       const std::function<bool(const ImageInterludeContext&)>& job) {
+        program.submit_door_open();
+        program.interlude_degraded();
+        program.interlude_preempt_outstanding();
+        program.interlude_preempt_epoch();
+        program.signal_interlude_quiesced(bytes);
+        program.interlude_yieldable();
+        // The image-lease entry points. A chat Program that carries the door/preempt/drain surface for its
+        // own quiesce (qwen3_5) is NOT image-capable: only a Program that also exposes the interlude qualifies.
+        program.probe_image_yield(bytes, bytes);
+        program.run_image_interlude(bytes, bytes, job, bytes);
+    };
+
+    // The Engine's public lease API reaches the chat Program through this core, dispatched over the
+    // std::variant of cores by engine.cpp. Each core method guards its Program call with
+    // `if constexpr (kProgramInterlude)`: for a qualifying Program (qwen4_exp, and a future Inkling2Loop that
+    // carries the same door/preempt/drain + interlude surface) the call is instantiated; for one that does not
+    // (qwen3_5, which quiesces for chat but has no image coexistence) the branch is discarded and the call
+    // throws -- so a std::visit over the variant never requires the interlude methods on a core that lacks
+    // them. This is the image-agnostic anchor: it keys off Program capabilities, not a model name.
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return kProgramInterlude && static_cast<bool>(instance_.program);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms) {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            (void)job;
+            (void)drain_deadline_ms;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        if constexpr (kProgramInterlude) {
+            if (!instance_.program) {
+                throw std::logic_error("Engine: this model's Program supports no image interlude");
+            }
+            return instance_.program->probe_image_yield(target_bytes, margin_bytes);
+        } else {
+            (void)target_bytes;
+            (void)margin_bytes;
+            throw std::logic_error("Engine: this model's Program supports no image interlude");
+        }
+    }
+
     void request_maintenance() noexcept {
         {
             std::lock_guard lock(queue_mutex_);
@@ -349,12 +409,33 @@ public:
             }
             const std::uint32_t capacity_output =
                 max_context_ - prompt_summary.prompt_tokens + static_cast<std::uint32_t>(1);
+            const std::uint32_t effective_output =
+                std::min(options.execution.requested_output_tokens, capacity_output);
             try {
-                output.validate_generation_capacity(
-                    std::min(options.execution.requested_output_tokens, capacity_output));
+                output.validate_generation_capacity(effective_output);
             } catch (const std::invalid_argument& error) {
-                throw RequestError(RequestErrorKind::ThinkingBudgetCapacityInsufficient,
-                                   error.what());
+                if (thinking_budget_policy_ == ThinkingBudgetPolicy::Strict) {
+                    throw RequestError(RequestErrorKind::ThinkingBudgetCapacityInsufficient,
+                                       error.what());
+                }
+                // The thinking budget cannot fit: Clamp lowers it to the largest value that still
+                // leaves room for the thinking-close suffix plus one model token; Ignore drops it so
+                // model-origin thinking is unbounded. Rebuild the session with the adjusted thinking
+                // so the capacity check passes, and carry the adjusted thinking into the request.
+                const std::uint32_t control_suffix = output.thinking_control_suffix_size() + 1U;
+                ThinkingControlOptions adjusted_thinking = options.execution.thinking;
+                const std::uint32_t max_fit =
+                    (effective_output >= control_suffix) ? effective_output - control_suffix : 0U;
+                if (thinking_budget_policy_ == ThinkingBudgetPolicy::Ignore || max_fit < 1U) {
+                    adjusted_thinking.budget.reset();
+                } else {
+                    adjusted_thinking.budget = max_fit;
+                }
+                options.execution.thinking = adjusted_thinking;
+                output = instance_.frontend.make_output_session(
+                    prompt, options.stop, options.output, options.execution.thinking,
+                    options.constraint, options.tool_choice);
+                output.validate_generation_capacity(effective_output);
             }
             const auto ready = Clock::now();
             output.observe_constraint(
@@ -3616,6 +3697,7 @@ private:
     Instance& instance_;
     DeviceContext& device_;
     const std::uint32_t max_context_;
+    const infernix::ThinkingBudgetPolicy thinking_budget_policy_;
     const std::uint32_t max_concurrency_;
     // The last decision_lanes_ lanes take only decisions (EngineOptions::decision_lanes).
     const std::uint32_t decision_lanes_;
@@ -3643,6 +3725,9 @@ private:
     mutable std::mutex stats_mutex_;
     std::condition_variable queue_cv_;
     std::deque<std::shared_ptr<Request>> pending_;
+    // Dated the first time the loop observes the submit door closed for an interlude, and cleared by the
+    // sweep that credits the queue with the hold. Only queue_mutex_ writers touch it.
+    Clock::time_point interlude_door_held_since_{};
     std::size_t outstanding_              = 0;
     std::uint64_t next_request_id_        = 1;
     std::uint64_t next_publication_order_ = 1;
