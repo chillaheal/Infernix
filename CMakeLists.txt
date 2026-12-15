@@ -30,6 +30,12 @@ endif()
 option(INFERNIX_BUILD_APPS "Build the Infernix CLI, server, launcher, perplexity evaluator and certifier" ON)
 option(BUILD_TESTING "Build Infernix tests" OFF)
 option(INFERNIX_BUILD_BENCHMARKS "Build Infernix benchmarks" OFF)
+# The image lane (the Qwen-Image DiT/VAE ops, the qwen_image model, the /v1/images serve route and the
+# image suites) is a self-contained set of seams over the chat engine. Switching it OFF configures, builds
+# and runs the chat tree with none of them compiled in, so an upstream sync touches only the named seams.
+# The chat-internal device lease stays compiled in (it is the qwen4_exp Program's own VRAM machinery);
+# only the image model, its ops, the serve lane and the image registries are gated here.
+option(INFERNIX_IMAGE "Build the image lane" ON)
 # CUDA line information (-lineinfo) lets Nsight Compute attribute kernel time to source lines. It is carried in the
 # kernel images, which the driver reads into host RAM when the module's first kernel launches: embedded PTX text and
 # line tables were 1.5 GiB of the 2.1 GiB Ops image on 2026-11-14 (machine code and its metadata 0.6 GiB). Measured

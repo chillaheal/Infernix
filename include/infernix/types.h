@@ -735,6 +735,13 @@ struct ContextCostOptions {
     std::filesystem::path preset_path;
 };
 
+// How a request whose thinking budget cannot fit its remaining output capacity is handled.
+enum class ThinkingBudgetPolicy : std::uint8_t {
+    Strict, // reject the request (HTTP 400)
+    Clamp,  // lower the thinking budget so the open thinking phase still fits
+    Ignore, // run with no thinking budget (unbounded model-origin thinking)
+};
+
 // Where Qwen3.8-Flash-Next's n-gram table lives while serving.
 enum class NgramResidency : std::uint8_t {
     Auto,   // the whole table in RAM when the RAM ledger still keeps every expert resident, else Volume
@@ -830,6 +837,9 @@ struct EngineOptions {
     // closes thinking (a close the message already ends with gives way to the template's).
     // Empty preserves the model's built-in end-of-thinking control suffix.
     std::string thinking_budget_message;
+    // How a request whose thinking budget cannot fit its output capacity is handled
+    // (--thinking-budget-policy); default Strict rejects it.
+    ThinkingBudgetPolicy thinking_budget_policy = ThinkingBudgetPolicy::Strict;
     EnginePurpose purpose              = EnginePurpose::Generation;
     int device                         = 0;
     std::uint32_t max_context          = 2048; // Logical ceiling of one request or score window.

@@ -779,6 +779,26 @@ void HttpServer::attach(GenerationBackend& service) {
                                       service.sampling_defaults(), public_model_id_, load, memory);
 }
 
+void HttpServer::attach_image_module(ImageModule& module) {
+    if (image_ != nullptr) {
+        throw std::logic_error("HTTP image module is already attached");
+    }
+    // One field, set once. Everything this server says about pictures -- its two routes, the picture
+    // queue on /health, the image model in /v1/models, the blocks on /v1/capabilities, the tool a chat
+    // request is offered -- is that lane's answer, read through serve/image_chat_hook.h, and the
+    // contract they all quote is the one the family it was built over declares. The server keeps no
+    // copy of any of it, so nothing here can drift from what the lane enforces.
+    image_ = &module;
+}
+
+void HttpServer::add_post_route(const std::string& pattern, RouteHandler handler) {
+    server_.Post(pattern, std::move(handler));
+}
+
+void HttpServer::add_get_route(const std::string& pattern, RouteHandler handler) {
+    server_.Get(pattern, std::move(handler));
+}
+
 bool HttpServer::listen() {
     if (service_ == nullptr) { throw std::logic_error("HTTP generation service is not attached"); }
     if (public_model_id_.empty()) {

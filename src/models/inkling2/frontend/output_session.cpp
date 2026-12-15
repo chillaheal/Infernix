@@ -892,6 +892,12 @@ void OutputSession::validate_generation_capacity(std::uint32_t effective_output_
     }
 }
 
+std::uint32_t OutputSession::thinking_control_suffix_size() const noexcept {
+    return impl_ == nullptr || impl_->s.thinking_control == nullptr
+               ? 0U
+               : static_cast<std::uint32_t>(impl_->s.thinking_control->size());
+}
+
 runtime::OutputDecision OutputSession::preview_terminal(FinishReason reason) {
     if (impl_ == nullptr) { throw std::logic_error("output session is empty"); }
     Impl& m = *impl_;

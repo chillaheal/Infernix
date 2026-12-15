@@ -1,6 +1,6 @@
 #pragma once
 
-// The VRAM expert cache of the Qwen4 Program (docs/maintainer/qwen3_8-flash-next-design.md
+// The VRAM expert cache of the Qwen4Exp Program (docs/maintainer/qwen3_8-flash-next-design.md
 // §9): pools of device frames, each frame holding one routed expert's record, the per-layer frame
 // tables the MoE kernels read (frame or -1: read the pinned bank zero-copy), the route log of every
 // round, and the LFRU policy (expert_cache::CacheController) that decides promotions and evictions
