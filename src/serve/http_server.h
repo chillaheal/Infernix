@@ -26,6 +26,25 @@
 
 namespace infernix::serve {
 
+// The image lane, in one class: plugins/image/serve/image_module.h. The server names it twice -- the
+// pointer below and the attach that sets it -- and reads nothing of it here, which is what lets this
+// header, this file and every protocol handler compile and link with the lane compiled out entirely.
+class ImageModule;
+
+// What /v1/capabilities publishes for the image surface, produced by the lane that owns it and poured into
+// the document by make_capabilities_json. The three fields are the whole of what the plain server cannot
+// answer for itself: whether this build has an image lane at all (the two blocks join the document and the
+// endpoints table names the two routes only then), the id the routes take as `model`, and the blocks
+// themselves -- null when this process advertises no image model, which is the lane's own way of reporting
+// a process with no pipeline, so a client that reads only this document still learns which routes exist and
+// which answers 503.
+struct ImageCapabilities {
+    bool lane_present = false;
+    std::string model_id;
+    nlohmann::json image_generation = nullptr;
+    nlohmann::json image_edit       = nullptr;
+};
+
 // infernix-serve's exit status after an Engine-wide failure stopped it, so a launcher can restart
 // it; startup and other failures exit with 1.
 inline constexpr int kEngineFailureExitStatus = 2;
@@ -58,6 +77,9 @@ void handle_responses_upgrade(const httplib::Request& request, httplib::Response
 [[nodiscard]] std::string api_route_pattern(std::string_view endpoint);
 [[nodiscard]] std::string_view canonical_api_path(std::string_view path) noexcept;
 
+// The two picture routes' answer in a process that has no image pipeline is NOT declared here: it is the
+// lane's own 503, declared in plugins/image/serve/image_module.h and defined in the lane's openai_images_http.cpp.
+
 // The HTTP server's worker pool (its new_task_queue, owned by the server): a worker for every
 // admitted or waiting request and one more, growing to --max-http-clients open connections.
 [[nodiscard]] httplib::TaskQueue* new_http_worker_pool(const ServeOptions& options);
@@ -73,6 +95,35 @@ public:
     // Engine is ready, then listen() enters the blocking accept loop on the already-bound socket.
     bool bind();
     void attach(GenerationBackend& service);
+
+    // The image lane's one attachment. The lane -- its routes, its /health fields, its advertised model id
+    // and its capability blocks -- is attached once, at startup, by src/serve/image_startup.cpp; until it
+    // is, this server serves no image route at all. Called with the lane that has no pipeline (serve
+    // started without --image-artifact, INFERNIX_IMAGE=ON) the routes exist and answer their documented 503
+    // image_generation_not_configured, which is the advertised behaviour of a process that cannot draw.
+    // Attaching twice is a bug, and says so.
+    void attach_image_module(ImageModule& module);
+
+    // The attached lane, or null. The image lane's doors (serve/image_chat_hook.h) are its only readers,
+    // and a handler that holds the pointer asks them, never this class's member: an OFF build has the
+    // doors, and has nothing behind them.
+    [[nodiscard]] ImageModule* image_module() const noexcept { return image_; }
+
+    // The route doors ImageModule::register_routes installs the three image routes through -- its routes,
+    // and no other caller. `pattern` is an httplib route pattern in api_route_pattern's form, and the
+    // handler runs on the accept thread exactly as a route registered in the server's own table does. The
+    // server keeps no image entry in that table, which is the point: an upstream change to the routes
+    // below never has to carry an image route, and none of these routes can be added twice by a lane.
+    using RouteHandler = std::function<void(const httplib::Request&, httplib::Response&)>;
+    void add_post_route(const std::string& pattern, RouteHandler handler);
+    void add_get_route(const std::string& pattern, RouteHandler handler);
+
+    // The request log the image lane's witness lines are written to, handed to the lane where it is built
+    // (src/serve/image_startup.cpp). A picture a chat request asked for and a picture the route was posted
+    // go through one door and land in one file, which is the only way an operator can answer "where is my
+    // draw" from the log alone.
+    [[nodiscard]] JsonlRequestLog& request_log() noexcept { return request_jsonl_; }
+
     // Returns once stop() or an Engine-wide failure (engine_failed()) ends the accept loop.
     bool listen();
     // Whether listen() returned because the Engine failed: it then answers nothing but errors
@@ -168,6 +219,9 @@ private:
     ReasoningStore reasoning_store_;
     OperationalLog operational_log_;
     JsonlRequestLog request_jsonl_;
+    // The image lane, attached once by attach_image_module. The ONLY image state this class keeps: the
+    // routes, the /health fields and the capability blocks are the lane's, reached through image_module().
+    ImageModule* image_ = nullptr;
     Metrics metrics_;
     RequestHistory metrics_json_history_;
     // The generation requests in flight (GET /metrics?format=json live.active).

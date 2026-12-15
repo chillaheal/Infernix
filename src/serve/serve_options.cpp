@@ -1,4 +1,5 @@
 #include "serve/serve_options.h"
+#include "serve/image_serve_options.h"
 #include "product/config/config_file.h"
 #include "product/kv_window_options.h"
 #include "product/logits_options.h"
@@ -130,6 +131,7 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--default-thinking-budget"},
     ServeOptionArity{"--max-thinking-budget"},
     ServeOptionArity{"--thinking-budget-message"},
+    ServeOptionArity{"--thinking-budget-policy"},
     ServeOptionArity{"--no-thinking-answer-room", false},
     ServeOptionArity{"--reasoning-loop"},
     ServeOptionArity{"--tool-loop-guard"},
@@ -171,7 +173,12 @@ const ServeOptionArity* find_option(std::string_view name) noexcept {
     const auto found =
         std::find_if(kServeOptionArities.begin(), kServeOptionArities.end(),
                      [&](const ServeOptionArity& option) { return option.name == name; });
-    return found == kServeOptionArities.end() ? nullptr : &*found;
+    if (found != kServeOptionArities.end()) { return &*found; }
+#ifdef INFERNIX_IMAGE
+    return image_option_arity(name); // the image lane's own options: serve/image_serve_options.h
+#else
+    return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
 }
 
 // infernix-serve's --config: top-level keys and the [serve] table; [cli] is infernix's.
@@ -454,6 +461,10 @@ std::string serve_usage_text(const char* argv0) {
            "                             --thinking-budget-message \"Time to stop thinking. I must "
            "act\n"
            "                             now:\")\n"
+           "  --thinking-budget-policy M strict (default), clamp, or ignore: how a request whose\n"
+           "                             thinking budget cannot fit its output capacity is handled;\n"
+           "                             strict rejects it (HTTP 400), clamp lowers the budget to\n"
+           "                             fit, ignore runs it with no thinking budget\n"
            "  --reasoning-loop MODE      off (default), stop or conclude: every 512 thinking\n"
            "                             tokens, check whether 25% of the last 2,000 words\n"
            "                             repeat 12-word passages seen 3 times, or 50% with\n"
@@ -861,6 +872,9 @@ std::string serve_usage_text(const char* argv0) {
            "                             trace to FILE (offloaded experts only)\n"
            "  --response-store-max-records N Responses-state record cap (default 1024)\n"
            "  --response-store-max-mib N      Responses-state byte cap in MiB (default 256)\n"
+#ifdef INFERNIX_IMAGE
+           + image_help_text() + // the image lane's options: serve/image_serve_options.h
+#endif
            "  --log-stats-interval-ms N  throughput-log interval in ms\n"
            "                             (default 5000; 0 disables)\n"
            "  --log-colours on|off       colour the console stats lines (default off; on\n"
@@ -1007,6 +1021,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             return arguments[i].c_str();
         };
         if (find_option(arg) == nullptr) { throw std::invalid_argument("unknown argument: " + arg); }
+#ifdef INFERNIX_IMAGE
+        // The image lane owns its four options, value checks and diagnostics alike:
+        // serve/image_serve_options.h. Nothing else is accepted before it, as before.
+        if (parse_image_option(arg, options, require_value, parse_nonnegative_int)) { continue; }
+#endif
         // Options parsed outside the chain below: MSVC refuses an if/else-if chain nested more than 128 deep (C1061).
         if (arg == "--cpu-rates") {
             const std::string mode = require_value("--cpu-rates");
@@ -1469,6 +1488,18 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             if (options.thinking_budget_message.empty()) {
                 throw std::invalid_argument("--thinking-budget-message must not be empty");
             }
+        } else if (arg == "--thinking-budget-policy") {
+            const std::string_view value = require_value("--thinking-budget-policy");
+            if (value == "strict") {
+                options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Strict;
+            } else if (value == "clamp") {
+                options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Clamp;
+            } else if (value == "ignore") {
+                options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Ignore;
+            } else {
+                throw std::invalid_argument(
+                    "--thinking-budget-policy must be strict, clamp or ignore");
+            }
         } else if (arg == "--reasoning-loop") {
             const std::string_view value = require_value("--reasoning-loop");
             if (value == "off") {
@@ -1730,6 +1761,11 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             }
         }
     }
+#ifdef INFERNIX_IMAGE
+    // The lane's own pairing rule, answered by serve/image_serve_options.cpp: an image artifact with
+    // no family named is a startup error, never a server that answers 503 to every picture request.
+    validate_image_options(options);
+#endif
     return options;
 }
 
