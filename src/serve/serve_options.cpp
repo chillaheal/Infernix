@@ -1073,6 +1073,58 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.prefill_groups = mode == "on";
             continue;
         }
+        // The sampling tail, hoisted out of the chain below for the same C1061 reason: that chain is
+        // over 128 branches deep, and the compiler's limit lands in these last ones. Same conditions,
+        // same bodies, same relative order, each closed with `continue` so the chain never sees the
+        // argument, and an argument none of them names still reaches the chain's own final `else`.
+        if (arg == "--temperature") {
+            options.sampling_overrides.temperature =
+                parse_float_in(require_value("--temperature"), "temperature", 0.0f, 2.0f);
+            continue;
+        }
+        if (arg == "--top-p") {
+            options.sampling_overrides.top_p =
+                parse_float_in(require_value("--top-p"), "top-p", 0.0f, 1.0f);
+            continue;
+        }
+        if (arg == "--top-k") {
+            const int top_k = parse_nonnegative_int(require_value("--top-k"), "top-k");
+            if (top_k > 20) { throw std::invalid_argument("top-k must be in [0,20]"); }
+            options.sampling_overrides.top_k = top_k;
+            continue;
+        }
+        if (arg == "--min-p") {
+            options.sampling_overrides.min_p =
+                parse_float_in(require_value("--min-p"), "min-p", 0.0f, 1.0f);
+            continue;
+        }
+        if (arg == "--presence-penalty") {
+            options.sampling_overrides.presence_penalty = parse_float_in(
+                require_value("--presence-penalty"), "presence-penalty", -2.0f, 2.0f);
+            continue;
+        }
+        if (arg == "--frequency-penalty") {
+            options.sampling_overrides.frequency_penalty = parse_float_in(
+                require_value("--frequency-penalty"), "frequency-penalty", -2.0f, 2.0f);
+            continue;
+        }
+        if (arg == "--seed") {
+            options.sampling_overrides.seed = parse_u64(require_value("--seed"), "seed");
+            continue;
+        }
+        if (arg == "--greedy") {
+            options.greedy = true;
+            continue;
+        }
+        if (arg == "--log-level") {
+            options.log_level = product::parse_log_level(require_value("--log-level"));
+            continue;
+        }
+        if (arg == "--plan") {
+            options.plan_path = require_value("--plan");
+            if (options.plan_path.empty()) { throw std::invalid_argument("--plan must name a file"); }
+            continue;
+        }
         if (arg == "--host") {
             options.host = require_value("--host");
         } else if (arg == "--port") {
@@ -1573,34 +1625,6 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.usage_chunk_choice = true;
         } else if (arg == "--claude-code-usage-compat") {
             options.claude_code_usage_compat = true;
-        } else if (arg == "--temperature") {
-            options.sampling_overrides.temperature =
-                parse_float_in(require_value("--temperature"), "temperature", 0.0f, 2.0f);
-        } else if (arg == "--top-p") {
-            options.sampling_overrides.top_p =
-                parse_float_in(require_value("--top-p"), "top-p", 0.0f, 1.0f);
-        } else if (arg == "--top-k") {
-            const int top_k = parse_nonnegative_int(require_value("--top-k"), "top-k");
-            if (top_k > 20) { throw std::invalid_argument("top-k must be in [0,20]"); }
-            options.sampling_overrides.top_k = top_k;
-        } else if (arg == "--min-p") {
-            options.sampling_overrides.min_p =
-                parse_float_in(require_value("--min-p"), "min-p", 0.0f, 1.0f);
-        } else if (arg == "--presence-penalty") {
-            options.sampling_overrides.presence_penalty = parse_float_in(
-                require_value("--presence-penalty"), "presence-penalty", -2.0f, 2.0f);
-        } else if (arg == "--frequency-penalty") {
-            options.sampling_overrides.frequency_penalty = parse_float_in(
-                require_value("--frequency-penalty"), "frequency-penalty", -2.0f, 2.0f);
-        } else if (arg == "--seed") {
-            options.sampling_overrides.seed = parse_u64(require_value("--seed"), "seed");
-        } else if (arg == "--greedy") {
-            options.greedy = true;
-        } else if (arg == "--log-level") {
-            options.log_level = product::parse_log_level(require_value("--log-level"));
-        } else if (arg == "--plan") {
-            options.plan_path = require_value("--plan");
-            if (options.plan_path.empty()) { throw std::invalid_argument("--plan must name a file"); }
         } else {
             throw std::logic_error("serve option " + arg + " has no parser");
         }

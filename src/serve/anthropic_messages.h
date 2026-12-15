@@ -222,6 +222,11 @@ private:
     struct StreamedCall {
         ToolCall call;
         int index     = 0;
+        // A call the server runs for itself (the image tool) stays in this list -- the generation's
+        // result counts the calls the server hides, and its calls are matched against this list by
+        // position -- so a hidden call sits here with `hidden` set. The rule that says which name is
+        // the server's own is the lane's: serve/image_chat_hook.h's chat_image_tool_hidden.
+        bool hidden = false;
         bool complete = false;
     };
 

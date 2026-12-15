@@ -2,6 +2,7 @@
 
 #include "serve/http_stream_driver.h"
 #include "serve/http_transport.h"
+#include "serve/image_chat_hook.h"
 #include "serve/openai_common.h"
 #include "serve/openai_responses.h"
 #include "serve/request_validation.h"
@@ -393,6 +394,18 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     }
 
     const std::uint64_t req_id = ++request_seq_;
+    // The image lane, in the one pointer this server keeps of it: the tool, the rounds, the picture door,
+    // the witness a chat draw is filed under and the URL the answer has to quote are one class, attached
+    // once, in plugins/image/serve/image_module.h, reached through serve/image_chat_hook.h one call per
+    // site, each with this request's own artifact prefix, route label and request id. Null is the lane's
+    // answer that this process draws no picture.
+    ImageModule* const image = image_;
+    // The prefix a picture's URL is built from, read off this request's own Host so the address resolves
+    // for the client that asked. Taken once, here, because a streaming provider runs after this handler has
+    // returned and no longer has the request to read it from.
+    const std::string picture_url_base    = artifact_url_base(req, options_);
+    const std::string picture_correlation = std::to_string(req_id);
+    inject_chat_image_tool(image, resolved.generation);
     const RequestLogMetadata metadata{
         .http_request_id                   = res.get_header_value("x-request-id"),
         .response_id                       = id,
@@ -404,16 +417,23 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
         .client_request_id                 = client_header_id(req, "x-request-id"),
         .session_id                        = client_header_id(req, "x-session-id"),
     };
+    // Every round of one request is one HTTP request: the same observation wiring, and the same
+    // request log, so a round the server runs itself stays part of this request.
+    // Captured by value because a streaming provider runs after this handler has returned.
+    const auto make_observation = [this, req_id, http_request_id = metadata.http_request_id] {
+        return infernix::GenerationObservationOptions{
+            .phase_timings = true,
+            .scheduling    = scheduling_observer(req_id, http_request_id),
+            .first_token   = first_token_observer(),
+            .progress      = progress_observer(req_id),
+        };
+    };
     PreparedRequest prepared;
     try {
         prepared = service_->prepare(
             resolved.generation,
             request.stream ? GenerationConsumerMode::Streaming : GenerationConsumerMode::Aggregate,
-            {.phase_timings = true,
-             .scheduling    = scheduling_observer(req_id, metadata.http_request_id),
-             .first_token   = first_token_observer(),
-             .progress      = progress_observer(req_id)},
-            [&req] { return client_disconnected(req); });
+            make_observation(), [&req] { return client_disconnected(req); });
     } catch (const ApiException& exception) {
         const ApiError error = responses_error(exception.error());
         record_request_rejected(make_request_rejection_log_context(
@@ -467,6 +487,24 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
             run_openai_response(*service_, request, rounds, prepared, nullptr, cancelled,
                                 continuation_preparer(cancelled), {},
                                 [](std::size_t) { return new_openai_response_item_id("tsc"); });
+            if (chat_image_round_needed(image, rounds.final_outcome)) {
+                auto pictures = run_chat_image_rounds(
+                    image, resolved.generation, std::move(rounds.final_outcome),
+                    [&] {
+                        // A new round takes over this request's generation, and with it the lifetime
+                        // that keeps media alive until the response is written.
+                        prepared = service_->prepare(resolved.generation,
+                                                     GenerationConsumerMode::Aggregate,
+                                                     make_observation(),
+                                                     [&req] { return client_disconnected(req); });
+                        return service_->run(prepared, nullptr,
+                                             [&req] { return client_disconnected(req); });
+                    },
+                    picture_url_base, "openai_responses", picture_correlation);
+                rounds.final_outcome       = std::move(pictures.answer);
+                rounds.final_outcome.text +=
+                    chat_image_missing_url_suffix(image, rounds.final_outcome.text, pictures);
+            }
         } catch (const ApiException& exception) {
             const ApiError error = responses_error(exception.error());
             lifecycle->failure(make_generation_request_failure(error));

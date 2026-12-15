@@ -269,6 +269,16 @@ GenerationRequest template_probe_request(std::string tool_name) {
     return request;
 }
 
+// The image pipeline's entry. It is a routeable resource (POST /v1/images/generations with this id,
+// GET /v1/images/<id> for its pictures), not a claim that the chat model emits images, so it carries
+// only what an OpenAI model object is defined to carry.
+Json make_image_model_object_json(std::string_view image_model_id, std::int64_t created) {
+    return Json{{"id", image_model_id},
+                {"object", "model"},
+                {"created", created},
+                {"owned_by", "infernix"}};
+}
+
 } // namespace
 
 ChatTemplateCaps
@@ -320,6 +330,19 @@ std::int64_t unix_time_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+void validate_openai_model(std::string_view requested, std::initializer_list<std::string_view> available) {
+    for (const std::string_view known : available) {
+        if (known == requested) { return; }
+    }
+    ApiError error;
+    error.status  = 404;
+    error.type    = "invalid_request_error";
+    error.param   = "model";
+    error.code    = "model_not_found";
+    error.message = "model '" + std::string(requested) + "' not found";
+    throw ApiException(std::move(error));
 }
 
 std::string resolve_openai_model(std::string_view requested, std::string_view available, bool any_name) {

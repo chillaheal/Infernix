@@ -77,6 +77,11 @@ private:
     nlohmann::json live_timings_json() const;
 
     struct StreamedCall {
+        // A call the server runs for itself (the image tool) stays in this list -- the terminal
+        // outcome counts it, and the result's calls are matched against it by position -- but the
+        // client never sees it. The rule that says which name is the server's own is the lane's:
+        // serve/image_chat_hook.h's chat_image_tool_hidden.
+        bool hidden = false;
         std::string id;
         std::string name;
         std::string arguments;

@@ -1,18 +1,22 @@
 #pragma once
 
 #include "serve/generation_service.h"
+#include "serve/image_job_progress.h"
 #include "serve/request_json.h"
 
 #include <httplib.h>
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -97,6 +101,11 @@ void render_and_write(SseTransport& transport, Render&& render) {
 }
 
 RequestJson parse_json_body(const httplib::Request& request);
+
+// The absolute prefix this request's generated-image artifacts are reachable at. Every route that
+// hands out an image URL builds it here, so a chat answer and an images response name the same GET.
+[[nodiscard]] std::string artifact_url_base(const httplib::Request& request,
+                                           const ServeOptions& options);
 [[nodiscard]] bool client_disconnected(const httplib::Request& request);
 
 void prepare_sse_response(httplib::Response& response);

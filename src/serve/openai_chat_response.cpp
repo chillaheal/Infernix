@@ -3,6 +3,7 @@
 
 #include "serve/completion_timings.h"
 #include "serve/generation_service.h"
+#include "serve/image_chat_hook.h" // the image lane's own field and hidden-call rule
 #include "serve/openai_common.h"
 
 #include <nlohmann/json.hpp>
@@ -190,6 +191,7 @@ std::string make_chat_completion_response(const OpenAIChatResponseIdentity& iden
     payload["timings"] = timings_json(outcome_timings(outcome));
     if (outcome.constraint)
         payload["constraint"] = product::constraint_observation_json(outcome.constraint);
+    add_chat_image_attempts(payload, outcome);
     return payload.dump();
 }
 
@@ -303,7 +305,9 @@ std::string OpenAIChatStream::tool_call_delta(const infernix::ToolCallDelta& del
     }
     Json call{{"index", delta.index}};
     if (opens) {
-        calls_.push_back(StreamedCall{.id = new_openai_chat_tool_call_id(), .name = delta.name});
+        calls_.push_back(StreamedCall{.hidden = chat_image_tool_hidden(delta.name),
+                                      .id     = new_openai_chat_tool_call_id(),
+                                      .name   = delta.name});
         call["id"]       = calls_.back().id;
         call["type"]     = "function";
         call["function"] = Json{{"name", delta.name}, {"arguments", delta.arguments}};
@@ -323,6 +327,21 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     finished_ = true;
     require_prefix(outcome.reasoning, reasoning_, "reasoning");
     require_prefix(outcome.text, content_, "content");
+    // The other half of the hidden-call rule of tool_call_delta above. A call this process runs for
+    // itself is only part of the answer of the round that streamed it: the picture rounds replace that
+    // round's answer with the prose one (serve/chat_image_tool.cpp), so the message the client reads
+    // carries no call at all and the check below would fail on a call it never published. A hidden call
+    // the result still carries stays, because that round's result really did count it by position.
+    for (std::size_t index = calls_.size(); index-- > 0;) {
+        if (!calls_[index].hidden) { continue; }
+        const std::string& name = calls_[index].name;
+        const bool carried      = std::any_of(outcome.tool_calls.begin(), outcome.tool_calls.end(),
+                                              [&](const infernix::GeneratedToolCall& call) {
+                                                  return call.name == name &&
+                                                         call.arguments_json == calls_[index].arguments;
+                                              });
+        if (!carried) { calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(index)); }
+    }
     // Streamed calls are the result's, and at most one more that the turn's end cut.
     if (!calls_.empty()) {
         bool matches = calls_.size() == outcome.tool_calls.size() ||

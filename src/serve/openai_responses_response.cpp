@@ -2,6 +2,7 @@
 #include "product/constraint_observation.h"
 
 #include "serve/generation_service.h"
+#include "serve/image_chat_hook.h" // the image lane's own field and hidden-call rule
 #include "serve/openai_common.h"
 
 #include <algorithm>
@@ -414,6 +415,9 @@ BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_a
     built.body = std::move(response);
     if (final_outcome.constraint)
         built.body["constraint"] = product::constraint_observation_json(final_outcome.constraint);
+    // Inside the response object, which is where the Responses protocol puts everything about the
+    // response: the streaming terminal event ships this same body, so one write covers both shapes.
+    add_chat_image_attempts(built.body, final_outcome);
     return built;
 }
 
@@ -752,7 +756,10 @@ public:
         ids.function_calls[index] = new_openai_response_item_id(call_item_prefix(kind));
         ids.call_ids[index] =
             kind == CallKind::HostedSearch ? ids.function_calls[index] : new_openai_response_item_id("call");
-        calls.push_back(StreamedCall{.name = delta.name, .kind = kind, .output_index = next_output_index++});
+        calls.push_back(StreamedCall{.name = delta.name,
+                                     .kind = kind,
+                                     .output_index = next_output_index++,
+                                     .hidden       = chat_image_tool_hidden(delta.name)});
         events.push_back(sse(event("response.output_item.added",
                                    Json{{"output_index", calls.back().output_index},
                                         {"item", streamed_item(index, "in_progress", true)}})));
@@ -778,6 +785,22 @@ public:
         std::vector<std::string> events;
         const GenerationOutcome& outcome = *round.outcome;
         const std::size_t count          = outcome.tool_calls.size();
+        // The other half of the hidden-call rule of this file's tool-call delta: a call this process
+        // runs for itself is only part of the answer of the round that streamed it. The picture rounds
+        // replace that round's answer with the prose one (serve/chat_image_tool.cpp), so the Response
+        // the client gets carries no call at all and the match below would fail on a call it never
+        // published an Item for. A hidden call the result still carries stays, because that round's
+        // result really did count it by position.
+        for (std::size_t index = calls.size(); index-- > 0;) {
+            if (!calls[index].hidden) { continue; }
+            const std::string& name = calls[index].name;
+            const bool carried      = std::any_of(outcome.tool_calls.begin(), outcome.tool_calls.end(),
+                                                  [&](const infernix::GeneratedToolCall& call) {
+                                                      return call.name == name &&
+                                                             call.arguments_json == calls[index].arguments;
+                                                  });
+            if (!carried) { calls.erase(calls.begin() + static_cast<std::ptrdiff_t>(index)); }
+        }
         if (!calls.empty()) {
             bool matches = calls.size() == count || (calls.size() == count + 1U && !calls.back().complete);
             for (std::size_t position = 0; matches && position < count; ++position) {
@@ -879,7 +902,12 @@ public:
         std::string arguments;
         CallKind kind    = CallKind::Function;
         int output_index = 0;
-        bool complete    = false;
+        // A call the server runs for itself (the image tool) sits in this list too: the round's result
+        // counts the calls the server hides, and its calls are matched against this list by position.
+        // The rule that says which name is the server's own is the lane's:
+        // serve/image_chat_hook.h's chat_image_tool_hidden.
+        bool hidden   = false;
+        bool complete = false;
     };
 
     struct LateReasoning {

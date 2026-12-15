@@ -4,6 +4,7 @@
 #include "serve/citations.h"
 #include "serve/completion_timings.h"
 #include "serve/generation_service.h"
+#include "serve/image_chat_hook.h" // the image lane's own field and hidden-call rule
 #include "text/unicode.h"
 
 #include <nlohmann/json.hpp>
@@ -708,8 +709,9 @@ std::vector<std::string> AnthropicMessagesStream::tool_call_delta(const infernix
         append(events, flush_citations());
         append(events, close_text());
         calls_.push_back(StreamedCall{
-            .call  = ToolCall{.id = anthropic_call_id(searches_, delta.name), .name = delta.name},
-            .index = next_index_++});
+            .call   = ToolCall{.id = anthropic_call_id(searches_, delta.name), .name = delta.name},
+            .index  = next_index_++,
+            .hidden = chat_image_tool_hidden(delta.name)});
         const char* type = is_search_tool(searches_, delta.name) ? "server_tool_use" : "tool_use";
         events.push_back(event("content_block_start",
                                Json{{"type", "content_block_start"},
@@ -747,6 +749,21 @@ std::vector<ToolCall> AnthropicMessagesStream::identify_calls(const GenerationOu
 std::vector<std::string> AnthropicMessagesStream::call_blocks(const AnthropicResponseSegment& segment) {
     validate_segment(segment);
     std::vector<std::string> events;
+    // The other half of the hidden-call rule of tool_call_delta above. A call this process runs for
+    // itself is only part of the answer of the generation that streamed it: the picture rounds replace
+    // that generation's answer with the prose one (serve/chat_image_tool.cpp), so the message the client
+    // gets carries no call at all and the match below would fail on a block it never published. A hidden
+    // call the segment really does still carry stays, because that generation counted it by position.
+    for (std::size_t index = calls_.size(); index-- > 0;) {
+        if (!calls_[index].hidden) { continue; }
+        const std::string& name = calls_[index].call.name;
+        const bool carried      = std::any_of(segment.calls.begin(), segment.calls.end(),
+                                              [&](const ToolCall& call) {
+                                                  return call.name == name &&
+                                                         call.arguments_json == calls_[index].call.arguments_json;
+                                              });
+        if (!carried) { calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(index)); }
+    }
     if (!calls_.empty()) {
         // Streamed calls are the segment's, and at most one more that the turn's end cut: its block
         // closes now.
@@ -834,6 +851,9 @@ std::vector<std::string> AnthropicMessagesStream::finish(const AnthropicResponse
                   {"usage", final_usage(totals)}};
     if (outcome.constraint)
         terminal["constraint"] = product::constraint_observation_json(outcome.constraint);
+    // Beside usage and stop_reason, in the one event that closes the message: content blocks are
+    // already on the wire and indexed, and this is not content -- it is what the server did.
+    add_chat_image_attempts(terminal, outcome);
     terminal["timings"] = timings_json(outcome_timings(totals));
     events.push_back(event("message_delta", std::move(terminal)));
     events.push_back(event("message_stop", Json{{"type", "message_stop"}}));
