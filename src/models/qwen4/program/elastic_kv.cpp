@@ -16,13 +16,18 @@ namespace infernix::models::qwen4::detail {
 
 bool ProgramImpl::map_kv(VmmRange& range, std::uint32_t pages) {
     const auto need = kv_chunks(plan_, pages);
-    for (std::size_t c = 0; c < need.size(); ++c) {
+    // An armed check leaves the last needed chunk unmapped, which is what a driver short of physical
+    // memory leaves behind: every chunk below the failed one is backed, no chunk above it is. With no
+    // fault armed this maps every needed chunk and reports true, exactly as before.
+    const std::size_t chunks =
+        take_kv_remap_fault() && need.size() > 1 ? need.size() - 1 : need.size();
+    for (std::size_t c = 0; c < chunks; ++c) {
         if (!need[c] || range.mapped(c)) { continue; }
         if (!range.map(c)) { return false; }
         CUDA_CHECK(cudaMemsetAsync(static_cast<std::byte*>(range.base()) + c * kKvChunkBytes, 0, kKvChunkBytes,
                                    device_.stream));
     }
-    return true;
+    return chunks == need.size();
 }
 
 std::uint32_t ProgramImpl::kv_mapped_pages(const VmmRange& range, std::uint32_t from) const {

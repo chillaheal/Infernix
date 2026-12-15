@@ -24,7 +24,7 @@
 #include "core/vram_budget.h"
 #include "infernix/engine.h"
 #include "infernix/ops/linear.h"
-#include "models/qwen4_exp/program/program.h"
+#include "models/qwen4/program/program.h"
 #include "runtime/expert_offload/vram_monitor.h"
 #include "ops/common/canonical_math.h"
 
@@ -122,7 +122,7 @@ int main() {
         if (const char* ngram = std::getenv("INFERNIX_QWEN4_NGRAM")) { options.ngram_volume_path = ngram; }
 
         infernix::Engine engine(options);
-        check(infernix::models::qwen4_exp::testing::has_image_yield_program(), "a Program is loaded to yield from");
+        check(infernix::models::qwen4::testing::has_image_yield_program(), "a Program is loaded to yield from");
 
         const auto baseline = engine.generate(engine.prepare(story()), greedy(200)).generated_token_ids;
         check(baseline.size() == 200, "baseline generated 200 tokens");
@@ -147,14 +147,14 @@ int main() {
 
         // Interlude: close the door, drain every LLM stream, THEN yield its physical VRAM.
         const std::uint64_t free_full = device_free_bytes();
-        const std::uint64_t epoch     = infernix::models::qwen4_exp::testing::begin_image_quiesce();
+        const std::uint64_t epoch     = infernix::models::qwen4::testing::begin_image_quiesce();
         check(epoch != 0, "begin_image_quiesce returned an execution epoch");
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 2, "the Program is Quiesced");
+        check(infernix::models::qwen4::testing::image_interlude_state() == 2, "the Program is Quiesced");
 
         std::uintptr_t lease = 0;
         std::uint64_t freed  = 0;
         try {
-            freed = infernix::models::qwen4_exp::testing::yield_image_vram(8 * kGiB, 0, lease);
+            freed = infernix::models::qwen4::testing::yield_image_vram(8 * kGiB, 0, lease);
             check(freed > 0, "the yield freed " + std::to_string(freed >> 20) + " MiB toward the image job");
             check(lease != 0, "the yield returned a lease to restore");
             const std::uint64_t free_peak = device_free_bytes();
@@ -256,15 +256,15 @@ int main() {
             cudaFree(d_out);
             (void)staged->release();
 
-            infernix::models::qwen4_exp::testing::release_image_vram(lease);  // give the LLM its VRAM back
+            infernix::models::qwen4::testing::release_image_vram(lease);  // give the LLM its VRAM back
         } catch (...) {
-            infernix::models::qwen4_exp::testing::release_image_vram(lease);  // always give it back
-            infernix::models::qwen4_exp::testing::end_image_quiesce();        // recover the door on any failure
+            infernix::models::qwen4::testing::release_image_vram(lease);  // always give it back
+            infernix::models::qwen4::testing::end_image_quiesce();        // recover the door on any failure
             throw;
         }
-        infernix::models::qwen4_exp::testing::end_image_quiesce();
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 0, "the Program returned to Running");
-        check(infernix::models::qwen4_exp::testing::image_interlude_submit_open(), "the LLM submit door reopened");
+        infernix::models::qwen4::testing::end_image_quiesce();
+        check(infernix::models::qwen4::testing::image_interlude_state() == 0, "the Program returned to Running");
+        check(infernix::models::qwen4::testing::image_interlude_submit_open(), "the LLM submit door reopened");
         const auto after = engine.generate(engine.prepare(story()), greedy(200)).generated_token_ids;
         check(after == baseline, "LLM generation is undisturbed after the in-process image op");
 

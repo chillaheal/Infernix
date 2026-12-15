@@ -29,7 +29,7 @@
 #include "infernix/engine.h"
 
 #include "core/vram_budget.h"
-#include "models/qwen4_exp/program/program.h"
+#include "models/qwen4/program/program.h"
 #include "runtime/expert_offload/vram_monitor.h"
 
 #include <cuda_runtime.h>
@@ -176,12 +176,12 @@ int main() {
 
         infernix::Engine engine(options);
         check(engine.supports_image_interlude(), "the Engine offers the image interlude");
-        check(infernix::models::qwen4_exp::testing::has_image_yield_program(), "a Program is loaded to yield from");
+        check(infernix::models::qwen4::testing::has_image_yield_program(), "a Program is loaded to yield from");
 
         const auto baseline = engine.generate(engine.prepare(story()), greedy(200)).generated_token_ids;
         check(baseline.size() == 200, "baseline generated 200 tokens");
 
-        namespace state_ns = infernix::models::qwen4_exp::testing;
+        namespace state_ns = infernix::models::qwen4::testing;
 
         // ---- S1: the success route, end points only (full numerics live in the prod cert test) ----
         std::printf("[S1] success route\n");
@@ -348,7 +348,7 @@ int main() {
             LlmRun run;
             start_llm_run(engine, run, 600);
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            infernix::models::qwen4_exp::testing::set_image_restore_fault(1);
+            infernix::models::qwen4::testing::set_image_restore_fault(1);
             const std::string message = expect_throw([&] {
                 engine.run_image_interlude(
                     8 * kGiB, 0, [&](const infernix::ImageInterludeContext& ctx) -> bool {

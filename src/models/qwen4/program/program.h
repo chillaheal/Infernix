@@ -924,9 +924,43 @@ private:
 };
 
 namespace testing {
+// LLM<->image VRAM coexistence: drive the live Program's one-shot yield for a coexistence test (Engine
+// holds no Program accessor). has_image_yield_program(): a Program is loaded to yield from.
+// yield_image_vram frees physical VRAM toward the image job's need (bytes, plus a margin kept below the
+// headroom), returns what it actually released, and sets `lease` to the token release_image_vram gives
+// back to the pools. 0 bytes freed leaves `lease` null (nothing to restore).
+[[nodiscard]] bool has_image_yield_program() noexcept;
+std::uint64_t yield_image_vram(std::uint64_t target_bytes, std::uint64_t margin_bytes, std::uintptr_t& lease);
+void release_image_vram(std::uintptr_t lease);
+
+// Execution interlude quiescence (coexistence track): drive the live Program's quiesce state machine for a
+// test. begin_image_quiesce() closes the LLM submit door, drains every LLM stream, and invalidates every
+// captured CUDA graph, leaving the Program Quiesced; it returns the new execution epoch (0 if no Program is
+// loaded). end_image_quiesce() reopens the door and returns to Running. image_interlude_state() reports the
+// state as an int (0 Running, 1 Quiescing, 2 Quiesced, 3 Leased, 4 Degraded; -1 no Program). A Degraded
+// interlude keeps the submit door closed forever: the restoration could not be confirmed, so the process
+// is the recovery unit (the Engine stays up for diagnostics, device admission never reopens).
+// image_interlude_graphs_inert()
+// is true when every decode/verify/mtp graph executable is reset. image_interlude_submit_open() reports the door.
+std::uint64_t begin_image_quiesce();
+void end_image_quiesce();
+int image_interlude_state() noexcept;
+[[nodiscard]] bool image_interlude_graphs_inert() noexcept;
+[[nodiscard]] bool image_interlude_submit_open() noexcept;
 // Fault injection for the failure-trichotomy device test: the next `checks`-th release_from_yield
 // throws before touching the pools (simulating an uncertain restoration). 0 disarms.
 void set_image_restore_fault(std::uint32_t checks) noexcept;
+// Fault injection for the soft restoration path: the next `checks`-th KV remap stops one chunk short,
+// exactly what a driver out of physical memory leaves behind. 0 disarms.
+void set_kv_remap_fault(std::uint32_t checks) noexcept;
+// The elastic KV pool's limit in pages, so a test can see a remap shortfall the Engine reports only in
+// its diagnostics. 0 when no Program is loaded.
+std::uint32_t kv_backed_pages() noexcept;
+// Takes the elastic KV pool to at least `pages` through the same growth a long request drives, and leaves
+// it there, so a test can certify the yield's KV term and the restoration's shortfall. Throws when the
+// pool cannot reach that size. A test-only view of a state a held long context leaves: pages backed,
+// nothing in flight.
+void kv_hold_pages(std::uint32_t pages);
 } // namespace testing
 
 // The common EngineCore is instantiated once for this model.

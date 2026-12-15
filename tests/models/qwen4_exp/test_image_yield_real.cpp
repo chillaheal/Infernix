@@ -13,7 +13,7 @@
 //   INFERNIX_QWEN4_ARTIFACT=part1.infernix [INFERNIX_QWEN4_NGRAM=..ngram] infernix_qwen4_exp_image_yield_real_test
 
 #include "core/vram_budget.h"
-#include "models/qwen4_exp/program/program.h"
+#include "models/qwen4/program/program.h"
 #include "runtime/expert_offload/vram_monitor.h"
 #include "infernix/engine.h"
 
@@ -94,7 +94,7 @@ int main() {
         if (const char* ngram = std::getenv("INFERNIX_QWEN4_NGRAM")) { options.ngram_volume_path = ngram; }
 
         infernix::Engine engine(options);
-        check(infernix::models::qwen4_exp::testing::has_image_yield_program(), "a Program is loaded to yield from");
+        check(infernix::models::qwen4::testing::has_image_yield_program(), "a Program is loaded to yield from");
 
         constexpr std::uint32_t kTokens = 200;
         const auto baseline = engine.generate(engine.prepare(story()), greedy(kTokens)).generated_token_ids;
@@ -105,17 +105,17 @@ int main() {
         // every captured graph inert, THEN yield; release gives the pools back (door still closed); end
         // reopens the door and the graphs recapture lazily, so a later generation is undisturbed.
         const std::uint64_t free_full = device_free_bytes(); // serving state: expert cache full, driver free low
-        const std::uint64_t epoch     = infernix::models::qwen4_exp::testing::begin_image_quiesce();
+        const std::uint64_t epoch     = infernix::models::qwen4::testing::begin_image_quiesce();
         check(epoch != 0, "begin_image_quiesce returned an execution epoch");
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 2, "the Program is Quiesced");
-        check(!infernix::models::qwen4_exp::testing::image_interlude_submit_open(), "the LLM submit door is closed");
-        check(infernix::models::qwen4_exp::testing::image_interlude_graphs_inert(), "every captured graph is invalidated");
+        check(infernix::models::qwen4::testing::image_interlude_state() == 2, "the Program is Quiesced");
+        check(!infernix::models::qwen4::testing::image_interlude_submit_open(), "the LLM submit door is closed");
+        check(infernix::models::qwen4::testing::image_interlude_graphs_inert(), "every captured graph is invalidated");
 
         std::uintptr_t lease = 0;
         std::uint64_t freed  = 0;
         try {
-            freed = infernix::models::qwen4_exp::testing::yield_image_vram(8 * kGiB, 0, lease);
-            check(infernix::models::qwen4_exp::testing::image_interlude_state() == 3, "the yield moved the Program to Leased");
+            freed = infernix::models::qwen4::testing::yield_image_vram(8 * kGiB, 0, lease);
+            check(infernix::models::qwen4::testing::image_interlude_state() == 3, "the yield moved the Program to Leased");
             check(freed > 0, "the yield freed " + std::to_string(freed >> 20) + " MiB toward the image job");
             check(lease != 0, "the yield returned a lease to restore");
             const std::uint64_t free_peak = device_free_bytes(); // after unmap: driver free at its high point
@@ -124,20 +124,20 @@ int main() {
             check(free_peak > free_full && free_peak - free_full > kGiB / 2,
                   "cuMemGetInfo reports real free VRAM recovered (the unmap is physical)");
 
-            infernix::models::qwen4_exp::testing::release_image_vram(lease); // give the LLM its VRAM back
+            infernix::models::qwen4::testing::release_image_vram(lease); // give the LLM its VRAM back
             const std::uint64_t free_restored = device_free_bytes();         // remap should pull it back down
             const std::uint64_t recovered = free_peak > free_restored ? free_peak - free_restored : 0;
             std::printf("  driver free VRAM fell by %llu MiB across the release\n",
                         static_cast<unsigned long long>(recovered >> 20));
             check(recovered > kGiB / 2, "the release gave the memory back to the serving cache (driver free fell)");
         } catch (...) {
-            infernix::models::qwen4_exp::testing::release_image_vram(lease); // always give it back
-            infernix::models::qwen4_exp::testing::end_image_quiesce();      // recover the door on any failure
+            infernix::models::qwen4::testing::release_image_vram(lease); // always give it back
+            infernix::models::qwen4::testing::end_image_quiesce();      // recover the door on any failure
             throw;
         }
-        infernix::models::qwen4_exp::testing::end_image_quiesce();
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 0, "the Program returned to Running");
-        check(infernix::models::qwen4_exp::testing::image_interlude_submit_open(), "the LLM submit door reopened");
+        infernix::models::qwen4::testing::end_image_quiesce();
+        check(infernix::models::qwen4::testing::image_interlude_state() == 0, "the Program returned to Running");
+        check(infernix::models::qwen4::testing::image_interlude_submit_open(), "the LLM submit door reopened");
         const auto after = engine.generate(engine.prepare(story()), greedy(kTokens)).generated_token_ids;
         check(after == baseline, "ids after the interlude equal the undisturbed run (graphs recaptured)");
 

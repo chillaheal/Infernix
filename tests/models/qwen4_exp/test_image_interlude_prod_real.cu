@@ -24,7 +24,7 @@
 
 #include "artifact/reader.h"
 #include "core/vram_budget.h"
-#include "models/qwen4_exp/program/program.h"
+#include "models/qwen4/program/program.h"
 #include "runtime/expert_offload/vram_monitor.h"
 #include "models/qwen_image/image_job.h"
 #include "models/qwen_image/image_pipeline.h"
@@ -149,7 +149,7 @@ int main() {
 
         infernix::Engine engine(options);
         check(engine.supports_image_interlude(), "the Engine offers the image interlude");
-        check(infernix::models::qwen4_exp::testing::has_image_yield_program(), "a Program is loaded to yield from");
+        check(infernix::models::qwen4::testing::has_image_yield_program(), "a Program is loaded to yield from");
 
         const auto baseline = engine.generate(engine.prepare(story()), greedy(200)).generated_token_ids;
         check(baseline.size() == 200, "baseline generated 200 tokens");
@@ -247,9 +247,9 @@ int main() {
               "the probe predicts a yield of " + std::to_string(probe.freed_bytes_expected >> 20) + " MiB");
         check(probe.device_free_bytes + kGiB / 4 >= device_free_bytes(),
               "the probe reads the free memory the job would start from");
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 0,
+        check(infernix::models::qwen4::testing::image_interlude_state() == 0,
               "probing leaves the Program Running");
-        check(infernix::models::qwen4_exp::testing::image_interlude_submit_open(),
+        check(infernix::models::qwen4::testing::image_interlude_submit_open(),
               "probing never closes the LLM submit door");
 
         const std::uint64_t freed = engine.run_image_interlude(
@@ -271,9 +271,9 @@ int main() {
                 check(delivered == cudaSuccess && delivered_device == options.device,
                       "the interlude's stream lives on the device the Engine was built with (device " +
                           std::to_string(options.device) + ")");
-                check(infernix::models::qwen4_exp::testing::image_interlude_state() == 3,
+                check(infernix::models::qwen4::testing::image_interlude_state() == 3,
                       "the Program is Leased while the job runs");
-                check(!infernix::models::qwen4_exp::testing::image_interlude_submit_open(),
+                check(!infernix::models::qwen4::testing::image_interlude_submit_open(),
                       "the LLM submit door is closed while the job runs");
                 const std::uint64_t free_yield = device_free_bytes();
                 check(free_yield - free_full > kGiB / 2, "driver free VRAM rose across the yield");
@@ -386,8 +386,8 @@ int main() {
                   " MiB against " + std::to_string(probe.freed_bytes_expected >> 20) + " MiB)");
         ledger("after restoration (LLM pools back)");
 
-        check(infernix::models::qwen4_exp::testing::image_interlude_state() == 0, "the Program returned to Running");
-        check(infernix::models::qwen4_exp::testing::image_interlude_submit_open(), "the LLM submit door reopened");
+        check(infernix::models::qwen4::testing::image_interlude_state() == 0, "the Program returned to Running");
+        check(infernix::models::qwen4::testing::image_interlude_submit_open(), "the LLM submit door reopened");
         const auto after = engine.generate(engine.prepare(story()), greedy(200)).generated_token_ids;
         check(after == baseline, "LLM generation is undisturbed after the production image job");
 
@@ -395,7 +395,7 @@ int main() {
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
-        try { infernix::models::qwen4_exp::testing::end_image_quiesce(); } catch (...) {}
+        try { infernix::models::qwen4::testing::end_image_quiesce(); } catch (...) {}
         return 1;
     }
     std::printf(result == 0 ? "qwen4_exp production image-interlude route certification passed\n" : "FAIL: %d checks failed\n",

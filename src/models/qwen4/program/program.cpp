@@ -16,9 +16,14 @@ ResumeState::~ResumeState()                                 = default;
 std::uint32_t ResumeState::frontier() const noexcept { return impl_ ? impl_->target : 0U; }
 
 Program::Program(const execution::Parameters& parameters, DeviceContext& device, ProgramOptions options)
-    : impl_(std::make_unique<detail::ProgramImpl>(parameters, device, std::move(options))) {}
+    : impl_(std::make_unique<detail::ProgramImpl>(parameters, device, std::move(options))) {
+    detail::ProgramImpl::set_active(impl_.get()); // fully built: safe for the coexistence test to reach
+}
 
-Program::~Program() noexcept = default;
+Program::~Program() noexcept {
+    detail::ProgramImpl::set_active(nullptr);
+    impl_.reset();
+}
 
 ProgramDevicePlan Program::plan_device(const ProgramOptions& options, const Config& config,
                                        std::uint32_t public_tokens) {
@@ -412,13 +417,26 @@ namespace {
 // Consumed by ProgramImpl::take_image_restore_fault: the number of release_from_yield calls that must
 // throw before touching the pools, for the interlude's failure-trichotomy device test. 0 disarms.
 std::atomic<std::uint32_t> g_restore_fault{0};
+// Consumed by ProgramImpl::take_kv_remap_fault: the number of map_kv calls that must stop one chunk
+// short, for the interlude's soft-restoration device test. 0 disarms.
+std::atomic<std::uint32_t> g_kv_remap_fault{0};
 } // namespace
 
 namespace detail {
+ProgramImpl* ProgramImpl::active_ = nullptr; // the live Program, registered/cleared by Program
+
 bool ProgramImpl::take_image_restore_fault() noexcept {
     std::uint32_t left = g_restore_fault.load(std::memory_order_relaxed);
     while (left != 0) {
         if (g_restore_fault.compare_exchange_weak(left, left - 1)) { return left == 1; }
+    }
+    return false;
+}
+
+bool ProgramImpl::take_kv_remap_fault() noexcept {
+    std::uint32_t left = g_kv_remap_fault.load(std::memory_order_relaxed);
+    while (left != 0) {
+        if (g_kv_remap_fault.compare_exchange_weak(left, left - 1)) { return left == 1; }
     }
     return false;
 }
@@ -428,6 +446,51 @@ namespace testing {
 // Arms the injected restoration failure for the device test: the next `checks`-th release_from_yield
 // throws before touching the pools (simulating an uncertain restoration). 0 disarms.
 void set_image_restore_fault(std::uint32_t checks) noexcept { g_restore_fault.store(checks, std::memory_order_relaxed); }
+
+void set_kv_remap_fault(std::uint32_t checks) noexcept { g_kv_remap_fault.store(checks, std::memory_order_relaxed); }
+
+std::uint32_t kv_backed_pages() noexcept {
+    return detail::ProgramImpl::has_active() ? detail::ProgramImpl::kv_backed_pages_testing() : 0;
+}
+
+void kv_hold_pages(std::uint32_t pages) {
+    if (!detail::ProgramImpl::has_active()) { throw std::runtime_error("Qwen4: no Program is loaded to hold KV"); }
+    detail::ProgramImpl::kv_hold_testing(pages);
+}
+
+bool has_image_yield_program() noexcept { return detail::ProgramImpl::has_active(); }
+
+std::uint64_t yield_image_vram(std::uint64_t target_bytes, std::uint64_t margin_bytes, std::uintptr_t& lease) {
+    lease = 0;
+    if (!detail::ProgramImpl::has_active()) { return 0; }
+    return detail::ProgramImpl::yield_testing(target_bytes, margin_bytes, &lease);
+}
+
+void release_image_vram(std::uintptr_t lease) {
+    if (lease != 0) { detail::ProgramImpl::release_testing(lease); }
+}
+
+std::uint64_t begin_image_quiesce() {
+    if (!detail::ProgramImpl::has_active()) { return 0; }
+    return detail::ProgramImpl::begin_quiesce_testing();
+}
+
+void end_image_quiesce() {
+    if (detail::ProgramImpl::has_active()) { detail::ProgramImpl::end_quiesce_testing(); }
+}
+
+int image_interlude_state() noexcept {
+    return detail::ProgramImpl::has_active() ? detail::ProgramImpl::state_testing() : -1;
+}
+
+bool image_interlude_graphs_inert() noexcept {
+    return detail::ProgramImpl::has_active() && detail::ProgramImpl::graphs_inert_testing();
+}
+
+bool image_interlude_submit_open() noexcept {
+    return !detail::ProgramImpl::has_active() || detail::ProgramImpl::submit_open_testing();
+}
+
 } // namespace testing
 
 std::optional<runtime::prefix_cache::PersistResult> Program::save_prefix_cache_now(const CancellationView& abandoned) {

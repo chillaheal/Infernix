@@ -72,6 +72,7 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cerrno>
@@ -4266,6 +4267,7 @@ private:
         pressure_warned_ = pressure;
     }
 
+public:
     // ---- image interlude: the LLM<->image VRAM coexistence machine -----------------------------------
     // The image pipeline runs kernels in THIS CUDA context on the shared device. Before it may hold leased
     // VRAM the LLM must reach a safe point: stop accepting new GPU submissions, drain work already enqueued
@@ -4530,9 +4532,63 @@ private:
         infernix::image::release_from_yield(device_lease(), lease);
     }
 
+    // The live Program, so a coexistence test can drive yield_for_image/release_from_yield on it:
+    // Engine holds no Program accessor and its Program is private. Program registers this after the
+    // ProgramImpl is fully constructed and clears it in its destructor (Program is a friend of
+    // ProgramImpl, so it reaches the private set_active). A lone test registry: no other caller.
+    static bool has_active() noexcept { return active_ != nullptr; }
+    static std::uint64_t yield_testing(std::uint64_t target, std::uint64_t margin, std::uintptr_t* lease_out) {
+        ImageYieldLease lease = active_->yield_for_image(target, margin);
+        if (lease_out) { *lease_out = reinterpret_cast<std::uintptr_t>(new ImageYieldLease(lease)); }
+        return lease.freed_bytes;
+    }
+    static void release_testing(std::uintptr_t lease) {
+        if (lease == 0) { return; }
+        ImageYieldLease* p = reinterpret_cast<ImageYieldLease*>(lease);
+        if (active_ != nullptr) { active_->release_from_yield(*p); } // run the real restore, then drop the token
+        delete p;
+    }
+
     // Defined in program.cpp beside the fault atomic it consumes: consumes one injected restoration
     // failure; the faulted release_from_yield throws before touching the pools. 0 armed = always false.
     [[nodiscard]] static bool take_image_restore_fault() noexcept;
+    // Defined in program.cpp next to the other testing fault atomics: consumes one injected remap
+    // failure; the next map_kv stops one chunk short, as a driver out of physical memory does.
+    [[nodiscard]] static bool take_kv_remap_fault() noexcept;
+
+    // Test-registry additions on the same single-owner active_ (mirror has_active/yield_testing/release_testing).
+    static std::uint64_t begin_quiesce_testing() {
+        if (!active_->begin_image_quiesce(/*drain_deadline_ms=*/0)) {
+            throw std::runtime_error("Qwen4: the untimed test quiesce cannot miss its deadline");
+        }
+        return active_->execution_epoch_;
+    }
+    static void end_quiesce_testing() { active_->end_image_quiesce(); }
+    static int state_testing() noexcept { return static_cast<int>(active_->execution_state_); }
+    static std::uint32_t kv_backed_pages_testing() noexcept {
+        return active_->pool_ ? active_->pool_->backed_pages() : 0;
+    }
+    static void kv_hold_testing(std::uint32_t pages) { active_->hold_kv_pages(pages); }
+    static bool graphs_inert_testing() noexcept { return active_->graphs_inert(); }
+    static bool submit_open_testing() noexcept { return active_->submit_open(); }
+
+    // Test support for the interlude's KV term: takes the elastic pool above its base through the same
+    // grow_kv a long request uses, then marks it busy so nothing hands the pages back before the yield
+    // runs. A request's own lane release shrinks the pool at once, so this is how a certification reaches
+    // the state a still-held long context leaves behind: pages backed, nothing in flight.
+    void hold_kv_pages(std::uint32_t pages) {
+        if (!kv_vmm_ || !pool_ || pages <= pool_->backed_pages()) { return; }
+        // grow_kv takes `need` as the pages that must end up AVAILABLE, and it rounds the backed count up
+        // to a growth unit, so the quote for a backed total of `pages` is that many minus what is already
+        // in use (backed - available), not what is free.
+        const std::uint32_t in_use = pool_->backed_pages() - pool_->available_pages();
+        if (!grow_kv(pages - in_use)) {
+            throw std::runtime_error("Qwen4: the test cannot hold the KV pool at " + std::to_string(pages) +
+                                     " pages (backed " + std::to_string(pool_->backed_pages()) + ", capacity " +
+                                     std::to_string(pool_->capacity_pages()) + ")");
+        }
+        kv_busy();
+    }
 
     // ---- device-lease facade implementation ---------------------------------------------------------
     // The ONE place that reaches residency_/plan_/pool_/kv_vmm_/vram_mutex_/execution state for the yield /
@@ -4672,6 +4728,10 @@ private:
     std::uint64_t execution_epoch_  = 0;
     std::uint64_t device_epoch_     = 0;
     std::uint64_t graph_generation_ = 0;
+
+private:
+    static ProgramImpl* active_;
+    static void set_active(ProgramImpl* p) noexcept { active_ = p; }
 
     friend class Program;
 
