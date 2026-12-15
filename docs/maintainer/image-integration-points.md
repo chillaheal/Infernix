@@ -1568,7 +1568,7 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/text/tokenizer.cpp
     category: must-port
     hunks: 0
-    anchors: validate_pipeline, kInklingSplitPattern, kQwenSplitPatternVL
+    anchors: validate_pipeline, kInklingSplitPattern
     does: The lane's half of the Qwen tokenizer's pre-tokenizer gate. The image text tower encodes the
       rendered prompt with the Qwen3-VL processor's OWN `tokenizer.json` (the directory
       `--image-text-processor-path` points at, and `INFERNIX_QWENVL_PROCESSOR` for the host suites), and
