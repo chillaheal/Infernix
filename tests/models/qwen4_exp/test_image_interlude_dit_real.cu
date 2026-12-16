@@ -27,7 +27,7 @@
 // tensors_vae_weights}/*.npy for the model weights and $INFERNIX_IMAGE_ORACLE_PIPELINE (default
 // <oracle>/tensors_pipeline) for the prompt/seed/geometry references. Needs both
 // INFERNIX_QWEN4_ARTIFACT (the LLM to yield from) and INFERNIX_IMAGE_ORACLE. Skips (77) without
-// them; returns 2 with no CUDA device. This is a .cu (not .cpp) because the VAE decode needs the
+// them; skips (77) with no CUDA device. This is a .cu (not .cpp) because the VAE decode needs the
 // channel<->token transpose kernel (no production transpose op exists).
 //
 //   INFERNIX_QWEN4_ARTIFACT=part1.infernix [INFERNIX_QWEN4_NGRAM=..ngram] \
@@ -62,6 +62,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -262,7 +263,8 @@ int main() {
         int dev_count = 0;
         if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
             std::printf("NO_CUDA_DEVICE\n");
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_qwen4_exp_image_interlude_full_real_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         // ---- reference + weight dirs ----
@@ -805,10 +807,32 @@ int main() {
                     {
                         const std::size_t HW = (std::size_t)Hh * Ww;
                         const char* ppm_env = std::getenv("INFERNIX_IMAGE_OUT_PPM");
-                        const char* ppath = (ppm_env && *ppm_env)
-                                                ? ppm_env
-                                                : "C:/Users/Micke/Documents/Kodprojekt/Qwen Flash Next/image-spike/interlude_full_mine.ppm";
-                        FILE* pf = fopen(ppath, "wb");
+                        // The dump location is resolved, never baked in: INFERNIX_IMAGE_OUT_PPM names the
+                        // file, INFERNIX_IMAGE_OUT_DIR names the directory the suite's own default name lands
+                        // in, and with neither set the dump goes to the OS temp directory. A directory that
+                        // cannot be created is a LOUD skipped dump -- the image gates above carry the verdict,
+                        // so it is never a silent pass and never a failure of the suite.
+                        std::string ppath_s = (ppm_env && *ppm_env) ? std::string(ppm_env) : std::string();
+                        if (ppath_s.empty()) {
+                            const char* dir_env = std::getenv("INFERNIX_IMAGE_OUT_DIR");
+                            std::error_code ec;
+                            std::filesystem::path dir = (dir_env && *dir_env)
+                                                            ? std::filesystem::path(dir_env)
+                                                            : std::filesystem::temp_directory_path(ec);
+                            if (!ec && !std::filesystem::is_directory(dir, ec)) {
+                                std::filesystem::create_directories(dir, ec);
+                            }
+                            if (ec || !std::filesystem::is_directory(dir, ec)) {
+                                std::printf("PPM_DUMP_SKIP %s: the directory is not creatable "
+                                            "(INFERNIX_IMAGE_OUT_DIR); the PPM dump is skipped, the gates carry "
+                                            "the verdict\n",
+                                            dir.string().c_str());
+                            } else {
+                                ppath_s = (dir / "interlude_full_mine.ppm").string();
+                            }
+                        }
+                        const char* ppath = ppath_s.c_str();
+                        FILE* pf = ppath_s.empty() ? nullptr : fopen(ppath, "wb");
                         if (pf) {
                             std::fprintf(pf, "P6\n%d %d\n255\n", Ww, Hh);
                             std::vector<unsigned char> px(HW * 3);

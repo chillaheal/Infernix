@@ -30,7 +30,7 @@
 //
 // Reads $INFERNIX_IMAGE_ORACLE/{tensors_pipeline,tensors_toplevel_weights,tensors_full_depth_weights,
 // tensors_vae_weights}/*.npy and tensors_full_depth/block_rotary.npy. Returns 77 (CTest skip) when the
-// oracle data is absent; returns 2 (runnable) when no CUDA device.
+// oracle data is absent; skips (77) when no CUDA device.
 
 #include "infernix/ops/linear.h"
 #include "infernix/ops/layer_norm.h"
@@ -60,6 +60,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -402,7 +403,8 @@ int main() {
         if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
             std::printf("NO_CUDA_DEVICE\n");
             std::fflush(stdout);
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_image_pipeline_prod_cuda_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         // ---- toplevel weights (BF16) ----
@@ -1059,13 +1061,35 @@ int main() {
             {
                 const std::size_t HW = (std::size_t)Hh * Ww;
                 const char* ppm_env = std::getenv("INFERNIX_IMAGE_OUT_PPM");
+                // The dump location is resolved, never baked in: INFERNIX_IMAGE_OUT_PPM names the file,
+                // INFERNIX_IMAGE_OUT_DIR names the directory the suite's own default names land in, and with
+                // neither set the dump goes to the OS temp directory. A directory that cannot be created is a
+                // LOUD skipped dump -- the latent and image gates carry the verdict, so it is never a silent
+                // pass and never a failure of the suite.
                 std::string ppath_s;
-                if (ppm_env && *ppm_env) ppath_s = ppm_env;
-                else if (seeded) ppath_s = "C:/Users/Micke/Documents/Kodprojekt/Qwen Flash Next/image-spike/e2e_mine_seed" +
-                                           std::to_string((unsigned long long)seed_val) + ".ppm";
-                else ppath_s = "C:/Users/Micke/Documents/Kodprojekt/Qwen Flash Next/image-spike/e2e_mine.ppm";
+                if (ppm_env && *ppm_env) {
+                    ppath_s = ppm_env;
+                } else {
+                    const char* dir_env = std::getenv("INFERNIX_IMAGE_OUT_DIR");
+                    std::error_code ec;
+                    std::filesystem::path dir = (dir_env && *dir_env)
+                                                    ? std::filesystem::path(dir_env)
+                                                    : std::filesystem::temp_directory_path(ec);
+                    if (!ec && !std::filesystem::is_directory(dir, ec)) {
+                        std::filesystem::create_directories(dir, ec);
+                    }
+                    if (ec || !std::filesystem::is_directory(dir, ec)) {
+                        std::printf("PPM_DUMP_SKIP %s: the directory is not creatable (INFERNIX_IMAGE_OUT_DIR); "
+                                    "the PPM dump is skipped, the gates carry the verdict\n",
+                                    dir.string().c_str());
+                    } else {
+                        ppath_s = seeded
+                                      ? (dir / ("e2e_mine_seed" + std::to_string((unsigned long long)seed_val) + ".ppm")).string()
+                                      : (dir / "e2e_mine.ppm").string();
+                    }
+                }
                 const char* ppath = ppath_s.c_str();
-                FILE* pf = fopen(ppath, "wb");
+                FILE* pf = ppath_s.empty() ? nullptr : fopen(ppath, "wb");
                 if (pf) {
                     std::fprintf(pf, "P6\n%d %d\n255\n", Ww, Hh);
                     std::vector<unsigned char> px((std::size_t)Hh * Ww * 3);

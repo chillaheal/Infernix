@@ -13,7 +13,7 @@
 //
 // Needs INFERNIX_QWEN4_ARTIFACT (the LLM to yield from), INFERNIX_TEST_ARTIFACT (the image
 // artifact) and INFERNIX_IMAGE_ORACLE ([INFERNIX_IMAGE_ORACLE_PIPELINE] for the references).
-// Skips (77) without them; returns 2 with no CUDA device. A .cu for the cudaStream_t cast.
+// Skips (77) without them; skips (77) with no CUDA device. A .cu for the cudaStream_t cast.
 //
 //   INFERNIX_QWEN4_ARTIFACT=part1.infernix [INFERNIX_QWEN4_NGRAM=..ngram] \
 //   INFERNIX_TEST_ARTIFACT=out/Qwen-Image-2.1-FP8.infernix \
@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -157,7 +158,8 @@ int main() {
         int dev_count = 0;
         if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
             std::printf("NO_CUDA_DEVICE\n");
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_qwen4_exp_image_interlude_prod_real_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         // ---- oracle references (the same 512x512 job the BF16 route reproduces) ----
@@ -356,10 +358,31 @@ int main() {
                       "the ledger holds zero image device bytes after the job (throw path)");
 
                 const char* ppm_env = std::getenv("INFERNIX_IMAGE_OUT_PPM");
-                const char* ppath = (ppm_env && *ppm_env)
-                                        ? ppm_env
-                                        : "C:/Users/Micke/Documents/Kodprojekt/Qwen Flash Next/image-spike/interlude_prod_mine.ppm";
-                FILE* pf = fopen(ppath, "wb");
+                // The dump location is resolved, never baked in: INFERNIX_IMAGE_OUT_PPM names the file,
+                // INFERNIX_IMAGE_OUT_DIR names the directory the suite's own default name lands in, and with
+                // neither set the dump goes to the OS temp directory. A directory that cannot be created is a
+                // LOUD skipped dump -- the image and ledger gates above carry the verdict, so it is never a
+                // silent pass and never a failure of the suite.
+                std::string ppath_s = (ppm_env && *ppm_env) ? std::string(ppm_env) : std::string();
+                if (ppath_s.empty()) {
+                    const char* dir_env = std::getenv("INFERNIX_IMAGE_OUT_DIR");
+                    std::error_code ec;
+                    std::filesystem::path dir = (dir_env && *dir_env)
+                                                    ? std::filesystem::path(dir_env)
+                                                    : std::filesystem::temp_directory_path(ec);
+                    if (!ec && !std::filesystem::is_directory(dir, ec)) {
+                        std::filesystem::create_directories(dir, ec);
+                    }
+                    if (ec || !std::filesystem::is_directory(dir, ec)) {
+                        std::printf("PPM_DUMP_SKIP %s: the directory is not creatable (INFERNIX_IMAGE_OUT_DIR); "
+                                    "the PPM dump is skipped, the gates carry the verdict\n",
+                                    dir.string().c_str());
+                    } else {
+                        ppath_s = (dir / "interlude_prod_mine.ppm").string();
+                    }
+                }
+                const char* ppath = ppath_s.c_str();
+                FILE* pf = ppath_s.empty() ? nullptr : fopen(ppath, "wb");
                 if (pf) {
                     const std::size_t HW = (std::size_t)out.height * out.width;
                     std::fprintf(pf, "P6\n%u %u\n255\n", out.width, out.height);
