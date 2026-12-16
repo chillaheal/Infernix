@@ -70,9 +70,15 @@ void avg_down(const Tensor& x, std::int32_t factor_t, Tensor& out, cudaStream_t 
     if (!shape3(x, Cin, H, W) || H % 2 != 0 || W % 2 != 0)
         throw std::invalid_argument("avg_down: invalid x (H,W must be even)");
     if (factor_t != 1 && factor_t != 2) throw std::invalid_argument("avg_down: factor_t must be 1 or 2");
+    // `out` is validated BEFORE the rule that divides by its channel count, and its channel count is
+    // refused at zero: an out with ne[0] == 0 made the modulo below a division by zero -- a SIGFPE in a
+    // validating wrapper, before any shape check ran. The ordering is dupup3d's (it validates out first),
+    // and the non-zero channel counts are spatial_attn's rule, which is what makes the divisor provably
+    // nonzero on both sides of the pair.
+    if (!shape3(out, Cout, H / 2, W / 2) || Cout < 1)
+        throw std::invalid_argument("avg_down: invalid out");
     if (static_cast<std::int64_t>(Cin) * factor_t * 4 % Cout != 0)
         throw std::invalid_argument("avg_down: Cin*factor not divisible by Cout");
-    if (!shape3(out, Cout, H / 2, W / 2)) throw std::invalid_argument("avg_down: invalid out");
     if (overlaps(out, x)) throw std::invalid_argument("avg_down: out overlaps x");
     detail::vae_avg_down_launch(x, factor_t, out, stream);
 }
@@ -102,8 +108,13 @@ void upsample_nearest_2x(const Tensor& x, Tensor& out, cudaStream_t stream) {
 void dupup3d(const Tensor& x, std::int32_t factor_t, Tensor& out, cudaStream_t stream) {
     const int Cin = x.ne[0], H = x.ne[1], W = x.ne[2];
     const int Cout = out.ne[0];
-    if (!shape3(x, Cin, H, W)) throw std::invalid_argument("dupup3d: invalid x");
-    if (!shape3(out, Cout, 2 * H, 2 * W)) throw std::invalid_argument("dupup3d: invalid out");
+    // The divisor of the rule below is Cin, x's channel count: stated here so the division has a
+    // provably nonzero divisor where it happens. Tensor::is_contiguous() already refuses any dimension
+    // <= 0, so shape3 is what refuses a 0-channel x; the clause names the invariant the modulus relies
+    // on, and is the same rule avg_down applies to its divisor (Cout) after its out is validated.
+    if (!shape3(x, Cin, H, W) || Cin < 1) throw std::invalid_argument("dupup3d: invalid x");
+    if (!shape3(out, Cout, 2 * H, 2 * W) || Cout < 1)
+        throw std::invalid_argument("dupup3d: invalid out");
     if (factor_t != 1 && factor_t != 2) throw std::invalid_argument("dupup3d: factor_t must be 1 or 2");
     if ((static_cast<std::int64_t>(Cout) * static_cast<std::int64_t>(factor_t) * 4) % Cin != 0)
         throw std::invalid_argument("dupup3d: Cout*factor not divisible by Cin");

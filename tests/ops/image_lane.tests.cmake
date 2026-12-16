@@ -28,6 +28,15 @@ infernix_add_op_test(infernix_dit_adaln_test
   LIBRARIES infernix_ops infernix_image_ops)
 set_tests_properties(infernix_dit_adaln_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# The VAE decoder wrappers' validation guards, in the order they run. Host-only for the same reason as
+# the suite below: every case is a refusal, and each wrapper validates before it launches, so no CUDA
+# device is needed and the suite must never skip. It is the only place the avg_down / dupup3d divisor
+# guards can be checked at all -- their GPU twin (tests/models/qwen_image/test_vae_encode_ops.cu) returns
+# 2 with no device, before its guard section.
+infernix_add_test(infernix_vae_decoder_guards_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_vae_decoder_guards.cpp"
+  LIBRARIES infernix_ops infernix_image_ops)
+
 # One joint-sequence ceiling, shared by the image ops, /v1/capabilities and the chat tool
 # schema. Host-only: the ops' token check runs before any device work is enqueued, so the
 # refusals need no CUDA device and the suite must never skip.
