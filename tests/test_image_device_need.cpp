@@ -25,8 +25,12 @@
 // this file adopts.
 #include "infernix/image/family.h"          // image::qwen_image_2_1_family().constants
 #include "infernix/ops/rope.h"              // ops::PreparedRope::inverse
+#include "infernix/ops/linear.h"            // infernix::ops::LinearPolicy
+#include "core/weight.h"                    // infernix::QType
+#include "ops/linear/fp8/fp8_dispatch.h"    // ops::detail::fp8_linear_workspace_capacity_bytes
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1355,6 +1359,63 @@ std::uint64_t expected_dit_max_object_bytes(const qi::DiTDims& dims) {
     const std::uint64_t block = expected_dit_max_block_object_bytes(dims);
     const std::uint64_t top   = qt::expected_dit_max_top_level_object_bytes(dims);
     return block > top ? block : top;
+}
+
+// THE LANE'S FP8 PROBLEMS HAVE TO BE REGISTERED, not merely compiled. The dispatch answers from one table
+// of (rows, cols) pairs (find_shape / resolve_shape in src/ops/linear/fp8/fp8_dispatch.cpp); a pair that is
+// absent throws std::invalid_argument("fp8 linear: unsupported shape"), the family turns that into
+// ExecuteFailure::KernelRefused (plugins/image/families/qwen_image_2_1.cpp:785) and the route answers
+// 500 image_request_unservable (src/serve/image_generation_service.cpp:1298). A build, a link and every
+// host test stay green through all of it, because the kernels and the shape objects sit on disk
+// (src/ops/linear/fp8/shapes/) and in fp8_shapes.h and only a request reaches the table. Measured on this
+// port at 2026-12-16 08:11:16: the 1536x1536 generate (3.0 s) and the 1536x1536 edit (369.6 s) both
+// answered "qwen-image-2-1 execute: fp8 linear: unsupported shape"
+// (.agent/upstream-check/t10-smoke-result.json), and the seam gate had already named the lost leg as four
+// MISSING fork-leg anchors on kFp8N4096K4096, kFp8N12288K4096, kFp8N4096K12288 and kFp8N1024K4096. The
+// query below is the table's own public door -- host code, no device, no launch -- so the class cannot
+// come back as a build that looks delivered.
+void test_the_lane_fp8_problems_are_registered_in_the_ops_table() {
+    const qi::DiTDims dims = shipped_dims();
+    struct LaneProblem { const char* what; std::int32_t rows; std::int32_t cols; };
+    // The four products the lane's FP8 weights occupy: the DiT's three dense projections, and the
+    // Qwen3-VL text tower's k_proj/v_proj, [num_key_value_heads 8 x head_dim 128, hidden] = [1024, 4096]
+    // (src/ops/linear/fp8/shapes/n1024_k4096.cu:1-2 names that pair the same way).
+    const std::array lane{
+        LaneProblem{"the DiT's dense projection [hidden, hidden]",
+                    static_cast<std::int32_t>(dims.hidden), static_cast<std::int32_t>(dims.hidden)},
+        LaneProblem{"the DiT's mlp up/gate [intermediate, hidden]",
+                    static_cast<std::int32_t>(dims.intermediate),
+                    static_cast<std::int32_t>(dims.hidden)},
+        LaneProblem{"the DiT's mlp down [hidden, intermediate]",
+                    static_cast<std::int32_t>(dims.hidden),
+                    static_cast<std::int32_t>(dims.intermediate)},
+        LaneProblem{"the text tower's k_proj/v_proj [kv rows, hidden]", 1024,
+                    static_cast<std::int32_t>(dims.hidden)},
+    };
+    for (const LaneProblem& problem : lane) {
+        std::string refusal;
+        try {
+            (void)infernix::ops::detail::fp8_linear_workspace_capacity_bytes(
+                infernix::QType::FP8_E4M3FN_ROW_BF16, problem.rows, problem.cols,
+                infernix::ops::LinearPolicy::AllowA8, 1, 1024);
+        } catch (const std::exception& error) {
+            refusal = error.what();
+        }
+        check(refusal.empty(), problem.what,
+              "the production fp8 dispatch refused [" + std::to_string(problem.rows) + ", " +
+                  std::to_string(problem.cols) + "]: " + refusal);
+    }
+    // The control: a problem the lane has never asked for must STILL be refused, or the four checks above
+    // are satisfied by a table that admits anything.
+    bool refused = false;
+    try {
+        (void)infernix::ops::detail::fp8_linear_workspace_capacity_bytes(
+            infernix::QType::FP8_E4M3FN_ROW_BF16, 1024 + 32,
+            static_cast<std::int32_t>(dims.hidden), infernix::ops::LinearPolicy::AllowA8, 1, 1024);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused, "an fp8 problem the lane does not use is still refused by the table");
 }
 
 // The text-to-image route's single largest buffers, each stated as the byte count its allocation site hands
@@ -3451,6 +3512,8 @@ int main() {
     test_reference_vae_encode_is_billed();
     // Item 8: the encode is a sequential window, so its peak joins the admission by max, not by addition.
     test_reference_encode_peak_joins_the_admission_as_a_maximum();
+    // The lane's four fp8 problems, gated against the dispatch table that has to name them.
+    test_the_lane_fp8_problems_are_registered_in_the_ops_table();
     test_the_cert_device_scopes_print_their_billed_terms();
     test_predicted_peak_is_the_largest_single_allocation();
     // The same safety property at the canvas where the job's widest single allocation is a buffer it UPLOADS
