@@ -169,12 +169,21 @@ constexpr std::array kServeOptionArities{
 // the arity that table carries: each takes a value and none repeats. That table is the parse
 // authority and stays what the lane's parser reads; this copy is only what the accessor needs, so
 // the table agrees with the help block serve_usage_text splices in below.
+//
+// Spelled `ServeOptionArity{...}`, not `product::ConfigOption{...}`, on purpose. The two are the
+// SAME type (the alias above), so this is not a behaviour change -- it is the one spelling the
+// launcher-coverage gate can see: tests/test_launcher_option_coverage.py:29 scrapes this file for
+// `ServeOptionArity{"--flag"...}` text, and written with the expanded name these five options were
+// invisible to it. The gate therefore certified "every option infernix-serve accepts has a control
+// in the launcher's Configure form" over a table that silently omitted the whole image lane, and the
+// launcher form had no control for any of them. Both halves are fixed: these rows, and the five
+// controls in apps/launcher/web/src/pages/configure/options.ts.
 constexpr std::array kImageServeOptionArities{
-    product::ConfigOption{"--image-artifact"},
-    product::ConfigOption{"--image-family"},
-    product::ConfigOption{"--image-text-processor"},
-    product::ConfigOption{"--image-prompt-enhancer-url"},
-    product::ConfigOption{"--image-retention-days"},
+    ServeOptionArity{"--image-artifact"},
+    ServeOptionArity{"--image-family"},
+    ServeOptionArity{"--image-text-processor"},
+    ServeOptionArity{"--image-prompt-enhancer-url"},
+    ServeOptionArity{"--image-retention-days"},
 };
 
 // The upstream table with the lane's five appended: one contiguous span for the accessor, which
