@@ -351,6 +351,16 @@ PASS -> not-PASS transitions (must be 0), `LANE_GATE` summary lines and distinct
 gap `sum(manifest - hits)`. Publish the counting convention beside each number: the pilot's
 "7942 -> 7657" pair is retired because it is not reproducible under any of six tested conventions.
 
+A `PASS` count is a row census, never a verdict on the branch, and the delivered state of this port
+is red: the run named in the exit-code section above (`t17f3-gate.log`, HEAD `e4c89eeaa`) reports
+`PASS 977` beside `BROKEN 4`, `MISSING 902` and three `VERDICT: FAIL` at exit 1, with four seam rows
+over their declared lane-token counts (`src/serve/openai_responses_response.cpp`,
+`src/serve/serve_options.cpp`, `CMakeLists.txt`, `src/ops/CMakeLists.txt`) and three
+tests-registration gates red for rows the port owns (`tests/ops/linear/tests.cmake`,
+`tests/ops/tests.cmake`, `tests/models/qwen3_5/tests.cmake`). A step-6 run that moves no row is a
+clean step, not a passed gate: the gate passes a branch only when the reds above are gone, and none
+of them is closed by this document.
+
 The gate has no target-side control over must-port content in the manifests themselves; the
 target-side half lives in the gate file (`CONTRACT_ANCHOR_TARGET`, `CONTRACT_PIN_R`,
 `CONTRACT_RECORDED_ANCHOR_PAIRS`, target-side must-port/port-if-missing checks), which is why
