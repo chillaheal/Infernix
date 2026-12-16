@@ -285,10 +285,13 @@ runboken med kommandorader, matta tal och fallgropar star i
    `:219` och `:217` pekade pa arrayslutet och pa en rad bortom filens sista: filen har 218 rader,
    `:217` ar `]` och `:218` ar `}`, sa de citerade raderna fanns inte som pastendet), sa en korning
    UTAN `-SkipSeamCheck` fran en oprimed
-   kalla skriver over dem. Copy-set ar handredigerat (206 poster i filen mot en nyharledd 192, matt
+   kalla skriver over dem. Copy-set ar handredigerat (206 poster i filen mot en nyharledd 193, matt
    2026-12-16 med `py -3.13 -I -X utf8 tools/image_lane_copy_set.py --upstream windows-2026.12.11
-   --check` fran port-tradet: exit 1, 22 `COPYSET_STALE` (18 listade som lanen inte langre nas av,
-   4 som lanen behover men som saknas i listan) och 0 `COPYSET_GONE`; tallen 210/188 och pilotens
+   --check` fran port-tradet: exit 1, 197 rader logg (.agent/upstream-check/t17rr-doc-copyset.log), 21
+   `COPYSET_STALE` (17 listade som lanen inte langre nas av, 4 som lanen behover men som saknas i listan)
+   och 0 `COPYSET_GONE`; verktygets egen huvudrad ar `copy set   : 193 file(s) to carry across` och sista
+   raden `VERDICT: copy set is out of date -- rerun tools/image_lane_copy_set.py --write-json`, sa 193 ar
+   det nyharledda talet den korningen stoder; tallen 210/188 och pilotens
    206/187 ar fran 2026-12-15, da t13-rondens forkastade 210-posters-listning annu gallde - den
    listningen ar atterkallad och filen ar 206 igen), sa
    `-DryRun` ar inte avgorende for filmedlemskap. Patchar som inte gar att applicera rapporteras som

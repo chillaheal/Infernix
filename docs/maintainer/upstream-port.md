@@ -113,10 +113,11 @@ byte-for-byte by the sanctioned command in step 2.
   `src/serve/serve_options.cpp`, `CMakeLists.txt` and `src/ops/CMakeLists.txt`, each reporting more
   lane-token lines than its manifest row declares, and **three tests-registration gates are red for
   rows the port itself owns** - `tests/ops/linear/tests.cmake` (4 missing `fork-adds` anchors,
-  LANE_GATE 6 lines against the row's 19), `tests/ops/tests.cmake` (3 anchors, 0 against 57) and
+  LANE_GATE 6 lines against the row's 19), `tests/ops/tests.cmake` (4 anchors, 0 against 57) and
   `tests/models/qwen3_5/tests.cmake` (2 anchors, 0 against 3). The `973 PASS / 6 BROKEN` pair in the
   round's brief is the archived baseline `t15-manifest-prose-gate.log`, a dated fact, not this state.
-  The rows' `lines:` and `anchors:` keys are the port's own claims, so each of those nine anchors and
+  The rows' `lines:` and `anchors:` keys are the port's own claims, so each of those ten anchors (4 + 4 + 2,
+  measured on `t17f3-gate.log` and on `t17rr-doc-gate.log`, which are byte-identical) and
   three counts is a row to re-derive, not a red to average away.
 - **exit 2** - the manifest is unusable (structural defect, unknown category, missing required key,
   empty manifest set). Fix the manifest, then re-run. Never treat exit 2 as a code problem, and

@@ -54,8 +54,21 @@ missing=0 unexpected=0`. That is the record of the state THIS task started from.
 pinned from one run pair taken 2026-12-16 at HEAD `3375768ec` with the working tree as it stood, after
 this task's tool fixes, the tokenizer re-point below and the `docs/serving.md` image section:
 `.agent/upstream-check/t17f4-gate-pin-3manifest.log`, 53,829 lines, exit 1, three `VERDICT: FAIL` (one
-per manifest), rows/anchors 458/667, 1395/4798, 66/108, summary `902 saknas`, `4 trasiga`, `PASS 977
-(varav 61 friskrivna)`, `3 undantagna`; the strict arm of the same command, `--copy-set
+per manifest), rows/anchors 458/667, 1395/4798, 66/108. The four strings this pin quoted as the run's
+"summary" -- `902 saknas`, `4 trasiga`, `PASS 977 (varav 61 friskrivna)`, `3 undantagna` -- are not gate
+output, and no gate prints them: the tool has no one-line summary in any language. What it prints per
+manifest is a `checked <N> anchors across <M> rows` line (`checked 667 anchors across 458 rows`,
+`checked 4798 anchors across 1395 rows`, `checked 108 anchors across 66 rows`), a per-category
+`ok=/missing=/skipped=` block, a `MUST-PORT ANCHORS MISSING OR SEAMS BROKEN (<n>):` header (7, 26304 and 56
+in this tree) and one `VERDICT: FAIL - do not start a port from a build error; resolve every anchor above or
+re-derive it with days, not minutes, of budget`. Those four figures are a census of the top-level status
+rows, and they were re-measured 2026-12-16 in this tree at HEAD `97c2bc4adb7929d7ccb7ec0159d582d5f41dddb1`
+with the sanctioned command, log `.agent/upstream-check/t17rr-doc-gate.log` (53,829 lines of gate output,
+53,830 in the file counting the appended exit-code line, exit 1, three `VERDICT: FAIL` at log lines 271,
+53623 and 53829), where they hold: `grep -c "^MISSING "` = 902 (588 fork-leg + 295 fork-owns + 12 fork-adds
++ 7 contract-target), `grep -c "^PASS "` = 977 of which 61 are `PASS exempt`, `grep -c "^BROKEN "` = 4 (all
+four `BROKEN seam`), `grep -c "^SKIP "` = 3 (2 `exempt-copyset` + 1 `target-side`), and
+902 + 977 + 4 + 3 = 1886 status rows. The strict arm of the same command, `--copy-set
 docs/maintainer/image-lane.copy-set.json` in place of `--no-copy-set`, on the same tree is
 `t17f4-gate-pin-copyset.log`, 53,825 lines, exit 1, the identical summary, plus `copy set : 206 file(s),
 13 kravda av inventariet, alla narvarande` on manifest 3's side and `0 kravda` on manifest 2's. By
@@ -109,10 +122,17 @@ tests-registration gates are red for rows the port itself owns**: `tests/ops/lin
 (4 `MISSING fork-adds` anchors - `infernix_linear_q56_fp32_scale_test`,
 `INFERNIX_TMP_Q56_FP32_SCALE`, `INFERNIX_TMP_TMA_PARAM_WORDS`, `ENVIRONMENT` - and
 `LANE_GATE 6 line(s) carry a lane token, manifest says 19`), `tests/ops/tests.cmake`
-(3 `MISSING fork-adds` anchors, `LANE_GATE 0 ... manifest says 57`) and
+(4 `MISSING fork-adds` anchors - `infernix_softmax_attention_int8_pipelined16_test`,
+`infernix_attention_oracle_tests`, `infernix_offloaded_moe_layer_idle_shared_x_test`, `ENVIRONMENT`, counted
+with `grep -c "^MISSING fork-adds  *tests/ops/tests\.cmake  *anchor="` on both logs, which gives 4, not the 3
+this sentence carried - and `LANE_GATE 0 ... manifest says 57`) and
 `tests/models/qwen3_5/tests.cmake` (2 `MISSING fork-adds` anchors, `LANE_GATE 0 ... manifest says 3`).
-The `PASS 977` / `4 trasiga` / `902 saknas` figures of the pin above are the same tree one commit
-earlier and agree with this run line for line; the `973 PASS / 6 BROKEN` pair quoted in the round's
+The `PASS 977` / `BROKEN 4` / `MISSING 902` figures of the pin above -- the gate's own row prefixes, which
+the pin now quotes instead of the Swedish summary strings it carried before, for the reason the pin states
+-- are the same tree one commit earlier and agree with this run line for line -- re-checked 2026-12-16: `cmp` of
+the 53,829 gate lines of `.agent/upstream-check/t17rr-doc-gate.log` against
+`.agent/upstream-check/t17f3-gate.log` is clean, so the census quoted above IS that same output, and no
+docs-only edit of this task moved a counter --; the `973 PASS / 6 BROKEN` pair quoted in the round's
 brief is the archived baseline `.agent/upstream-check/t15-manifest-prose-gate.log`, a dated fact and
 not this state.
 
