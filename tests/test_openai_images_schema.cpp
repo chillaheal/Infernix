@@ -970,6 +970,75 @@ int test_edit_route() {
                           from_form.true_cfg_scale > 1.0,
                       "the multipart document parses as an edit request through the shared path");
 
+    // The form's one boolean arm. prompt_enhance is the field the edit contract takes as a JSON boolean
+    // (or the string "auto", src/serve/openai_images.cpp:255-264), and a form field is text. Left a
+    // string, the parser refuses the whole request with 400 prompt_enhance must be a boolean or "auto",
+    // so the enhanced edit -- the request the prompt enhancer exists for -- is unservable in the shape
+    // the OpenAI SDK posts, while the identical JSON body is accepted. Measured on this port at
+    // 2026-12-16 08:17:42: edit_multipart -> HTTP 400 with exactly that message
+    // (.agent/upstream-check/t10-smoke-result.json). The header of the file this translates in states the
+    // rule: the two wire shapes of one route must not grow two sets of validation rules.
+    MultipartEditParts on;
+    on.fields = parts.fields;
+    on.files  = parts.files;
+    on.fields.emplace_back("prompt_enhance", "true");
+    const Json built_on = multipart(on);
+    failures += check(built_on.contains("prompt_enhance") &&
+                          built_on.at("prompt_enhance").is_boolean() &&
+                          built_on.at("prompt_enhance").get<bool>(),
+                      "a prompt_enhance text part is typed as the boolean the parser takes");
+    // The parse is read as data, not as a call that may throw: a form the parser refuses must show up as
+    // a failed check naming the refusal, not as the suite dying on an escaping ApiException.
+    const ApiError on_refused = api_error([&] { (void)edit_parse(built_on); });
+    failures += check(on_refused.status == 0,
+                      "the form's prompt_enhance=true parses as an edit request: " + on_refused.message);
+    PromptEnhanceMode on_mode = PromptEnhanceMode::Off;
+    if (on_refused.status == 0) { on_mode = edit_parse(built_on).prompt_enhance; }
+    failures += check(on_mode == PromptEnhanceMode::On,
+                      "the form's prompt_enhance=true reaches the route as On");
+
+    MultipartEditParts off;
+    off.fields = parts.fields;
+    off.files  = parts.files;
+    off.fields.emplace_back("prompt_enhance", "false");
+    const Json built_off = multipart(off);
+    const ApiError off_refused = api_error([&] { (void)edit_parse(built_off); });
+    failures += check(built_off.contains("prompt_enhance") &&
+                          built_off.at("prompt_enhance").is_boolean() &&
+                          !built_off.at("prompt_enhance").get<bool>(),
+                      "the form's prompt_enhance=false is typed as a boolean");
+    PromptEnhanceMode off_mode = PromptEnhanceMode::On;
+    if (off_refused.status == 0) { off_mode = edit_parse(built_off).prompt_enhance; }
+    failures += check(off_refused.status == 0 && off_mode == PromptEnhanceMode::Off,
+                      "the form's prompt_enhance=false reaches the route as Off: " + off_refused.message);
+
+    // "auto" is the parser's own string, not a boolean: it travels as text and is decided where the
+    // enhancer's cost is known, exactly as the JSON route's "auto" is.
+    MultipartEditParts auto_form;
+    auto_form.fields = parts.fields;
+    auto_form.files  = parts.files;
+    auto_form.fields.emplace_back("prompt_enhance", "auto");
+    const Json built_auto = multipart(auto_form);
+    const ApiError auto_refused = api_error([&] { (void)edit_parse(built_auto); });
+    failures += check(built_auto.contains("prompt_enhance") &&
+                          !built_auto.at("prompt_enhance").is_boolean() &&
+                          built_auto.at("prompt_enhance") == "auto",
+                      "the form's auto stays the string the parser decides on");
+    PromptEnhanceMode auto_mode = PromptEnhanceMode::Off;
+    if (auto_refused.status == 0) { auto_mode = edit_parse(built_auto).prompt_enhance; }
+    failures += check(auto_refused.status == 0 && auto_mode == PromptEnhanceMode::Auto,
+                      "the form's auto reaches the route as Auto: " + auto_refused.message);
+
+    // A word that is neither is not quietly true: it reaches the parser as text and gets the ordinary
+    // refusal naming its field.
+    MultipartEditParts word;
+    word.fields = parts.fields;
+    word.files  = parts.files;
+    word.fields.emplace_back("prompt_enhance", "yes");
+    const ApiError not_a_boolean = api_error([&] { edit_parse(multipart(word)); });
+    failures += check(not_a_boolean.status == 400 && not_a_boolean.param == "prompt_enhance",
+                      "a prompt_enhance that is neither a boolean word nor auto is the parser's refusal");
+
     // Two pictures in the form are BOTH references -- the family's point, and the opposite of
     // the quiet drop a route that only had one slot used to perform. Past the cap it is a count error
     // that says so, again rather than a picture nobody asked to be discarded.

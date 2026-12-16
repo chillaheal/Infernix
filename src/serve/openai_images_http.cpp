@@ -128,6 +128,17 @@ RequestJson edit_body_from_multipart(const MultipartEditParts& parts,
                 // Not a number: fall through and let the parser report it as one.
             }
         }
+        // The contract's one boolean arm. `prompt_enhance` is the field the edit takes as a JSON boolean,
+        // or as the string "auto" (src/serve/openai_images.cpp:255-264), and a form field is text. Left a
+        // string, the parser refuses the whole request with 400 prompt_enhance must be a boolean or
+        // "auto": the enhanced edit -- the request the prompt enhancer exists for -- becomes unservable in
+        // exactly the shape the OpenAI SDK posts, while the identical JSON body is accepted. Only the two
+        // words the arm means are typed; any other text stays text and the parser gives its own refusal,
+        // naming the field, which is what keeps a client's typo from becoming a quiet "on".
+        if (name == "prompt_enhance" && (value == "true" || value == "false")) {
+            body[name] = (value == "true");
+            continue;
+        }
         body[name] = value;
     }
 

@@ -235,9 +235,11 @@ struct MultipartEditParts {
     std::vector<std::pair<std::string, std::string>> files;   // file parts: name, bytes
 };
 
-// Build that document. n, seed and steps become numbers when their text is all digits, and
-// true_cfg_scale when it is a number, so a bad value gets the ordinary range error instead of a
-// type error; a text part named image is taken as the base64 reference (some clients send it that
+// Build that document. n, seed and steps become numbers when their text is all digits, true_cfg_scale
+// when it is a number, and the text "true"/"false" in prompt_enhance becomes the JSON boolean the parser
+// takes -- all so a bad value gets the ordinary range or type error from the parser rather than a
+// translation that invents a rule of its own; a text part named image is taken as the base64 reference
+// (some clients send it that
 // way). A file part named image is base64-encoded here. More than the contract's
 // `maximum_references` references is 400 image_count_invalid (the same cap the parser enforces on the
 // JSON form, measured against the same contract, so the two wire shapes cannot refuse differently); a
