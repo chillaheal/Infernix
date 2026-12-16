@@ -13,10 +13,18 @@ FP8 contract: rank-two DiT/text linears quantize BF16->E4M3FN row-scaled on CPU
 (fp8_row_maxabs forces host numpy); adaLN modulation, norms, QK-norm, timestep
 and img/proj in/out stay direct BF16 (default cast_direct + A16Only).
 
-The input names below (e.g. "dit/layers/0/norm1_output") are the logical
-operand contract the C++ qwen_image Program and bind_dit/bind_text_encoder must
-emit for each GEMM activation. They are chosen here as the architecture's
-naming authority; the loader binds to these exact strings.
+The input names below (e.g. "dit/layers/0/norm1_output") are this converter's
+own activation labels, not a C++ contract. Each is one entry of the Parameter
+`inputs` tuple (tools/convert/model.py:20), which tools/convert/recipe.py turns
+into MethodInput.uses (methods.py:41, a UseKey = (parameter, input_name) pair)
+and into the same (parameter, input_name) keys of Recipe.policies -- the dict
+that records what each GEMM input may be cast to ("A16Only" by default,
+recipe.py:143, set per input by use(activation_policy=...), recipe.py:264).
+Nothing under src/ reads these strings: bind_dit and bind_text_encoder
+(src/models/qwen_image/image_weights.cpp) bind the PARAMETER names -- the first
+argument of _add -- and hand the binder no activation names at all. The vision
+tower below is the exception, and says so: there models/qwen3_5/load/vision.cpp
+names the activations itself.
 """
 
 from __future__ import annotations
