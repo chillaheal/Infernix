@@ -11,6 +11,20 @@
 // cp.async producers only). An int8 code is an FP16 value too, so every weight enters the MMA exactly;
 // a Q8 chunk's partial sums are bounded by 32 * 128 * 2 = 8,192.
 //
+// THE TAG'S RECORD OF THAT Q8 ARM, kept verbatim because deleting the evidence of an adverse measurement
+// is prohibited here: "Q8 (Dense8's q8_g32_fp16) has no route: on these kernels with its FP16 group scales
+// it measured 1.6-1.9 % slower than its exact routes on Dense8 pp32K/64K prefill, removed 2026-10-28"
+// (windows-2026.12.11, this header). What the fork changed is the ARM, not that measurement, and the arm's
+// state has to be read off this tree, not off the tag's: it is DEAD CODE HERE. LinearRoutes::F16Accumulate
+// is never offered for the Q8 problems -- q8_dispatch.cpp reaches q8_f16acc_admits only when the caller's
+// routes say so, and FastPath::F16AccumulatePrefill qualifies the Fp8Row and Mxfp8 dense kernels alone
+// (src/models/qwen4/program/fast_paths.cpp, whose own comment repeats the 1.6-1.9 % figure) -- so the
+// upstream 1.6-1.9 % stands as the ONLY measurement of these kernels on Q8, and the fork's own route header
+// says it has not been timed: "Not yet timed on Q8" over kQ8F16MinTokens = 256
+// (src/ops/linear/q8/q8_f16acc.h). The arm is kept, not removed -- the owner's call, already parked -- so
+// it carries the tag's figure beside it and makes no claim of its own. Its A/B is the owner's window; the
+// switch that arms it is registered in core/temporary_switches.cpp.
+//
 // The pipeline is the exact A16 route's (fp8_a16_ring_mma.cuh, mxfp8_a16_tma_mma.cuh): the same
 // schedules (Fp8A16RingMmaSchedule, with Mxfp8ProducerWarps or Mxfp8TmaProducer for the producer), the
 // same 128-byte-swizzled stages and mbarrier ring, the encoded activation staged in place of the BF16
@@ -158,15 +172,29 @@ f16acc_compute_stage(const unsigned char* activation_stage, const std::uint8_t* 
     // The MXFP8 TMA instance of the 64-token x 256-row schedule (FP4-Local's [1280, 2560] prefill projection) keeps
     // the per-step offsets: with the one-base form it reloads one value from local memory every stage (SASS: 1 STL,
     // 1 LDL inside its K loop; N 1280 K 2560 T 1024 33.8 -> 35.9 us, T 4096 / 16384 +1.7 / +0.9 %), while the
-    // per-step form has no local access there (candidates IP-09b). Every other instance takes the one base.
-    // The split-register schedules take it too: the one-base form keeps a_base, b_base, swizzle, a_step and
-    // b_step live across all eight unrolled k16 steps, and the split consumers' 112-register cap
-    // (kConsumerRegisters) has no room for them, so ptxas pays for the bases in local memory. The per-step
-    // form addresses the same bytes from the stage base, per step, and measures lower on every split shape
-    // (the 2026-12-16 cuda_stack census, over the 30 Q8 and row-scaled split kernels: STACK 1528 -> 1296,
-    // STL 517 -> 443, LDL 565 -> 473 in total; the fork's binary measures the same mangled kernels lower).
-    // The plain 17-warp schedules keep the one base, Q8 (FP16 group scales) included: the same census put
-    // the per-step form 40 bytes, 11 STL and 11 LDL above the one-base form over its 10 plain Q8 kernels.
+    // per-step form has no local access there (candidates IP-09b).
+    // WHICH CLASSES TAKE WHICH FORM, stated for the kernels this tree builds (the tag's sentence covering
+    // them with "every other instance takes the one base" stopped being true when the fork's clause was
+    // added, and the second clause names no kernel the tree compiles):
+    //   * the split-register schedules (F16AccSplitRegisters, the 16-warp consumer set) take the PER-STEP
+    //     form: the one-base form keeps a_base, b_base, swizzle, a_step and
+    //     b_step live across all eight unrolled k16 steps, and the split consumers' 112-register cap
+    //     (kConsumerRegisters) has no room for them, so ptxas pays for the bases in local memory. The per-step
+    //     form addresses the same bytes from the stage base, per step, and measures lower on every split shape
+    //     (the 2026-12-16 cuda_stack census, over the 30 Q8 and row-scaled split kernels: STACK 1528 -> 1296,
+    //     STL 517 -> 443, LDL 565 -> 473 in total; the fork's binary measures the same mangled kernels lower).
+    //   * the plain 17-warp schedules keep the ONE BASE, Q8 (FP16 group scales) included: the same census put
+    //     the per-step form 40 bytes, 11 STL and 11 LDL above the one-base form over its 10 plain Q8 kernels.
+    //   * the GroupScales && 64-token x 256-row clause below is UNMEASURABLE IN THIS TREE: no instantiation
+    //     reaches it, so the IP-09b figures above are not the reason it is there for anything that compiles.
+    //     Every GroupScales f16acc kernel this build launches is T32R64S3, T32R128, T64R64, T64R128 or
+    //     T128R128 (src/ops/linear/mxfp8/shapes/n1280_k2560.cu, n13952_k2560.cu, n16384_k2560.cu,
+    //     n2560_k6144.cu, n2560_k640.cu; Q8's two are T64R128 and T128R128, src/ops/linear/q8/q8_f16acc.cu),
+    //     and every 64-token x 256-row f16acc kernel is ROW-scaled (src/ops/linear/fp8/shapes/n1280_k2560.cu,
+    //     n13312_k2560.cu, n2560_k640.cu, and the declared split list at the foot of this header). The
+    //     measurement above is the tag's, of an upstream Mxfp8Tma 64x256 instance at [1280, 2560] this tree
+    //     does not build; it is kept as the evidence it is, and the clause is kept with it -- removing a
+    //     kernel the tree does not build, or the record of why its shape was chosen, is not this change.
     constexpr bool kStepOffsets = kF16AccSplitRegisters<Schedule> ||
                                   (GroupScales && Schedule::kBlockTokens == 64 && Schedule::kBlockRows == 256);
     // Q8: the chunk's FP16 group scales of rows c_row and c_row + 1 of each n8 tile, read-only loads issued
