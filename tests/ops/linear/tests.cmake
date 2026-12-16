@@ -139,3 +139,27 @@ infernix_add_family_op_test(infernix_projection_fp32_test FAMILY linear
 infernix_add_family_op_test(infernix_resident_moe_test FAMILY linear
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_resident_moe.cpp"
   LIBRARIES infernix_linear_test_support)
+
+# The ops::linear no-alias contract: `out` must not overlap `x`. The refusal is the PRODUCTION guard --
+# validate_linear_semantics (the host range-overlap check inside ops::linear, which fires before
+# dispatch_linear and before any CUDA call) -- and the suite calls the real op and requires
+# std::invalid_argument for the in-place and the partial-overlap cases. It was the one suite in this
+# directory with a source on disk and no registration: the manifest rows that credit it as registered
+# (docs/maintainer/fork-only-files.md, the tests/ops/linear/test_linear_noalias.cpp row, and its
+# generated-project line naming tests/infernix_linear_noalias_test.vcxproj) described a target that no
+# build ever created -- measured before this line existed, ctest -N listed no infernix_linear_noalias_test
+# and the vcxproj was absent. Registering it is what makes those rows true.
+#
+# Host-only by construction (it never launches a kernel), so it needs no cuda_available gate and it runs
+# on a device-less host: tests/CMakeLists.txt gives it the plain host label. The mutation that proves it
+# gates: relax the overlap check in the ops linear validation and the suite exits 1 with the named label.
+#
+# Registered with infernix_add_op_test (its own executable), NOT infernix_add_family_op_test: the source
+# is a standalone suite with its own main(), while the family form compiles its sources into the shared
+# infernix_ops_linear_test.exe, whose entries are INFERNIX_OP_TEST(name) functions (op_family.h:22
+# defines the entry point in place of main) and which dispatches on the member name -- registering a
+# main()-carrying source there produced an entry that ran the family exe with no dispatchable member and
+# printed its usage line. infernix_add_op_test also grants the 77 skip code the convention asks for.
+infernix_add_op_test(infernix_linear_noalias_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_linear_noalias.cpp"
+  LIBRARIES infernix_linear_test_support)

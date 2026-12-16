@@ -13,6 +13,31 @@
 # Every one of them needs INFERNIX_QWEN4_ARTIFACT (the yield source) and, where it says so, the image
 # artifact and the oracle; they skip with 77 without them, stay RUN_SERIAL because they take the card,
 # and are labelled gpu;real so a host-only selection never offers them.
+#
+# STATUS OF THESE SEVEN, recorded because the directory name invites the wrong reading, and a whole-branch
+# review read it that way: these are the ONLY suites under tests/models/qwen4_exp/ that reach a build, and
+# they are not qwen4_exp tests. They are registered through the tag's own family registration point,
+# tests/models/qwen4/tests.cmake:500 (inside `if(INFERNIX_IMAGE)`), and every one links infernix_engine +
+# infernix_model_runtime -- none links a qwen4_exp target, because src/models/qwen4_exp/ is compiled by
+# nothing in this tree (no CMakeLists.txt or *.cmake under src/, apps/, tools/ or cmake/ names it; the
+# donor registers it at R:src/models/CMakeLists.txt:21 and the port dropped that line; the seven files
+# that remain are dead sources, and enabling the build is the owner's parked call -- see the
+# INFERNIX_IMAGE option's comment in the root CMakeLists.txt and the manifest rows named at
+# tests/models/qwen4/tests.cmake:503-514). What they certify is the compiled qwen4 Program's side of the
+# LLM<->image coexistence, which is what their sources do.
+#
+# The rest of the directory is NOT registered and is not silently so: tests/models/qwen4_exp/tests.cmake
+# holds 28 further registrations that no file includes, of whose 28 named sources 9 exist and 19 do not
+# (measured with `grep -oE 'test_[A-Za-z0-9_]+\.(cpp|cu)' tests/models/qwen4_exp/tests.cmake | sort -u`),
+# and the two of them that were registered and measured in one round do not pass -- one builds, links and
+# exits 1 with 28 failing checks, the other does not compile. That record, its measurement and the
+# requirement rows live in tests/models/qwen4/tests.cmake:503-514 and the two manifests; they are not
+# repeated here and not enabled here.
+#
+# Measured in this tree at the time of writing: `ctest --test-dir build-windows -C Release -N` lists
+# exactly these seven as infernix_qwen4_exp_image_*_real_test (#317-#323 of 592), and none of the 28.
+# All seven are gpu;real + RUN_SERIAL and were NOT executed by the test-honesty pass that added this
+# block: they take the card, and the sanctioned offline window is the owner's, not this task's.
 
 # LLM<->image coexistence: the Program's one-shot yield returns physical VRAM (cuMemGetInfo) and its
 # release restores the pools, so a later generation is undisturbed. Skips without INFERNIX_QWEN4_ARTIFACT.
