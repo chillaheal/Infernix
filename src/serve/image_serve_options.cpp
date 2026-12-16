@@ -32,38 +32,60 @@ const product::ConfigOption* image_option_arity(std::string_view name) noexcept 
 }
 
 std::string image_help_text() {
-    // Byte for byte the block infernix-serve has always printed at this point of its
-    // --help, so the option text and the arity table stay one contract. The families are
-    // printed from the switch that hands them out, so --help can never advertise a family
-    // this build cannot run.
+    // The authority for what the five --image-* options do. Each line states its effect, its
+    // default and its accepted range, and the range is the one parse_image_option and
+    // validate_image_options below enforce and the refusals name -- so the option text, the
+    // arity table and the parser stay one contract. The apps/launcher form's five controls
+    // (apps/launcher/web/src/pages/configure/options.ts) copy their help wording from here, and
+    // tests/test_launcher_option_coverage.py is the gate that keeps the two sets of names equal.
+    // The families are printed from the switch that hands them out, so --help can never
+    // advertise a family this build cannot run.
     const std::string families(infernix::image::image_family_names_for_help());
     return
-           "  --image-artifact PATH      .infernix image artifact for the synchronous\n"
-           "                             POST /v1/images/generations (default: the route\n"
-           "                             answers 503 image_generation_not_configured)\n"
-           "  --image-family NAME        the picture family that artifact is, one of:\n"
+           "  --image-artifact PATH      the .infernix image artifact the synchronous\n"
+           "                             POST /v1/images/generations draws with. Default:\n"
+           "                             unset, and the route answers 503\n"
+           "                             image_generation_not_configured. Range: a non-empty\n"
+           "                             path to a readable .infernix container; an empty\n"
+           "                             value and an artifact that cannot be opened are\n"
+           "                             startup errors that name the reason. Needs\n"
+           "                             --image-family: the pair is required together, so\n"
+           "                             the pipeline is never guessed\n"
+           "  --image-family NAME        which picture pipeline the artifact's weights are\n"
+           "                             for, one of:\n"
            + families +
            "\n"
-           "                             Required with --image-artifact: there is no\n"
-           "                             guess, and any other name is a startup error\n"
+           "                             Default: none, and never guessed. Legal only\n"
+           "                             beside --image-artifact, which refuses to start\n"
+           "                             without it. Range: exactly one of the names above;\n"
+           "                             any other name is a startup error naming the names\n"
+           "                             this build can run\n"
            "  --image-text-processor PATH\n"
-           "                             HF Qwen3-VL processor directory (tokenizer.json,\n"
-           "                             tokenizer_config.json, chat_template.jinja) that\n"
-           "                             turns the raw prompt into the tower conditioning\n"
-           "                             Required with --image-artifact: there is no\n"
-           "                             default, and an artifact that cannot be opened\n"
-           "                             or a processor without a tokenizer is a startup\n"
-           "                             error that names the reason\n"
+           "                             the HF Qwen3-VL processor directory that turns the\n"
+           "                             raw prompt into the tower conditioning. Default:\n"
+           "                             none; required with --image-artifact. Range: a\n"
+           "                             directory holding tokenizer.json,\n"
+           "                             tokenizer_config.json and chat_template.jinja; an\n"
+           "                             empty value and a processor without a tokenizer are\n"
+           "                             startup errors that name the reason\n"
            "  --image-prompt-enhancer-url HOST:PORT\n"
            "                             loopback address of the Qwen/Qwen-Image-2.1-PE-I2I\n"
            "                             worker (tools/prompt_enhancer/pe_worker.py) that\n"
-           "                             rewrites an edit instruction before the DiT sees\n"
-           "                             it; accept 127.0.0.1 or localhost, and without it\n"
-           "                             prompt_enhance answers 503 unavailable\n"
+           "                             rewrites an edit instruction before the DiT sees it.\n"
+           "                             Default: none; with nothing set the lane does no\n"
+           "                             rewriting and prompt_enhance answers 503\n"
+           "                             unavailable. Range: 127.0.0.1:PORT or\n"
+           "                             localhost:PORT, port required, no path; a scheme is\n"
+           "                             stripped, so http://127.0.0.1:PORT is accepted. A\n"
+           "                             routable host is a misconfiguration, not a\n"
+           "                             deployment choice: the refusal names the form\n"
            "  --image-retention-days N   days a generated picture stays on disk, which is\n"
            "                             how long its /v1/images/<id> URL answers; after\n"
-           "                             that the file is swept and the URL is 404\n"
-           "                             (default 14; 0 keeps every picture forever)\n";
+           "                             that the file is swept and the URL is 404. Default:\n"
+           "                             14. Range: the integers 0 to 3650; 0 keeps every\n"
+           "                             picture forever, above 3650 is refused by name, and\n"
+           "                             a negative or non-integer value is refused with the\n"
+           "                             value it was given\n";
 }
 
 bool parse_image_option(const std::string& arg,
