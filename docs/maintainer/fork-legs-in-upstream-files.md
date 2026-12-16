@@ -692,8 +692,9 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       (kProgramInterlude, DoorService, interlude_door_held_since_) the image lane yields VRAM
       through, decode_share_from_environment() for the INFERNIX_TMP_DECODE_SHARE switches, and
       the margin_bytes / target_bytes / priority_ticket scheduling leg. This is also the file
-      that consumes output_session's clamp accessor and the turn-end pairs: rad 426 lyder
-      `const std::uint32_t control_suffix = output.thinking_capacity_room_tokens();` (accessorn
+      that consumes output_session's clamp accessor and the turn-end pairs: rad 440 lyder
+      `const std::uint32_t capacity_room = output.thinking_capacity_room_tokens();` (rad 426 ar
+      effective_output-raden; lokalens gamla namn var control_suffix till 92d63a066) (accessorn
       hette `thinking_control_suffix_size` fore rename 6a90271e6), och hela den anropstexten
       `output.thinking_capacity_room_tokens()` star som ankar i `anchors:` ovan - inte det nakna
       symbolnamnet - darfor nar grinden fram till just den raden.
