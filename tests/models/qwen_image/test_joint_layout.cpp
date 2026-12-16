@@ -18,8 +18,10 @@
 //   (D) INVARIANTS: slots x4 != block tokens, empty img_shapes, frames != 1, and a mask with no target
 //       slots all throw std::invalid_argument (the M7 ledger's host-side refusal).
 //
-// Host-only, no GPU. (E) reads the CPU oracle directory from INFERNIX_EDIT_ROPE_ORACLE and reports SKIP
-// when it is unset -- the four structural gates above need no environment at all.
+// Host-only, no GPU. (E) always runs: it reads the CPU oracle directory from INFERNIX_EDIT_ROPE_ORACLE,
+// which NAMES the directory, and with the variable unset it looks for the fixture in its committed
+// location; an oracle in neither place FAILS the suite with the reason, because a gate that compared
+// nothing cannot leave the entry green. The four structural gates above need no environment at all.
 
 #include "models/qwen_image/joint_layout.h"
 #include "models/qwen_image/rope.h"
@@ -297,8 +299,16 @@ void gate_invariants() {
 // the rope of the two image blocks and the block ids that drive same_image_block. Both are pure
 // functions of the mask, so they are settled here instead of in another GPU window.
 //
-// Env INFERNIX_EDIT_ROPE_ORACLE names the directory; unset means the oracle was never produced, and
-// the gate says so rather than silently passing.
+// Where the reference's own numbers live. kFixtureDir is the committed location, relative to the
+// repository; kFixtureDirFromBuildTree is the same directory seen from a ctest entry's working
+// directory (the build tree's tests dir). INFERNIX_EDIT_ROPE_ORACLE NAMES the directory and is the
+// only override: it never decides whether the comparison runs.
+constexpr const char* kFixtureDir              = "tests/fixtures/qwen_image/edit_rope_oracle";
+constexpr const char* kFixtureDirFromBuildTree = "../../tests/fixtures/qwen_image/edit_rope_oracle";
+
+// Env INFERNIX_EDIT_ROPE_ORACLE names the oracle directory. Unset, the gate looks for the fixture in
+// its committed location; finding no oracle anywhere is a missing prerequisite, and it FAILS with the
+// reason (a gate that never compared anything is not a gate, and the entry must not read green).
 void gate_against_reference() {
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -308,12 +318,28 @@ void gate_against_reference() {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    if (env == nullptr || *env == '\0') {
-        std::printf("  %-34s SKIP  INFERNIX_EDIT_ROPE_ORACLE is unset (run "
-                    "image-edit/dump_edit_rope_oracle.py)\n", "reference rope/metadata");
+    auto holds_oracle = [](const std::string& candidate) {
+        std::ifstream probe(candidate + "/rope_cos.txt");
+        return static_cast<bool>(probe);
+    };
+    std::string dir;
+    if (env != nullptr && *env != '\0') {
+        dir = env;
+    } else {
+        for (const char* candidate : {kFixtureDir, kFixtureDirFromBuildTree}) {
+            if (holds_oracle(candidate)) {
+                dir = candidate;
+                break;
+            }
+        }
+    }
+    if (dir.empty()) {
+        check("reference oracle present", false,
+              "no reference oracle: INFERNIX_EDIT_ROPE_ORACLE is unset and neither " + std::string(kFixtureDir) +
+                  " nor " + kFixtureDirFromBuildTree + " holds rope_cos.txt; the six whitespace files come from "
+                  "image-edit/dump_edit_rope_oracle.py");
         return;
     }
-    const std::string dir(env);
     auto load = [&](const std::string& name, std::vector<double>& out) {
         std::ifstream in(dir + "/" + name);
         if (!in) { return false; }
