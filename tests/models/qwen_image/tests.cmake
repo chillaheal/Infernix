@@ -158,13 +158,11 @@ infernix_add_op_test(infernix_image_noise_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_noise.cpp"
   LIBRARIES infernix_qwen_image)
 
-# CPU numeric oracle: naive float32 single-frame VAE DECODER (AutoencoderKLQwenImage21) re-derived against
-# the authoritative diffusers float32 forward. Single frame (T=1, first_chunk, no feat_cache) reduces to
-# pure 2D: post_quant_conv(1x1) -> conv_in(3x3) -> mid(resnet->spatial-attn->resnet) -> 5 up_blocks
-# (3 resnets + nearest-2x upsample + 3x3 + DupUp3D avg_shortcut) -> RMS_norm -> silu -> conv_out -> clamp.
-# A-priori gate rel_fro < 1e-3 vs tensors_vae/vae_decode_frame0.npy; never narrowed to pass.
-# Needs the VAE oracle dump (tensors_vae/ + tensors_vae_weights/); skips (77) when it is absent.
-# Oracle for the single-frame VAE decoder, stage by stage. Links infernix_qwen_image and calls it: the
+# Oracle for the single-frame VAE decoder, stage by stage. The decode arithmetic here is a naive float32
+# single-frame (T=1, first_chunk, no feat_cache) re-derivation of the authoritative diffusers FP32
+# forward: post_quant_conv(1x1) -> conv_in(3x3) -> mid(resnet->spatial-attn->resnet) -> 5 up_blocks
+# (3 resnets + nearest-2x upsample + 3x3 + DupUp3D avg_shortcut) -> RMS_norm -> silu -> conv_out -> clamp,
+# gated at rel_fro < 1e-3 vs tensors_vae/vae_decode_frame0.npy. Links infernix_qwen_image and calls it: the
 # decoder topology the engine runs (read_vae_topology over the committed
 # tests/convert/fixtures/qwen_image_vae_config.json, through the same fixture the topology seam uses) is
 # gated field by field against the chain the file decodes -- latent width, spatial downscale, mid and
@@ -184,7 +182,8 @@ infernix_add_op_test(infernix_image_vae_test
 target_compile_features(infernix_image_vae_test PRIVATE cxx_std_23)
 
 # First GPU oracle: img_in dense projection on device vs the CPU oracle img_in.npy. Self-contained CUDA;
-# skips (77) without INFERNIX_IMAGE_ORACLE and returns 2 (runnable, not counted as compile failure) with no device.
+# skips (77) without INFERNIX_IMAGE_ORACLE, and skips (77) with no device after printing its
+# "is runnable" line: on a cardless machine the suite is compile- and link-verified, not certified.
 infernix_add_op_test(infernix_image_gemm_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_gemm_cuda.cu")
 
@@ -196,7 +195,7 @@ infernix_add_op_test(infernix_image_block_cuda_test
 # GPU production-route qualification: the same DiT block composed entirely from repo ops
 # (ops::linear, layer_norm, adaln_scale, rmsnorm, rope_c64, attn_dit_joint, adaln_gate_add, silu_mul)
 # per-stage vs qioracle::block_forward on BF16-represented operands. Links infernix_ops. Skips (77)
-# without INFERNIX_IMAGE_ORACLE; returns 2 (runnable) with no CUDA device.
+# without INFERNIX_IMAGE_ORACLE; skips (77) with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_block_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_block_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_image_ops)
@@ -205,7 +204,8 @@ set_tests_properties(infernix_image_block_prod_cuda_test PROPERTIES SKIP_RETURN_
 # GPU production-route qualification, FP8 twin: the same DiT block but the seven linear projections are
 # row-scaled FP8 E4M3 (W8A16) instead of BF16. Non-GEMM ops stay BF16. Oracle = qioracle::block_forward on
 # the true BF16 weights, so the gap is pure FP8 quantization + kernel rounding. Fixed a-priori tol 4e-2.
-# Links infernix_ops and infernix_image_ops. Skips (77) without INFERNIX_IMAGE_ORACLE; returns 2 (runnable) with no CUDA device.
+# Links infernix_ops and infernix_image_ops. Skips (77) without INFERNIX_IMAGE_ORACLE; skips (77) with
+# no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_block_fp8_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_block_fp8_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_image_ops)
@@ -229,7 +229,7 @@ set_tests_properties(infernix_image_depth_fp8_prod_cuda_test PROPERTIES SKIP_RET
 # the norm_out/proj_out tail is fed the oracle block-0 output (block_out.npy) and the blocks are
 # independently qualified (block + full-depth tests). Per-stage vs the BF16-represented qo:: host oracle
 # (gated) and the diffusers FP32 .npy (reported). Links infernix_ops and infernix_image_ops. Skips (77) without
-# INFERNIX_IMAGE_ORACLE; returns 2 (runnable) with no CUDA device.
+# INFERNIX_IMAGE_ORACLE; skips (77) with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_toplevel_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_dit_toplevel_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_image_ops)
@@ -245,7 +245,7 @@ set_tests_properties(infernix_image_toplevel_prod_cuda_test PROPERTIES SKIP_RETU
 # device-vs-host < 1e-1 (clears the bf16-ACTIVATION floor ~5.9e-2: device runs bf16 activations like
 # the model, host runs f32; a real kernel defect exceeds that floor by an order of magnitude,
 # cf. 1.56e+00 before the GQA K/V layout fix); never narrowed to pass. Links infernix_ops and infernix_image_ops. Skips (77) without the
-# weight dump (tensors_text_tower_weights/); returns 2 (runnable) with no CUDA device.
+# weight dump (tensors_text_tower_weights/); skips (77) with no CUDA device, printing its "is runnable" line.
 infernix_add_op_test(infernix_image_texttower_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_texttower_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_qwen_image infernix_image_ops)
@@ -259,7 +259,7 @@ set_tests_properties(infernix_image_texttower_prod_cuda_test PROPERTIES SKIP_RET
 # A-priori tol 5e-2 rel Frobenius per gated tensor (the deep-BF16-chain precedent of the VAE gate);
 # never narrowed to pass. Also asserts the #17 ledger returns to zero on the success path and under a
 # device budget the tower cannot fit. Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_IMAGE_ORACLE;
-# returns 2 (runnable) with no CUDA device.
+# skips (77) with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_vision_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_vision_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_qwen_image infernix_qwen_image_runtime)
@@ -275,7 +275,8 @@ set_tests_properties(infernix_image_vision_prod_cuda_test PROPERTIES SKIP_RETURN
 # image_pad_mask equals the model's own byte for byte, the deepstack add measurably moves the image rows,
 # and a plain prompt (identity scatter, no adds) is BIT-identical to run_text_tower -- the certified t2i
 # route's regression. Also asserts the #17 ledger returns to zero on success and under a refused
-# allocation. Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_IMAGE_ORACLE; returns 2 with no CUDA.
+# allocation. Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_IMAGE_ORACLE; skips (77) with no
+# CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_edit_prompt_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_edit_prompt_cuda.cu"
   LIBRARIES infernix_ops infernix_qwen_image infernix_qwen_image_runtime)
@@ -291,8 +292,8 @@ set_tests_properties(infernix_image_edit_prompt_cuda_test PROPERTIES SKIP_RETURN
 # returns to zero on the success path AND under each refused/inconsistent input. The certified
 # text-to-image step test stays the guard for the empty-ref branch. Skips (77) without
 # INFERNIX_TEST_ARTIFACT / INFERNIX_IMAGE_ORACLE, skips (77) before any CUDA call while an
-# infernix-serve.exe process holds the card (tests/models/qwen_image/serve_probe.h), and returns 2 with
-# no CUDA device. It takes the whole card, so it runs alone and is excluded from a run without the real
+# infernix-serve.exe process holds the card (tests/models/qwen_image/serve_probe.h), and skips (77)
+# with no CUDA device, printing its "is runnable" line first. It takes the whole card, so it runs alone and is excluded from a run without the real
 # device lanes: RUN_SERIAL plus the "gpu;real" labels, the scheduling tests/CMakeLists.txt:21-26 applies
 # to every "_real" name, spelled out here because this entry's name does not carry "_real". The host
 # serve_probe_host.cpp is linked in so the CUDA translation unit never parses <windows.h>.
@@ -312,7 +313,7 @@ set_tests_properties(infernix_image_edit_pipeline_prod_cuda_test
 # vs tensors_vae/vae_decode_frame0.npy (diffusers FP32). A-priori tol 5e-2 for every per-stage row and the
 # final (a ~125-op deep BF16 chain, one notch above the 4e-2 deep-DiT precedent; a real op defect is
 # O(0.1..1)); never narrowed to pass. Links infernix_ops and infernix_image_ops. Skips (77) without INFERNIX_IMAGE_ORACLE;
-# returns 2 (runnable) with no CUDA device.
+# skips (77) with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_vae_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_vae_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_image_ops)
