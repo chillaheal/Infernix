@@ -36,6 +36,25 @@ Python tools are independent of CMake; there is no `INFERNIX_BUILD_TOOLS` option
 | Measure the Flash-Next M0 machine facts: copy engines, PCIe, PDL chains, mapped-memory mailbox, DRAM contention, CPU expert kernel rates, NVMe random reads | `BUILD_DIR=build tools/flash_next_probe/run_m0.sh CHECKPOINT NVME_FILE` (Linux, a tree with `BUILD_TESTING=ON`); [`flash_next_probe/`](flash_next_probe/) (build commands in each source header) |
 | Regenerate or check the VQ2 KV-cache codebook (needs numpy) | `python -m tools.kv_codebook.make_vq2_codebook [--check]`; [`kv_codebook/`](kv_codebook/make_vq2_codebook.py) |
 
+## Upstream-port tooling (added by the `windows-2026.12.11` port)
+
+These five tools are the upstream-port machinery; they run under `py -3.13`, not the Python 3.11
+of the section above, and `py -3.13 -I -X utf8` is the sanctioned form (`-I` implies `-E`, so the
+interpreter must be told its own encoding; see the runbook). None of them needs a GPU, a build, a
+model, a server or the network, and none writes a file except where a flag names one.
+
+| Task | Location |
+|---|---|
+| Audit the three port manifests: every seam/fork-leg/fork-owns/fork-adds/ours-only row's anchors, the lane gate (`residue:`/`lines:`), the copy-set and contract controls, the feature contracts; exit 1 is the delivered state, exit 2 is a broken manifest | `py -3.13 -I -X utf8 tools/check_image_seams.py --manifest docs/maintainer/fork-only-files.md --manifest docs/maintainer/fork-legs-in-upstream-files.md --manifest docs/maintainer/image-integration-points.md --ours REF --offline --no-copy-set`; [`check_image_seams.py`](check_image_seams.py); the runbook is [docs/maintainer/upstream-port.md](../docs/maintainer/upstream-port.md) |
+| Derive the ours-only copy set (the files a port physically carries) from CMake's generated projects, or check the shipped JSON against it | `py -3.13 -I tools/image_lane_copy_set.py --upstream TAG [--build-dir DIR] [--check \| --write-json FILE]`; [`image_lane_copy_set.py`](image_lane_copy_set.py); the data file is [docs/maintainer/image-lane.copy-set.json](../docs/maintainer/image-lane.copy-set.json) |
+| Replay the lane onto a target checkout from the manifest: gate, copy the ours-only files, write one lane-only patch per row, apply with `--3way`, report `NEEDS_MANUAL`; `PORT_RESULT` names every control the run skipped | `powershell -NoProfile -ExecutionPolicy Bypass -File tools/port_lane.ps1 -Target DIR -Upstream TAG -OurRef REF -DryRun`, then `-Apply -SkipSeamCheck`; [`port_lane.ps1`](port_lane.ps1) |
+| Select the lane's hunks out of a `git diff <upstream> <our-ref> -- <path>` (a raw fork diff is the whole fork, not the lane) and write one patch per manifest row | `py -3.13 -I tools/image_lane_patch_series.py --upstream TAG --plan PLAN --out DIR --our-ref REF`; [`image_lane_patch_series.py`](image_lane_patch_series.py) |
+| Count a row's lane hunks the way the gate reads them (contiguous clusters of the lines carrying a residue token) | `py -3.13 -I tools/measure_lane_hunks.py <ref> <path> [<path> ...] [tokens=a,b]`; [`measure_lane_hunks.py`](measure_lane_hunks.py) |
+| Convert a Qwen-Image diffusers pipeline (DiT + Qwen3-VL text tower + VAE + scheduler) into the lane's image artifact, the artifact `--image-artifact` points at: an adapter of the common converter, selected by `is_qwen_image` over the source root, with the FP8 route `qwen_image_fp8` | [`convert/qwen_image.py`](convert/qwen_image.py), driven through `python3 -m tools.convert` (measured 2026-12-16: `tools/convert/__main__.py` registers no `qwen_image` recipe name and no in-tree document gives the command line, so the adapter's own `is_qwen_image` source detection is what selects it; behaviour pinned by `tests/convert/test_qwen_image_scheduler.py`) |
+| Run the lane's prompt-enhancer sidecar (the loopback HTTP rewriter the request's `prompt_enhance` field talks to; the server's URL is `--image-prompt-enhancer-url`, host pinned to `127.0.0.1`/`localhost`) | `python -I tools/prompt_enhancer/pe_worker.py --model-dir DIR [--port 8899] [--parent-pid N] [--idle-unload-sec 180] [--once --input JSONL]`; [`prompt_enhancer/pe_worker.py`](prompt_enhancer/pe_worker.py) |
+| Read the artifact's `expert_profile` resource (the routing profile `python3 -m tools.convert --expert-profile FILE` writes and the loader seeds the expert cache's warm start from); record a replay profile from recorded session data | [`artifact/expert_profile.py`](artifact/expert_profile.py); `python3.11 -m tools.expert_cache_replay.profile TRACE [TRACE ...] -o OUT`, [`expert_cache_replay/profile.py`](expert_cache_replay/profile.py) |
+| MXFP8 weight quantization (E4M3FN codes, one UE8M0 power-of-two scale per 32 K values) as a converter-side method | [`convert/quantization/mxfp8.py`](convert/quantization/mxfp8.py), reached through [`convert/methods.py`](convert/methods.py); tested by `tests/convert/quantization/test_mxfp8.py` |
+
 ## Standalone HBM probe
 
 This maintainer probe has an explicit standalone CUDA build, independent of the CMake benchmark

@@ -33,6 +33,12 @@ there with their T-motsvarighet) and 2 in manifest 3's (`docs/maintainer/image-i
 `docs/maintainer/qwen-image-2-1-variables.md`, both `reason=ankartom`). The strict variant - `--copy-set
 docs/maintainer/image-lane.copy-set.json` in place of `--no-copy-set` - is exit 0 with **206** copy-set
 files, `18 kravda av inventariet, alla narvarande` on manifest 2's side and `13` on manifest 3's.
+Measured on today's tree (2026-12-16, same three manifests, `--offline`, `--ours b42fd2a07d...`, the
+copy-set arm ON): the run is **exit 1**, not 0 - the copy-set control itself is green (`copy set : 206
+file(s), 13 kravda av inventariet, alla narvarande`, and `0 kravda` on the other side, log
+`.agent/upstream-check/t17f4-gate-final-copyset.log`, 53,740 lines), and the exit comes from the 902
+delivered anchor reds below. Expect exit 0 from the copy-set arm only as its own verdict, never from
+this run.
 
 Those are the 2026-12-14 detached-OurRef run's numbers and they stay the record of THAT run. They
 are not the delivered state, and a reader who runs the sanctioned command in the port tree gets a
@@ -43,7 +49,23 @@ manifest 1 **66 rows** / `checked 108 anchors`, manifest 2 **1395 rows** / `chec
 manifest 3 **458 rows** / `checked 667 anchors`, and the counters `MISSING fork-leg 588`,
 `MISSING fork-owns 298`, `MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`,
 `PASS 978`, `SKIP 4`, `inventory : ordinary=206 exempt=248 total expected=208 verified=206
-missing=0 unexpected=0`. The only self-count of this manifest that the tree supports is 66 rows:
+missing=0 unexpected=0`. That is the record of the state THIS task started from; the same command on
+the tree as it now stands (2026-12-16, after the tool fixes, the tokenizer re-point below and the
+`docs/serving.md` image section) prints, in
+`.agent/upstream-check/t17f4-gate-final-3manifest.log` (53,744 lines, exit 1, `VERDICT: FAIL`, same
+rows/anchors 66/108, 1395/4798, 458/667): `MISSING fork-leg 588`, `MISSING fork-owns 295`,
+`MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`, `PASS 979`, `SKIP 3`. The three
+movements are each attributed, and none of them is an opening:
+`MISSING fork-owns 298 -> 295` and `PASS 978 -> 979` are the `docs/serving.md` row, whose anchors
+`true_cfg_scale`, `b64_json` and `image_vram_insufficient` were red because the port's serving document
+carried no image surface at all, and which now prints `PASS fork-owns docs/serving.md hunks=74
+anchors=4` because `docs/serving.md` gained the `## Images` section that states that surface from the
+code; `SKIP 4 -> 3` is the tokenizer row moved off `src/models/qwen3_5/frontend/tokenizer.cpp` (a path
+this tree does not have) onto `src/text/tokenizer.cpp`, which removes its target-side SKIP and keeps one
+PASS. Nothing moved in `fork-leg`, `fork-adds`, `contract-target` or `BROKEN`. The only two rows this
+task re-measured on the lane gate are `docs/serving.md` (`lines: 63 -> 37`, the 63 was the fork's own
+document) and `tools/README.md` (`lines: 20 -> 21`, this task's new tooling section is the 21st line);
+both rows' `omprov` paragraphs in manifest 2 carry the measurement. The only self-count of this manifest that the tree supports is 66 rows:
 the 1393/4786 above belong to manifest 2 as it stood on 2026-12-14, and 1395/4798 to the file as it
 stands now. Judge a run at line level against the log named for ITS command form, never by
 comparing a port-tree run to a detached-OurRef pin.
@@ -59,7 +81,12 @@ other two: 1393 rows / `checked 4786 anchors` / 763+540+31, 458 rows / `ours-onl
 `PASS exempt`. Nothing in this manifest moves the other two's verdicts, which is what makes the numbers
 above safe to pin.
 
-Companion detail, measurements and cost model (both are the basis for the numbers here):
+Companion detail, measurements and cost model (both are the basis for the numbers here). Both files
+below are LANDED in this tree, not R-only references: measured 2026-12-16 after `git show
+R:docs/research/<file>` into `docs/research/`, their SHA-256 match the prefixes pinned in manifest 3
+`## Undantagna filer` (`3984a819c5c96aba`, `e90c6e776dd2bdd3`), as do the three other research notes
+(`8df63fbede40abd0`, `8424cf2dc7bb40c5`, `b382cbf0f287a11a`). `docs/superpowers/**` (28 files under R)
+was NOT landed and stays an R-side reference.
 
 - `docs/research/2026-11-24-image-edit-port-assessment.md` - per-seam risk table, what upstream
   added that is hostile to the lease, the plan-2 pressure test, the honest verdict that this is a

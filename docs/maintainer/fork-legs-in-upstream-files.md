@@ -13344,7 +13344,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     file: tools/README.md
     category: fork-owns
     hunks: 1
-    lines: 20
+    lines: 21
     residue: README, expert_cache_replay, flash_next, flash_next_probe, hbm_bandwidth_probe, qwen3_6_27b
     anchors: README, expert_cache_replay, flash_next, flash_next_probe
     does: bada sidorna rorde filen efter F: var gren 5 added / 2 deleted, basen 10 added / 3 deleted (raw mot F: inversions 0 och excess 0 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
@@ -13352,6 +13352,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 10 added / 3 deleted, -w numstat 10 / 3; raw-line inversions 0, extra kopior 10
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 124 rader, var-only-rader (rader som inte finns i bas-blobben) 3, klustrade i 1 hunken; lines: 20 ar antalet rader i var blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 2 av 3 = 67%; 1 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 2 lines, F->tag added 10 lines)
+      omprov 2026-12-16 (denna uppgift): grinden skrev 'tools/README.md: 21 line(s) carry a lane token, manifest says 20' i .agent/upstream-check/t17f4-gate-final-3manifest.log, och 21 ar matt pa arbetstradet med radens egen rule (21 rader bar nagon av de 6 residue-tokenen). HEAD-blobben har 128 rader, inte 124 som matningen ovan sager, och exakt 20 av dem bar en token - da stammar raden mot HEAD, inte mot det arbetstrad grinden mater. Orsaken till +1 ar inte en port: denna uppgift la till avsnittet '## Upstream-port tooling' (rad 39-56), och den nya raden for tools/artifact/expert_profile.py (rad 55, som namner tools/artifact/expert_cache_replay/profile.py) bar den tjugoforsta tokenen; filen har nu 147 rader. lines: ar darfor satt till 21, och ingen token ar borttagen for att na gront.
 
     file: tools/artifact/codecs/fp8_b128.py
     category: fork-owns
@@ -15290,7 +15291,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     file: docs/serving.md
     category: fork-owns
     hunks: 74
-    lines: 63
+    lines: 37
     residue: true_cfg_scale, generate_image, b64_json, image_vram_insufficient, image_generation, negative_prompt, INFERNIX_IMAGE, chat_max_images_per_request, image_interlude_in_flight, reference_image, /v1/images/generations, unsupported_parameter, automatic_from_chat, image_count_invalid, image_decode_failed, progress_percent, image_not_found, vision_input
     anchors: true_cfg_scale, generate_image, b64_json, image_vram_insufficient
     does: bada sidorna rorde filen efter F: var gren 958 added / 209 deleted, basen 1987 added / 319 deleted (raw mot F: inversions 949 och excess 902 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
@@ -15298,6 +15299,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->tag: raw numstat 1987 added / 319 deleted, -w numstat 1987 / 319; raw-line inversions 902, extra kopior 1851
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 2428 rader, var-only-rader (rader som inte finns i bas-blobben) 467, klustrade i 74 hunken; lines: 63 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 63 av 467 = 13%; 404 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 209 lines, F->tag added 1987 lines)
+      omprov 2026-12-16 (denna uppgift): talet 63 ovan ar fork-sidans raderakning pa forkens egen serving.md och stammer inte i det har tradet, varken fore eller efter porten. Matt i arbetstradet: filen har 3575 rader (3366 fore denna uppgifts tillagg), och 37 rader bar nagon av de 18 residue-tokenen; grinden skriver orden 'docs/serving.md: 37 line(s) carry a lane token, manifest says 63' i .agent/upstream-check/t17f4-gate-final-3manifest.log, darfor ar lines: satt till 37 och ingen token ar avgiven for att na gront. Fore denna uppgift skrev grinden 2: dokumentet hade ingen bildvage yta alls, och de tre ankaren true_cfg_scale, b64_json och image_vram_insufficient staende som MISSING fork-owns i t17f4-gate-baseline-3manifest.log, vilket var sjalva anmarkningen som skulle astatas. Avsnittet '## Images' (endpoints-tabellen, /health-falten image_jobs.in_flight och image_jobs.oldest_age_seconds, /v1/models-posten, /v1/capabilities-nycklarna image_generation/image_edit/images_generations/images_edits, refusal-koderna och clamp:arna) ar det som nu bar tokenen, och samma rad skriver inga MISSING-ankar langre i den loggen.
 
     file: docs/weight-conversion.md
     category: fork-owns

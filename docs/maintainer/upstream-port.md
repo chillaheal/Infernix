@@ -40,9 +40,17 @@ manifests are audited as one run:
 
 | Manifest | File | File size | Rows the gate audits | Anchors |
 |---|---|---|---|---|
-| 1 | `docs/maintainer/image-integration-points.md` | 2065 lines | 66 (26 must-port, 18 ours-only, 17 seam, 5 port-if-missing) | 108 |
-| 2 | `docs/maintainer/fork-legs-in-upstream-files.md` | 19782 lines | 1394 | 4789 |
-| 3 | `docs/maintainer/fork-only-files.md` | 5260 lines | 458 (206 ordinary + 248 exempt + contracts) | 667 |
+| 1 | `docs/maintainer/image-integration-points.md` | 2235 lines | 66 (26 must-port, 18 ours-only, 17 seam, 5 port-if-missing) | 108 |
+| 2 | `docs/maintainer/fork-legs-in-upstream-files.md` | 19961 lines | 1395 (788 fork-leg, 575 fork-owns, 32 fork-adds) | 4798 |
+| 3 | `docs/maintainer/fork-only-files.md` | 5271 lines | 458 (206 ordinary family rows + 248 file exemptions + 2 anchor exemptions + 2 feature contracts) | 667 |
+
+All nine figures above are measured 2026-12-16 in this tree: the three file sizes are `len()` of the
+file's lines, the row and anchor columns are the gate's own `rows :` / `checked N anchors` lines in
+`.agent/upstream-check/t17f4-gate-final-3manifest.log` (the sanctioned command below, exit 1, 53,744
+log lines), and manifest 3's composition is counted per section heading in the file (206 + 248 + 2 + 2).
+The figures this table carried before (2065 / 19782 / 5260 lines, 1394 rows, 4789 anchors) were a
+2026-12-14/15 vintage: manifest 2 has grown by one row, and the row counts, anchors and sizes move with
+every manifest edit, so a table like this one is only ever true on the day it is measured.
 
 Sanctioned invocation (pilot's accepted run; `--offline` never touches the network, `--ours` pins
 the fork side, `--no-copy-set` is required because the copy-set staleness check is the known-red
@@ -100,8 +108,10 @@ byte-for-byte by the sanctioned command in step 2.
   makes a wrapper read a broken manifest as an anchor failure (parked finding I-R5-1, closed).
 
 A row prints `PASS` only when every anchor is present **and** its lane gap is closed
-(`tools/check_image_seams.py:2506`, `if not row_missing and not gate_notes`; `:2457` in the pilot's
-gate vintage, before the 2026-12-15 hardening round shifted it by +49); a row with all
+(`tools/check_image_seams.py:2618`, `if not row_missing and not gate_notes` in this tree's gate,
+re-measured 2026-12-16; the runbook cited `:2506` for it, which is ten lines low - the line sits at
+`:2516` in the gate as the 2026-12-15 hardening round left it (`:2457` + 59), and the record round
+of 2026-12-16 adds 102 lines above it); a row with all
 anchors and an open lane gap prints neither PASS nor MISSING, which is why row counting must be
 keyed by (`category`, `file`) and not by verdict lines.
 
@@ -454,16 +464,23 @@ runbook command **without** `--no-copy-set`, run from the port tree's cwd, and a
 the flag form it was produced with. The 2026-12-15 miss is the lesson: the four `COPYSET_INCOMPLETE`
 paths above stayed invisible in every `--no-copy-set` run of the session, and the strict run found
 them on its first pass. Symmetrically, `COPYSET_GONE` in a strict gate log is not evidence of
-existence: that step (`run_copy_set_gate`, `tools/check_image_seams.py:1749`, called at `:2657-2660`)
+existence: that step (`run_copy_set_gate`, `tools/check_image_seams.py:1806`, called at `:2775`
+behind the guard `if copy_set and not no_copy_set and not failures:` at `:2773`; re-measured
+2026-12-16 in this tree's gate - the runbook's `:1749` and `:2657-2660` are the 2026-12-15
+vintage, low by 57 and by 112/115 lines)
 runs only when the run collected no failures, which a tree with BROKEN rows never is - the existence
 facts come from the copier's `--check`.
 
 **What the floor may demand, since the t14 round.** For an anchor-exempt row the `copy-set:` key IS
 the row's declared transport requirement: `ja` means the file must travel, `nej` means it must not,
 and a floor may not override the declaration of the row it audits. The completeness rule
-(`tools/check_image_seams.py:2177-2189`) therefore builds its anchor contribution from the rows that
-claim travel, on the same test the membership control at `:1938` uses; a `copy-set: nej` row is
-policed by membership (`EXEMPT_COPIED` at `:1994-1997`), never by the floor. `tests/port/test_copy_set_completeness.py`
+(`tools/check_image_seams.py:2236-2246` in this tree's gate, `if cs_doc is not None:` and the
+`required_here` filter; the runbook's `:2177-2189` is the 2026-12-15 vintage, 59 lines low)
+therefore builds its anchor contribution from the rows that
+claim travel, on the same test the membership control at `:1995` uses (the runbook's `:1938`, 57
+lines low); a `copy-set: nej` row is
+policed by membership (`EXEMPT_COPIED` at `:2055-2057`; the runbook's `:1994-1997` is the
+`EXEMPT_NOT_COPIED` arm, which sits at `:2048-2053`), never by the floor. `tests/port/test_copy_set_completeness.py`
 pins both directions, and the four `src/models/qwen4_exp/program/*` paths of the rows above are its
 case (d).
 
@@ -526,10 +543,12 @@ copy comes from its 1676-file staged index, not from the manifests.
   measured against them. They print every run; they are documentation, not evidence.
 - **Manifest 3 rows for tag-created files** (e.g. `src/text/tokenizer.{h,cpp}`,
   `inkling2/frontend/output_session.{h,cpp}`) can only be red on the ours side: manifest 2's
-  ours-side presence test is working-tree bound (`check_image_seams.py:2489`,
+  ours-side presence test is working-tree bound (`check_image_seams.py:2567`,
   `text = our_file_text(repo_root, our_path)`, inside the `FORK_CATEGORIES` branch at
-  `:2485-2495`; the pilot's gate had these at `:2440` and `:2436-2446`, +49 in the 2026-12-15
-  hardening round; `:1513` is `t_correspondent`, detection only, not that test), so a row for a file
+  `:2563-2573`; re-measured 2026-12-16 in this tree's gate - the runbook's `:2489` and
+  `:2485-2495` are the 2026-12-15 vintage, 78 lines low, and the pilot's gate had these at `:2440`
+  and `:2436-2446`, +49 in the 2026-12-15 hardening round; `:1605` is `t_correspondent` (the
+  runbook's `:1513`, 92 lines low), detection only, not that test), so a row for a file
   absent at R flips the clean-R control to exit 1. They live in `## Urval` + `## Handlista` prose.
 - Manifest 1's `seam ok=9 missing=8` (`t9-gate-after-2.log:53778`) and the target-side
   `files-absent=3` SKIP rows are the same story: rows whose file exists only in the lane.
@@ -583,7 +602,14 @@ may use a/aa/ae/oo as the repo already does. Every claim names the file, log or 
 
 Commits land only in the port tree, one coherent commit per concern, Conventional Commit subjects
 with lowercase types (`docs(maintainer): ...`, `feat(serve): ...`). The port tree is dirty by
-design (the pilot's handoff state: 17 ` M` + 62 `??`, staged 0), so stage named paths and verify
+design, but the shape of the dirt is not fixed: the pilot's handoff state (17 ` M` + 62 `??`,
+staged 0) is a record of THAT handoff, and a later session finds a different tree. Measured
+2026-12-16 at HEAD `83385ac24` with `git status --porcelain` from the port tree: 1 ` M`
+(`docs/maintainer/upstream-port.md`, this task's own edit), 3 `??` (`.agent/`, `.image-port/`,
+`configure_port.bat`), staged 0. Earlier the same day the same command showed 33 ` M` under
+`tests/` from a parallel agent whose work then left the working tree, so the number is a
+timestamp, not a property of the tree - which is exactly why the rule below is unconditional.
+Stage named paths and verify
 with `git -C <port> diff --cached --name-only` before each commit. Never `git add -A`, never
 `git add -N`, never `git stash`: Task 7's first commit swept 21 pre-staged Task 6 entries
 (27 files) into an unrelated `feat(serve)` commit precisely because the index was not empty.
@@ -633,12 +659,26 @@ and is binding here:
    lines of that one landed markdown file carry non-cp1252 characters. The pilot's citation - the
    tag's blob has U+00A7 at **`:1616`** and U+2014 at **`:1667`** in `src/serve/serve_options.cpp`,
    R's blob has **no** non-ASCII line, the port tree's working copy carries the same two lines at
-   `:1671`/`:1722`, and the Task 5/6 numbers `:1636`/`:1687` are that vintage's tree state, as the
+   **`:1705`** (U+00A7) and **`:1756`** (U+2014) - re-measured 2026-12-16 with
+   `py -3.13 -I -X utf8` over `git show <ref>:src/serve/serve_options.cpp`: the tag's blob is 1745
+   lines with U+00A7 at :1616 and U+2014 at :1667 (the pilot's two numbers, verified), R's blob is
+   1191 lines with 0 non-ASCII lines, HEAD's file is 1839 lines with the same two characters at
+   :1705/:1756 - the runbook's `:1671`/`:1722` are 34 lines low, and the Task 5/6 numbers
+   `:1636`/`:1687` are that vintage's tree state, as the
    journal records at `:743` - is correct as a census of *that file* and is kept for it; it is not
    the trigger, and no single file owns this hazard: any lane token whose matched line carries a
-   non-cp1252 character can be the one that crashes a pre-fix gate. The crash site itself was
+   non-cp1252 character can be the one that crashes a pre-fix gate. The census to compare against
+   is by file, and the numbers are not interchangeable: `src/serve/serve_options.cpp` has **2**
+   non-ASCII lines (1 of them non-cp1252), while `docs/serving.md` has **31** non-ASCII lines (21
+   non-cp1252) and `docs/maintainer/paged-kv-cache.md` - the file whose note actually crashed the
+   pre-fix gate - has 34 non-ASCII lines of which **30** are non-cp1252, which is the "30 lines"
+   above. A figure quoted as "31 non-ASCII lines" is a `docs/serving.md` figure and never a
+   `serve_options.cpp` one. The crash site itself was
    measured at `check_image_seams.py:1541` in the pilot's gate vintage, at `:2468`/`:2525` in the
-   pilot's delivered gate, and is `:2517`/`:2574` in the delivered gate today.
+   pilot's delivered gate, at `:2527`/`:2584` in the gate as the 2026-12-15 hardening round left it
+   (the runbook's `:2517`/`:2574` here were ten lines low), and is `:2631`/`:2688` in this tree's
+   gate today (`print("        LANE_GATE %s" % note)`, the fork-row and the port-if-missing
+   branch).
 3. **"Exit 1 = one manifest row is wrong, not the code" is false as written.** Exit 1 is the
    normal, accepted state of this port (`t9-gate-after-2.log`: 940 `^MISSING`, 964 `^PASS`,
    `VERDICT: FAIL`). Exit 2 is the manifest-unusable code (`EXIT_MANIFEST_UNUSABLE` at
@@ -650,11 +690,22 @@ and is binding here:
    (measured from `--help`, step 2). `--manifest` takes a comma-separated list and is repeatable;
    `--upstream` already defaults to the release tag; `--ours` defaults to HEAD and must be pinned;
    `--strict-warnings` is advertised and never read.
-5. **The driver's copy loop is unconditional** (`port_lane.ps1:176-193`; `:156-182` in the pilot's
-   driver vintage) over the copy set, which contains the gate, the measurer and the driver
-   (`docs/maintainer/image-lane.copy-set.json:215`, `:218`, `:219`; `:217` is
-   `tools/image_lane_copy_set.py`); the copy set is hand-edited
-   (210 entries vs a fresh 188; 206 vs 187 in the pilot), so `-DryRun` is not authoritative on
+5. **The driver's copy loop is unconditional** (`port_lane.ps1:211-222` in this tree's driver -
+   the `foreach ($path in $copyPaths)` loop, its `Copy-Item -Force` at `:220`; re-measured
+   2026-12-16, and the 2026-12-16 driver fix adds 26 lines above it, so the runbook's `:176-193`
+   is the pre-fix driver and `:156-182` the pilot's vintage) over the copy set, which contains the gate, the measurer and the driver
+   (`docs/maintainer/image-lane.copy-set.json:211` is `tools/check_image_seams.py`, `:214` is
+   `tools/measure_lane_hunks.py`, `:215` is `tools/port_lane.ps1`; `:213` is
+   `tools/image_lane_copy_set.py` - the runbook's `:215`/`:218`/`:219`/`:217` named the tail of the
+   array, and the file ends at `:218`, so `:219` is past the last line); the copy set is hand-edited
+   (206 entries in the file, against a fresh 192 derived today by the sanctioned tool -
+   `py -3.13 -I -X utf8 tools/image_lane_copy_set.py --upstream windows-2026.12.11 --check` from the
+   port tree, exit 1, 22 `COPYSET_STALE` (18 listed but no longer reached by the lane, 4 needed by
+   the lane and not listed) and 0 `COPYSET_GONE`, log
+   `.agent/upstream-check/t17f4-copyset-check.log`; the runbook's "210 entries vs a fresh 188; 206
+   vs 187 in the pilot" is the 2026-12-15 vintage, when the t13 round's rejected 210-entry listing
+   was still in force - the listing was reverted, and the file is at 206 again), so `-DryRun` is
+   not authoritative on
    membership. Details in
    step 3.
 6. **`<scratch>\run_target.bat:11` hardcodes a `cd /d` into the donor** (that

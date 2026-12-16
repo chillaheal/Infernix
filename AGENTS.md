@@ -276,12 +276,21 @@ runboken med kommandorader, matta tal och fallgropar star i
 3. Kor `tools/port_lane.ps1 -DryRun`, sedan `-Apply -SkipSeamCheck`, fran en avdetacherad utcheckning
    av var ref med `-OurRef b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67` - aldrig `-OurRef
    image-generation`: grenen ar 24 filer efter var ref och 8 av dem ar copy-set-filer, sa den tyst
-   tappar image-lane-arbete. KopieringsSlingan (`port_lane.ps1:176-193`; `:156-182` i pilotens
-   driver-version) ar ovillkorlig och copy-set
-   innehaller grinden, drivern och mataren (`docs/maintainer/image-lane.copy-set.json:215`, `:218`,
-   `:219`; `:217` ar `tools/image_lane_copy_set.py`), sa en korning UTAN `-SkipSeamCheck` fran en oprimed
-   kalla skriver over dem. Copy-set ar handredigerat (210 poster mot en nyharledd 188; piloten 206
-   mot 187), sa
+   tappar image-lane-arbete. KopieringsSlingan (`port_lane.ps1:211-222` i detta tradets driver, dar
+   `Copy-Item -Force` star pa `:220`; `:176-193` ar drivern fore 2026-12-16 och `:156-182` pilotens
+   version) ar ovillkorlig och copy-set
+   innehaller grinden, drivern och mataren (`docs/maintainer/image-lane.copy-set.json:211` ar
+   `tools/check_image_seams.py`, `:214` ar `tools/measure_lane_hunks.py`, `:215` ar
+   `tools/port_lane.ps1`; `:213` ar `tools/image_lane_copy_set.py`. De tidigare talen `:215`, `:218`,
+   `:219` och `:217` pekade pa arrayslutet och pa en rad bortom filens sista: filen har 218 rader,
+   `:217` ar `]` och `:218` ar `}`, sa de citerade raderna fanns inte som pastendet), sa en korning
+   UTAN `-SkipSeamCheck` fran en oprimed
+   kalla skriver over dem. Copy-set ar handredigerat (206 poster i filen mot en nyharledd 192, matt
+   2026-12-16 med `py -3.13 -I -X utf8 tools/image_lane_copy_set.py --upstream windows-2026.12.11
+   --check` fran port-tradet: exit 1, 22 `COPYSET_STALE` (18 listade som lanen inte langre nas av,
+   4 som lanen behover men som saknas i listan) och 0 `COPYSET_GONE`; tallen 210/188 och pilotens
+   206/187 ar fran 2026-12-15, da t13-rondens forkastade 210-posters-listning annu gallde - den
+   listningen ar atterkallad och filen ar 206 igen), sa
    `-DryRun` ar inte avgorende for filmedlemskap. Patchar som inte gar att applicera rapporteras som
    NEEDS_MANUAL och porteras for hand, familj for familj, med bygget som grind efter varje familj;
    forvanta att drivern lamnar lane-integrationen (build-seamen, clamp-legen, serve-benen,

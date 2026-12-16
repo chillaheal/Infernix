@@ -2596,6 +2596,15 @@ undantagssektionerna) ar ett strukturellt fel det ocksa, med samma exit 2.
 Kodforekomster: SPIKE_EXPERIMENTAL=175, DESIGN_DOC=31, COVERED_BY_MANIFEST_1=22, RESEARCH_NOTE=5.
 Antal poster: 233.
 
+De 5 RESEARCH_NOTE-posterna (docs/research/) ar LANDEDA hit 2026-12-16, byte-exakt fran R
+med `git show R:docs/research/<fil>`, och SHA-256 for alla fem verifierad mot prefixen i poster nedan
+(0 avvikelser). `F: absent` i dessa poster gallar commit F = a93eee5608a35e4e0b14cfccceee3146f402259e,
+inte det aktuella tr: `git ls-tree -r a93eee5608a35e4e0b14cfccceee3146f402259e -- docs/research`
+skriver ingenting och `git cat-file -e a93eee5608a35e4e0b14cfccceee3146f402259e:docs/research/<fil>`
+failar for alla fem, sa pastaendet gallar efter landningen. Darfor losts alla 48
+`ovriga referenser fran R:`-citat som namner docs/research/ (21 + 11 + 11 + 12 + 2) i traet.
+docs/superpowers/** (28 filer under R) ar INTE landad och ar kvar en R-referens.
+
     file: include/infernix/image/yield_types.h
     category: ours-only
     reason: COVERED_BY_MANIFEST_1
