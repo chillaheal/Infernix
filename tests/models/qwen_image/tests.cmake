@@ -323,8 +323,8 @@ set_tests_properties(infernix_image_vae_prod_cuda_test PROPERTIES SKIP_RETURN_CO
 # data): production C=1152 beyond the old O(N) shared-memory limit (N=16640) and on the full
 # 2048x2048 latent grid (N=65536, sampled-row FP64 oracle + plane-wide finiteness), exhaustive small
 # tile-tail/strided-C cases, the exact-48-KiB boundary C=6016, and the new cap guards (N<=65536,
-# C<=6016). A-priori tol 2e-2 on every bound, never narrowed. Links infernix_ops and infernix_image_ops. Returns 2
-# (runnable) with no CUDA device.
+# C<=6016). A-priori tol 2e-2 on every bound, never narrowed. Links infernix_ops and infernix_image_ops. Skips (77)
+# with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_vae_spatial_attn_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_vae_spatial_attn.cu"
   LIBRARIES infernix_ops infernix_image_ops)
@@ -334,8 +334,8 @@ infernix_add_op_test(infernix_image_vae_spatial_attn_test
 # planes + sampled production-width 384 case) and ops::avg_down (AvgDown3D image shortcut:
 # channel-group mean with divisor = group_size, temporal front zero pad; group=1 identity,
 # factor_t 1/2 exhaustive cases). Guards: stride-2 H<2/bad out extent, avg_down factor_t=3/odd H/
-# indivisible channel pair. A-priori tol 2e-2, never narrowed. Links infernix_ops and infernix_image_ops. Returns 2 with
-# no CUDA device.
+# indivisible channel pair. A-priori tol 2e-2, never narrowed. Links infernix_ops and infernix_image_ops. Skips (77)
+# with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_vae_encode_ops_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_vae_encode_ops.cu"
   LIBRARIES infernix_ops infernix_image_ops)
@@ -347,7 +347,7 @@ infernix_add_op_test(infernix_image_vae_encode_ops_test
 # on the packed [tokens,64] latents for both legs (VAE-decoder prod precedent; deep BF16 chain vs
 # FP32 is O(1e-3..1e-2), an op/layout defect is O(0.1..10)); never narrowed. Links
 # infernix_qwen_image_runtime. Skips (77) without INFERNIX_TEST_ARTIFACT /
-# INFERNIX_REF_ENCODE_ORACLE; returns 2 with no CUDA device.
+# INFERNIX_REF_ENCODE_ORACLE; skips (77) with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_vae_encode_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_vae_encode_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_qwen_image_runtime)
@@ -362,8 +362,8 @@ set_tests_properties(infernix_image_vae_encode_prod_cuda_test PROPERTIES SKIP_RE
 # RoPE #21, AdaLN #23, VAE #31); this test is the ASSEMBLY gate. 256x256 -> latent 16x16 -> 256 image
 # tokens + 11 text = 267 joint tokens. PRIMARY gate: final latent vs latents_final.npy rel_fro < 0.5
 # (independent of the VAE). SECONDARY gate: final image vs image.npy rel_fro < 0.3. Both a-priori,
-# never narrowed to pass. Links infernix_ops. Skips (77) without INFERNIX_IMAGE_ORACLE; returns 2
-# (runnable) with no CUDA device.
+# never narrowed to pass. Links infernix_ops. Skips (77) without INFERNIX_IMAGE_ORACLE; skips (77)
+# with no CUDA device, printing its "is runnable" line first.
 infernix_add_op_test(infernix_image_pipeline_prod_cuda_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_pipeline_prod_cuda.cu"
   LIBRARIES infernix_ops infernix_qwen_image infernix_qwen_image_runtime)
@@ -373,7 +373,7 @@ set_tests_properties(infernix_image_pipeline_prod_cuda_test PROPERTIES SKIP_RETU
 # mark of five real jobs (512, 768, 768 + a reference, 768 + true CFG, 1024) must never exceed the
 # number the serving layer refuses on. Zero-filled inputs: the arithmetic is trivial, the allocations
 # are the job's. Runs the real pipeline on the GPU, so it must not overlap a live serve. Skips (77)
-# without INFERNIX_TEST_ARTIFACT; returns 2 with no CUDA device.
+# without INFERNIX_TEST_ARTIFACT; skips (77) with no CUDA device, printing its "is runnable" line.
 infernix_add_op_test(infernix_image_need_ledger_real_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_need_ledger_real.cu"
   LIBRARIES infernix_ops infernix_qwen_image infernix_qwen_image_runtime)
@@ -432,7 +432,7 @@ infernix_add_op_test(infernix_image_resize_test
 # genuine tokenizer + FP8-v2 streamed weights + one-time FP8 embed dequant) on device; its
 # pre-final-RMSNorm rows gated vs pre_norm_hidden[drop_idx,S) at the qualified tower test's a-priori
 # 2e-2, with the #17 ledger gated at 0 before and after. Skips (77) without the oracle/processor/
-# artifact environment; returns 2 with no CUDA device.
+# artifact environment; skips (77) with no CUDA device, printing its "is runnable" line.
 infernix_add_op_test(infernix_image_tower_provider_real_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_tower_provider_real.cu"
   LIBRARIES infernix_serve infernix_engine infernix_qwen_image infernix_ops infernix_core infernix::json)
@@ -564,8 +564,9 @@ target_compile_features(infernix_image_job_assembly_test PRIVATE cxx_std_23)
 # sentence names (a red field outside the square / a green band across the top). No VLM, no judge.
 # Links infernix_serve for the host halves the serving layer itself uses. Skips (77) without
 # INFERNIX_TEST_ARTIFACT / INFERNIX_QWENVL_PROCESSOR, skips (77) before any CUDA call while an
-# infernix-serve.exe process holds the card (tests/models/qwen_image/serve_probe.h), and returns 2 with
-# no CUDA device. It runs the real pipeline on the real GPU, so it never runs beside a live serve -- and
+# infernix-serve.exe process holds the card (tests/models/qwen_image/serve_probe.h), and skips (77)
+# with no CUDA device, printing its "is runnable" line first. It runs the real pipeline on the real
+# GPU, so it never runs beside a live serve -- and
 # because the sanctioned runner's window is shared, that is enforced by the probe rather than by hope.
 # It takes the whole card, so it runs alone and is excluded from a run without the real device lanes:
 # RUN_SERIAL plus the "gpu;real" labels, the scheduling tests/CMakeLists.txt:21-26 applies to every
