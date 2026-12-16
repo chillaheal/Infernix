@@ -67,9 +67,11 @@ contract-target 7` (588 + 295 + 12 + 7 = 902), and the four BROKEN rows are
 counters) are this tree one manifest edit earlier: there the `CMakeLists.txt` lane gate read `9 line(s)
 carry a lane token, manifest says 4`, and HEAD today carries `lines: 3` in that row, so it reads `8 ...
 manifest says 3` again. Counters move with the tree, which is exactly why a delivered-state pin names its
-log and is a dated fact and not a constant. The same command re-run once this pin had landed, at HEAD
-`619404c52` (`t17f4-gate-pin2-3manifest.log`), prints the same 53,829 lines and the same summary with the
-same four BROKEN rows, so this manifest's own edit moved no counter. That is the expected result and the
+log and is a dated fact and not a constant. The same command re-run twice since, at HEAD `619404c52`
+(`t17f4-gate-pin2-3manifest.log`) and at HEAD `8657e913e` after the parallel agents' `fef8a9d3c` and
+`c8a4d12c4` had landed (`t17f4-gate-pin3-3manifest.log`), prints the same 53,829 lines, the same summary
+and the same four BROKEN rows, with the `CMakeLists.txt` lane gate still at `8 ... manifest says 3` - so
+neither this manifest's own edits nor those two commits moved a counter. That is the expected result and the
 reason it is safe to edit this file at all: the row that tracks it in manifest 3 is
 `category: ours-only` with `reason: ANKARTOM` and a `sha256:` pin, and the gate compares that pin with
 the blob at `--ours` (`ref_blob_sha256(repo_root, ours_sha, p)`, `tools/check_image_seams.py:2036`), not
@@ -84,9 +86,10 @@ tree does not have) onto `src/text/tokenizer.cpp`, which removes its target-side
 under this task: `PASS 978 -> 977` is `fork-owns CMakeLists.txt`, whose lane gate is the red
 `8 line(s) carry a lane token, manifest says 3` above, opened when the image lane's registration commit
 `3375768ec` put lane text in that file; and `BROKEN 3 -> 4` is the new `seam
-src/serve/serve_options.cpp calls=7`, from a parallel agent's UNCOMMITTED edit to that file (+19/-5
-lines in the working tree at pin time). Neither of those two is this task's edit and neither is closed
-here; both are named so that a reader of this pin sees them. The only two rows this
+src/serve/serve_options.cpp calls=7`, from a parallel agent's edit to that file (+19/-5 lines, UNCOMMITTED
+when this pin was taken and landed afterwards as `fef8a9d3c fix(serve): make the five --image-* options
+visible to the launcher gate`). Neither of those two is this task's edit and neither is closed here; both
+are named so that a reader of this pin sees them. The only two rows this
 task re-measured on the lane gate are `docs/serving.md` (`lines: 63 -> 37`, the 63 was the fork's own
 document) and `tools/README.md` (`lines: 20 -> 21`, this task's new tooling section is the 21st line);
 both rows' `omprov` paragraphs in manifest 2 carry the measurement. The only self-count of this manifest that the tree supports is 66 rows:
