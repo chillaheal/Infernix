@@ -104,6 +104,20 @@ byte-for-byte by the sanctioned command in step 2.
   5 SKIP / 8 BROKEN - the 2026-12-15 runs reproduce with 0 flips). Exit 1 is therefore the normal state of a
   port in flight and of its handoff; it is a per-row report, not "the code is broken". Judge a run
   by the row-level delta against the archived baseline, never by the exit code alone.
+- **exit 1, and the delivered state is red in three named places** - measured 2026-12-16 by task 17f3
+  with the sanctioned command at `cwd = <port tree>`, HEAD `e4c89eeaa`, log
+  `.agent/upstream-check/t17f3-gate.log` (53,829 lines, three `VERDICT: FAIL`): `PASS 977`,
+  `BROKEN 4`, `MISSING 902` (fork-leg 588 / fork-owns 295 / fork-adds 12 / contract-target 7),
+  `SKIP 3`. Nothing in this list is a pass of the branch, and a `PASS` count is never quoted here as
+  one: the four BROKEN rows are the seam rows of `src/serve/openai_responses_response.cpp`,
+  `src/serve/serve_options.cpp`, `CMakeLists.txt` and `src/ops/CMakeLists.txt`, each reporting more
+  lane-token lines than its manifest row declares, and **three tests-registration gates are red for
+  rows the port itself owns** - `tests/ops/linear/tests.cmake` (4 missing `fork-adds` anchors,
+  LANE_GATE 6 lines against the row's 19), `tests/ops/tests.cmake` (3 anchors, 0 against 57) and
+  `tests/models/qwen3_5/tests.cmake` (2 anchors, 0 against 3). The `973 PASS / 6 BROKEN` pair in the
+  round's brief is the archived baseline `t15-manifest-prose-gate.log`, a dated fact, not this state.
+  The rows' `lines:` and `anchors:` keys are the port's own claims, so each of those nine anchors and
+  three counts is a row to re-derive, not a red to average away.
 - **exit 2** - the manifest is unusable (structural defect, unknown category, missing required key,
   empty manifest set). Fix the manifest, then re-run. Never treat exit 2 as a code problem, and
   never treat exit 1 as a manifest defect to be edited away. Measured 2026-12-15: a contract row

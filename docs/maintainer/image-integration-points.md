@@ -97,6 +97,25 @@ the 1393/4786 above belong to manifest 2 as it stood on 2026-12-14, and 1395/479
 stands now. Judge a run at line level against the log named for ITS command form, never by
 comparing a port-tree run to a detached-OurRef pin.
 
+**The gate does not pass this branch, and no `PASS` figure in this document says it does.** Measured
+by task 17f3 on 2026-12-16 with the sanctioned command at `cwd = <port tree>`, HEAD `e4c89eeaa`, log
+`.agent/upstream-check/t17f3-gate.log` (53,829 lines, exit 1, three `VERDICT: FAIL`): **`PASS 977`,
+`BROKEN 4`**, `MISSING 902` (fork-leg 588 / fork-owns 295 / fork-adds 12 / contract-target 7),
+`SKIP 3`, rows 458 / 1395 / 66, inventory 206 ordinary + 248 exempt = 208 expected, 206 verified,
+0 missing. The four BROKEN rows are the seam rows of `src/serve/openai_responses_response.cpp`
+(5 lines carry a lane token, manifest says 4), `src/serve/serve_options.cpp` (24, says 23),
+`CMakeLists.txt` (9, says 4) and `src/ops/CMakeLists.txt` (14, says 12). Beyond those, **three
+tests-registration gates are red for rows the port itself owns**: `tests/ops/linear/tests.cmake`
+(4 `MISSING fork-adds` anchors - `infernix_linear_q56_fp32_scale_test`,
+`INFERNIX_TMP_Q56_FP32_SCALE`, `INFERNIX_TMP_TMA_PARAM_WORDS`, `ENVIRONMENT` - and
+`LANE_GATE 6 line(s) carry a lane token, manifest says 19`), `tests/ops/tests.cmake`
+(3 `MISSING fork-adds` anchors, `LANE_GATE 0 ... manifest says 57`) and
+`tests/models/qwen3_5/tests.cmake` (2 `MISSING fork-adds` anchors, `LANE_GATE 0 ... manifest says 3`).
+The `PASS 977` / `4 trasiga` / `902 saknas` figures of the pin above are the same tree one commit
+earlier and agree with this run line for line; the `973 PASS / 6 BROKEN` pair quoted in the round's
+brief is the archived baseline `.agent/upstream-check/t15-manifest-prose-gate.log`, a dated fact and
+not this state.
+
 Baseline control (the run the review used, reproduced 2026-12-14): take this manifest from the fork's
 ref instead of the working tree - `git -C <donor> show
 b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67:docs/maintainer/image-integration-points.md >
