@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -113,25 +114,40 @@ std::uint32_t clamp_room(const ink::OutputSession& session) {
     return session.thinking_capacity_room_tokens();
 }
 
-void clamp_case(std::uint32_t budget, std::size_t control_tokens) {
-    const ink::OutputSession session = budget_session(budget, control_tokens);
-    const std::string label          = "budget " + std::to_string(budget) + ", control " + std::to_string(control_tokens);
-    const std::uint32_t room         = clamp_room(session);
+// One leg run, built from an INDEPENDENT capacity, as the leg itself is built: the Engine's effective_output is
+// min(requested_output_tokens, capacity_output), a figure the context gives (max_context_ - prompt_tokens + 1) and that
+// knows nothing about the budget, and the clamped budget is derived from it. The capacity is therefore this case's
+// input and the budget its output; a case that picked the budget first and built the capacity from the room would
+// re-validate the leg's route against a figure the room had already been fitted to.
+void clamp_case(std::uint32_t capacity_output, std::size_t control_tokens) {
+    const std::uint32_t requested_output = capacity_output + 1U; // --max-tokens asks past the context
+    const std::uint32_t effective_output = std::min(requested_output, capacity_output);
+    // The request the leg is entered with: a thinking budget below the capacity (at or above it,
+    // validate_generation_capacity returns early) and above the room the family asks, so the capacity check throws
+    // and the Clamp arm runs.
+    const std::uint32_t requested_budget = effective_output - 1U;
+    const ink::OutputSession session     = budget_session(requested_budget, control_tokens);
+    const std::string label =
+        "capacity " + std::to_string(capacity_output) + ", control " + std::to_string(control_tokens);
+    const std::uint32_t room = clamp_room(session);
     check(room == ink::thinking_close_tokens(control_tokens),
           "the room the Clamp leg takes is not the family's thinking_close_tokens: " + label);
-    // The clamped budget is the largest one that fits: the capacity check accepts a budget with exactly its room past
-    // it and refuses one token less.
-    const std::uint32_t effective = budget + room;
-    check(!throws([&] { session.validate_generation_capacity(effective); }),
-          "the capacity check refused the budget plus the room the Clamp leg gives it: " + label);
-    check(throws([&] { session.validate_generation_capacity(effective - 1U); }),
-          "the capacity check accepted one token less than the room it asks: " + label);
-    // The leg's own route: a session of the clamped budget validates at the capacity it was clamped for, and one of a
-    // budget one token above it does not (that is the boundary the clamped value sits on).
-    check(!throws([&] { budget_session(effective - room, control_tokens).validate_generation_capacity(effective); }),
+    check(throws([&] { session.validate_generation_capacity(effective_output); }),
+          "the Clamp leg was entered with a budget that already fits the capacity: " + label);
+    // The leg's own route: budget = effective_output - room, rebuilt and re-validated at the capacity it was clamped
+    // for. The capacity check accepts a budget with exactly its room past it and refuses one token less; a budget one
+    // token above the clamped one no longer fits, which is the boundary the clamped value sits on.
+    const std::uint32_t clamped_budget = effective_output - room;
+    check(!throws([&] {
+              budget_session(clamped_budget, control_tokens).validate_generation_capacity(effective_output);
+          }),
           "the clamped budget did not pass the capacity check the leg re-validates: " + label);
     check(throws([&] {
-              budget_session(effective - room + 1U, control_tokens).validate_generation_capacity(effective);
+              budget_session(clamped_budget, control_tokens).validate_generation_capacity(effective_output - 1U);
+          }),
+          "the capacity check accepted one token less than the room it asks: " + label);
+    check(throws([&] {
+              budget_session(clamped_budget + 1U, control_tokens).validate_generation_capacity(effective_output);
           }),
           "the capacity check accepted a budget one token above the clamped one: " + label);
 }
@@ -144,9 +160,12 @@ int main() {
         // test_frontend_real.cpp:321 measures on the real tokenizer): the room past a budget is the block's header,
         // the control and one model token, four positions.
         check(clamp_room(budget_session(1000U, 1U)) == 4U, "the bare control's room is not four positions");
+        // Capacities the context gives, not fitted to any budget. The smallest is the tightest one the leg can clamp
+        // on: with the five-token control (room 8) it leaves a clamped budget of exactly 1, the boundary below which
+        // the leg drops the budget (max_fit < 1).
         for (const std::size_t control_tokens : {1U, 2U, 5U}) {
-            for (const std::uint32_t budget : {1U, 7U, 1000U}) {
-                clamp_case(budget, control_tokens);
+            for (const std::uint32_t capacity_output : {9U, 11U, 1003U}) {
+                clamp_case(capacity_output, control_tokens);
             }
         }
     } catch (const std::exception& error) {

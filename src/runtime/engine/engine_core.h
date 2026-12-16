@@ -437,10 +437,10 @@ public:
                 // validate_generation_capacity checks, which the leg adds nothing to); Ignore drops it so model-origin
                 // thinking is unbounded. Rebuild the session with the adjusted thinking so the capacity check passes,
                 // and carry the adjusted thinking into the request.
-                const std::uint32_t control_suffix = output.thinking_capacity_room_tokens();
+                const std::uint32_t capacity_room = output.thinking_capacity_room_tokens();
                 ThinkingControlOptions adjusted_thinking = options.execution.thinking;
                 const std::uint32_t max_fit =
-                    (effective_output >= control_suffix) ? effective_output - control_suffix : 0U;
+                    (effective_output >= capacity_room) ? effective_output - capacity_room : 0U;
                 if (thinking_budget_policy_ == ThinkingBudgetPolicy::Ignore || max_fit < 1U) {
                     adjusted_thinking.budget.reset();
                 } else {
