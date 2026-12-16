@@ -251,7 +251,10 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 //                                   is a latent, so it is billed with the lane's other latents and the
 //                                   stage checks in tests/models/qwen_image/test_image_vae_topology.cpp
 //                                   keep pricing vae_peak alone.
-//   rope_and_tables              0  untouched: it was already numerically exact.
+//   rope_and_tables       -598,016  NOT untouched: the row that called this term "already numerically
+//                                   exact" billed a rope table for a pass this row does not run, and a
+//                                   weight upload the resident term bills too. The whole-branch review's
+//                                   findings 2 and 4, in the round that re-prices the constant below.
 //   resident_weights             0  Task 1's inventory and slots; no weight is re-billed here.
 //   vision_peak                  0  no lane on this row.
 //   reference_encode_peak        0  no reference on this row: the encoder bills nothing a job does not run.
@@ -280,7 +283,28 @@ std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
 // lane's high-water does not move: the cert's rows in
 // tests/models/qwen_image/test_image_need_ledger_real.cu are back on their pre-Task-3 pins, and their two
 // relational gates (measured <= predicted, predicted >= measured + 512 MiB) are the pre-Task-3 clearances.
-constexpr std::uint64_t kGoldenT2I768Bytes = 5202075008ULL; // this test's own report line, in bytes
+// It moved a third time on 2026-12-16, by -598,016 bytes, in the pre-tag fix round of the whole-branch
+// review, and every byte of it is inside rope_and_tables -- the term the restatement above called "already
+// numerically exact", which was true of the positive table only:
+//   * -589,824 = 2304 rows at 256 bytes (64 cos/sin pairs x 2 floats x BF16): the NEGATIVE rope table. This
+//     row carries no negative prompt, and the job allocates that table only on the edit route and on a true
+//     CFG pass -- a request that asks for a negative pass with an empty prompt is refused before the upload
+//     -- so the row billed 2304 rows of a plane the route never creates (the review's finding 2). The term
+//     now bills the negative table only where req.negative_tokens says the pass exists, at its own joint
+//     length, which is what test_the_rope_tables_follow_the_passes_that_exist pins from both sides.
+//   * -8,192 = one D-wide plane at hidden 4096 in BF16: the constants of the term billed FIVE D-wide buffers
+//     where the rope scope allocates two, d_ones and d_zeros at 2*D elements each. The fifth was the
+//     txt_in_norm upload, which resident_weights bills from the bound reference (compute_resident_ledger's
+//     nine top-level roles) -- one byte charged in two terms, at a width the binding does not use (finding
+//     4, whose gate is the dims check; test_the_txt_in_width_gate_is_in_the_dims_check pins it).
+// Sum of the diff: -598,016, which lands the row on 5,201,476,992 bytes -- the figure this file prints on
+// its own report line ("golden 768x768 text32 ref0: 5201476992 bytes"), from which the constant below is
+// copied and not re-derived. Nothing was padded to keep the old number: a reviewer who wants 5,202,075,008
+// back has to bill a rope table the route never allocates and one of the job's weight uploads a second
+// time, which is the double-billing this closes. The rows that DO arm a negative pass move with this too,
+// in the other direction and by more: the second table is the joint plane, so an armed row gains the
+// target's patches it was never charged (test_cfg_negative_text_stages_are_billed states that figure).
+constexpr std::uint64_t kGoldenT2I768Bytes = 5201476992ULL; // this test's own report line, in bytes
 
 // The device holds each RowScale FP8 role as [codes][scales] with one BF16 scale per row
 // (image_device_util.h:495-499 and the gate at :456-458). The ledger billed codes only, so a
@@ -855,11 +879,19 @@ static void test_cfg_negative_text_stages_are_billed() {
               ", :816) + d_txt_neg (" + std::to_string(stages.txt_neg) +
               ", :818), each [tp_neg,D] BF16 at tp_neg = " + std::to_string(kTp) + ", D = " +
               std::to_string(d));
-    // The whole CFG row's difference, stated independently. A text-to-image job with no negative already
-    // carries a rope table for its (empty) negative pass, so the CFG row's rope term grows by exactly the
-    // tp_neg rows the second table adds; the joint terms do not move (s_max is already tp + target on
-    // both rows), no layout array exists off the edit route, and the tower runs on the same text_max.
-    // Anything the ledger forgets to reserve shows up here as a smaller difference.
+    // The whole CFG row's difference, stated independently. A text-to-image job with no negative prompt
+    // allocates NO second table at all (drot_neg is alloc'd only under neg_edit / use_cfg, and the route
+    // that asks for a negative pass with tp_neg == 0 is refused before the upload), so the CFG row's rope
+    // term grows by the WHOLE negative table, not by the tp_neg rows on top of an empty one: the table is
+    // the joint plane, tp_neg rows plus the target's patches. The joint terms do not move (s_max is
+    // already tp + target on both rows), no layout array exists off the edit route, and the tower runs on
+    // the same text_max. Anything the ledger forgets to reserve shows up here as a smaller difference.
+    //
+    // The figure this expectation carried before the whole-branch review's finding 2 was the buffers plus
+    // tp_neg rows only -- the arithmetic that billed the negative table on a row that never allocates one,
+    // which is the same defect the rope test above pins from the other side. Restated at the joint length,
+    // the row is byte-exact: the 768 canvas contributes 2304 target rows beside the 512 negative prompt
+    // rows, 2816 rows at 256 bytes.
     //
     // The rope part: the site is drot_neg.alloc(bits.size() * 2) (:867) over the table whose length the
     // job checks at S_neg * rope_row (:873-874), so the bytes are rows * rope_row * 2. The ROW count is
@@ -867,16 +899,18 @@ static void test_cfg_negative_text_stages_are_billed() {
     // `64*2` in rope_and_tables) -- the request carries no rope width, and the site reads
     // rope_row_floats(dit.rope) (:845). Labelled a wiring figure, not evidence: the artifact-side pin of
     // the rope width is the lane's own gate at :671/:682, which no host suite can reach.
+    const std::uint64_t target_patches = (kSide / 16ULL) * (kSide / 16ULL);  // 16 px = one patch
+    const std::uint64_t s_neg          = static_cast<std::uint64_t>(kTp) + target_patches;
     const std::uint64_t want_total_delta =
-        want_negative_buffers +
-        static_cast<std::uint64_t>(kTp) * 64ULL * 2ULL * qi::kImageElementBytes;
+        want_negative_buffers + s_neg * 64ULL * 2ULL * qi::kImageElementBytes;
     const std::uint64_t got_total_delta = cfg.total() - no_cfg.total();
     check(got_total_delta == want_total_delta,
           "the CFG row's WHOLE difference is the two negative buffers plus its own rope table",
           "total rose by " + std::to_string(got_total_delta) + ", want " +
               std::to_string(want_total_delta) + " = the buffers (" +
               std::to_string(want_negative_buffers) + ") plus the negative rope table's " +
-              std::to_string(kTp) + " rows");
+              std::to_string(s_neg) + " rows (" + std::to_string(kTp) + " negative prompt + " +
+              std::to_string(target_patches) + " target = the joint plane the table is built for)");
 }
 
 // (2) The eight edit-route layout arrays. upload_layout takes target_token_mask at n bytes (U8) and
@@ -2431,6 +2465,238 @@ static void test_the_loop_site_refuses_its_own_plane_before_the_first_step() {
 // gate. The sweep asserts it over every certified canvas, with the reference and CFG variants, plus the
 // loop-winner rows the certified family does not contain (the certified prompts are all short, so every
 // certified row is a decode winner and an arm that lost its site would go unmeasured).
+// ---- the rope tables follow the passes the job runs (the whole-branch review's Important 2) ----
+// The term used to bill `(s_pos + s_neg)` tables on EVERY row, and five D-wide constants where the shared
+// set is two (d_ones, d_zeros) plus the txt_in_norm upload, which is resident WEIGHT bytes and already in
+// resident_weights. With no negative prompt the second table is not allocated -- drot_neg exists only under
+// neg_edit / use_cfg -- while s_neg is all_img, not zero, so the row priced a table the job never builds
+// (4,194,304 bytes at 2048x2048), and the fifth buffer was priced at `hidden` where the binder binds it at
+// `context_in`. The two checks below are the arithmetic, restated from the sites: 256 bytes a row per
+// table, one table without a negative and two with one, and 4*D*2 for the two shared planes.
+static void test_the_rope_tables_follow_the_passes_that_exist() {
+    const std::uint64_t d       = shipped_dims().hidden;
+    constexpr std::uint32_t kSide = 1024U;                        // 64 x 64 latent tokens
+    const std::uint64_t target  = (kSide / 16ULL) * (kSide / 16ULL);
+    const std::uint64_t rows_per_table_bytes = 64ULL * 2ULL * qi::kImageElementBytes;  // 256
+
+    const auto plain = need_struct(kSide, 200, 0, 0, 0, false);   // the served default: no negative
+    const auto cfg   = need_struct(kSide, 200, 512, 0, 0, false);
+    const std::uint64_t s_pos = 200ULL + target;
+    const std::uint64_t s_neg = 512ULL + target;
+
+    check(plain.rope_and_tables == s_pos * rows_per_table_bytes + 4ULL * d * qi::kImageElementBytes,
+          "a no-CFG draw is billed ONE rope table and the two shared 2D-wide planes",
+          "rope_and_tables " + std::to_string(plain.rope_and_tables) + ", want " +
+              std::to_string(s_pos * rows_per_table_bytes) + " (s_pos " + std::to_string(s_pos) +
+              " rows at " + std::to_string(rows_per_table_bytes) + " bytes) + " +
+              std::to_string(4ULL * d * qi::kImageElementBytes) +
+              " (d_ones + d_zeros, 2*D elements each)");
+    check(cfg.rope_and_tables == (s_pos + s_neg) * rows_per_table_bytes +
+                                    4ULL * d * qi::kImageElementBytes,
+          "the CFG draw is billed BOTH tables, the negative's at its own length",
+          "rope_and_tables " + std::to_string(cfg.rope_and_tables) + ", want " +
+              std::to_string((s_pos + s_neg) * rows_per_table_bytes) + " + " +
+              std::to_string(4ULL * d * qi::kImageElementBytes));
+    // The direction the fix is for: the second table appears exactly when the negative pass does, and the
+    // constants term does not move with it. A ledger that billed s_neg on the no-CFG row fails the first;
+    // one that kept billing the fifth (txt_in_norm) buffer fails the second, because the difference is
+    // then the negative table AND nothing else.
+    check(cfg.rope_and_tables > plain.rope_and_tables &&
+              cfg.rope_and_tables - plain.rope_and_tables == s_neg * rows_per_table_bytes,
+          "the rope term rises by exactly the negative table's rows, and by nothing on the constants",
+          "the rows differ by " + std::to_string(cfg.rope_and_tables - plain.rope_and_tables) +
+              " bytes, want the negative table's " + std::to_string(s_neg) + " rows = " +
+              std::to_string(s_neg * rows_per_table_bytes));
+    // The shared constants are d_ones and d_zeros, 2*D elements each: 4*D*2 bytes. The old term billed a
+    // fifth D-wide plane, the txt_in_norm upload, which resident_weights bills from the bound reference
+    // (compute_resident_ledger's nine top-level roles) -- a double-bill whose width was also the DiT's
+    // hidden where the binding binds context_in.
+    check(plain.rope_and_tables - s_pos * rows_per_table_bytes == 4ULL * d * qi::kImageElementBytes &&
+              4ULL * d * qi::kImageElementBytes == 2ULL * (2ULL * d * qi::kImageElementBytes),
+          "the constants of the rope term are the two 2D-wide shared planes, and no weight",
+          "constants " + std::to_string(plain.rope_and_tables - s_pos * rows_per_table_bytes) +
+              " bytes, want " + std::to_string(4ULL * d * qi::kImageElementBytes) + " = d_ones + d_zeros");
+}
+
+// ---- the ViT block's roles, counted from the two lists that create them ----
+// The block-role term of vision_peak used to be (4*vh*vh + 3*vmlp*vh + 2*head_dim*2): the DiT block's
+// THREE-MLP count (gate/up/down) copied onto a ViT block that binds and uploads TWO, and a per-element
+// price of ONE byte for a BF16 set, with the vectors priced at head_dim -- the width of no operand of a
+// ViT block. The fix bills the sixteen operands the tower uploads per layer at the shapes the binder
+// binds them at. What this check does NOT do is restate the ledger: the counts of matrices and vectors
+// below are read out of vision_tower.cu's block loop and image_weights.cpp's per-layer bind list, so a
+// recipe that adds a role moves the expectation here and refuses a ledger that stopped following it.
+static void test_the_vit_block_roles_are_the_operands_the_lane_makes() {
+    constexpr std::uint32_t kRef = 4096U, kVis = 1024U, kNonPad = 32U;
+    const auto v         = test_vision();
+    const std::uint64_t vh  = v.hidden, vmlp = v.intermediate;
+    const auto declared = need_struct(768, kNonPad + kVis, 0, kRef, kVis, true);
+
+    // The per-patch planes of the same term, restated (they are the tower's live set, pinned above), so
+    // the block-role part can be isolated from vision_peak without a second copy of it.
+    const std::uint64_t p  = kRef;
+    const std::uint64_t merge = v.merge * v.merge;
+    const std::uint64_t patch_width = 3ULL * v.temporal * v.patch * v.patch;
+    const std::uint64_t per_patch =
+        11ULL * p * vh * qi::kImageElementBytes + p * vmlp * qi::kImageElementBytes +
+        p * patch_width * qi::kImageElementBytes + p * (2ULL * 4ULL + 4ULL * 4ULL + 4ULL * 4ULL) +
+        (p / merge) * v.out_hidden * qi::kImageElementBytes;
+    check(declared.vision_peak > per_patch, "the lane bills its block roles beside the plane",
+          "vision_peak " + std::to_string(declared.vision_peak) + ", per-patch planes " +
+              std::to_string(per_patch));
+    const std::uint64_t billed_roles = declared.vision_peak - per_patch;
+
+    // The tower's upload list, read out of the file: the block loop's upload_ref(group).
+    const auto tower = read_lines(cited_source("src/models/qwen_image/vision_tower.cu"));
+    int uploads = 0;
+    for (const auto& line : tower) {
+        if (line.find("upload_ref(reader, block.") != std::string::npos) { ++uploads; }
+    }
+    // The binder's per-layer list, read out of the file, classified by the shape each role is bound at.
+    const auto weights = read_lines(cited_source("src/models/qwen_image/image_weights.cpp"));
+    int square = 0, mlp_matrices = 0, hidden_vectors = 0, inter_vectors = 0, head_dim_roles = 0;
+    bool in_vision_blocks = false;
+    for (const auto& line : weights) {
+        if (line.find("vision/layers/") != std::string::npos) { in_vision_blocks = true; }
+        if (line.find("bind_merger(out.merger") != std::string::npos) { in_vision_blocks = false; }
+        if (!in_vision_blocks || line.find("row_take(") == std::string::npos) { continue; }
+        if (line.find("{hidden, hidden}") != std::string::npos) { ++square; }
+        else if (line.find("{inter, hidden}") != std::string::npos ||
+                 line.find("{hidden, inter}") != std::string::npos) { ++mlp_matrices; }
+        else if (line.find("{hidden}") != std::string::npos) { ++hidden_vectors; }
+        else if (line.find("{inter}") != std::string::npos) { ++inter_vectors; }
+        else if (line.find("head_dim") != std::string::npos) { ++head_dim_roles; }
+    }
+    check(uploads == 16 && square == 4 && mlp_matrices == 2 && hidden_vectors == 9 &&
+              inter_vectors == 1 && head_dim_roles == 0,
+          "the lane's one streamed block is sixteen operands: four square attention matrices, TWO MLP "
+          "matrices, ten vectors, and no head_dim-sized operand",
+          "tower uploads " + std::to_string(uploads) + " (want 16), square " + std::to_string(square) +
+              " (want 4), MLP " + std::to_string(mlp_matrices) + " (want 2: mlp/fc1 and mlp/fc2 -- three "
+              "is the DiT block's gate/up/down count), hidden vectors " +
+              std::to_string(hidden_vectors) + " (want 9), inter vectors " +
+              std::to_string(inter_vectors) + " (want 1), head_dim roles " +
+              std::to_string(head_dim_roles) + " (want 0)");
+
+    const std::uint64_t want_roles =
+        static_cast<std::uint64_t>(square) * vh * vh * qi::kImageElementBytes +
+        static_cast<std::uint64_t>(mlp_matrices) * vmlp * vh * qi::kImageElementBytes +
+        (static_cast<std::uint64_t>(hidden_vectors) * vh +
+         static_cast<std::uint64_t>(inter_vectors) * vmlp) *
+            qi::kImageElementBytes;
+    check(billed_roles == want_roles,
+          "the block-role term is the uploaded operands at their bound shapes, in bytes",
+          "billed " + std::to_string(billed_roles) + " bytes, want " + std::to_string(want_roles) +
+              " = " + std::to_string(square) + "*vh*vh + " + std::to_string(mlp_matrices) +
+              "*vmlp*vh + (" + std::to_string(hidden_vectors) + "*vh + " +
+              std::to_string(inter_vectors) + "*vmlp), every element at 2 bytes, with vh " +
+              std::to_string(vh) + " and vmlp " + std::to_string(vmlp) +
+              "; the term this replaces billed (4*vh*vh + 3*vmlp*vh + 2*head_dim*2) = " +
+              std::to_string(4ULL * vh * vh + 3ULL * vmlp * vh + 2ULL * v.head_dim *
+                                                        qi::kImageElementBytes) +
+              " bytes");
+    // The direction, stated so a reviewer can see what moved: at the shipped shape the term is a NET
+    // RAISE, because the old one priced every element at one byte while charging a third MLP matrix.
+    const std::uint64_t old_roles =
+        4ULL * vh * vh + 3ULL * vmlp * vh + 2ULL * v.head_dim * qi::kImageElementBytes;
+    std::printf("ViT block roles per streamed block: billed %s bytes, the term it replaces %s bytes (%+lld)\n",
+                std::to_string(billed_roles).c_str(), std::to_string(old_roles).c_str(),
+                static_cast<long long>(billed_roles) - static_cast<long long>(old_roles));
+}
+
+// ---- txt_in_norm is bound at one width and read at another, and the job refuses the pair ----
+// The pipeline runs ops::rmsnorm over view(d_tnorm.d, Di, 1) with Di = dit.dims.hidden, while the binder
+// binds dit/txt_in/norm at {context_in} (image_weights.cpp). rmsnorm compares DECLARED shapes, so the
+// refusal for a mismatched pair arrived one statement late, at the linear beside it (x.ne[0] == w.k):
+// a job with context_in 1024 against heads 32 x head_dim 128 allocated a 2048-byte norm and read it 8192
+// deep. The gate is in run_image_job's dims check. No host test links image_pipeline.cu (the CUDA target
+// is kept out of host tests), so the gate's PRESENCE and its POSITION are the facts this suite can pin,
+// read out of the file the way the loop site's order is pinned above.
+static void test_the_txt_in_width_gate_is_in_the_dims_check() {
+    const auto pipe = read_lines(cited_source("src/models/qwen_image/image_pipeline.cu"));
+    const auto find_line = [&pipe](const std::string& needle) -> std::size_t {
+        for (std::size_t i = 0; i < pipe.size(); ++i) {
+            if (pipe[i].find(needle) != std::string::npos) { return i + 1; }
+        }
+        return 0ULL;
+    };
+    const std::size_t gate_at   = find_line("dit.dims.context_in != D");
+    const std::size_t dims_at   = find_line("image job: dims or job size are unusable");
+    const std::size_t rmsnorm_at = find_line("ops::rmsnorm(pe_v, view(d_tnorm.d, Di, 1)");
+    const std::size_t upload_at = find_line("Uploaded tnorm = upload_ref(reader, dit.txt_in_norm);");
+    check(gate_at != 0ULL && dims_at != 0ULL && gate_at < dims_at,
+          "the dims check names the context_in/hidden pair, in the refusal that refuses it",
+          "the clause at line " + std::to_string(gate_at) + ", the dims refusal at " +
+              std::to_string(dims_at) + " (want gate < refusal; 0 = the clause is absent)");
+    check(gate_at != 0ULL && rmsnorm_at != 0ULL && gate_at < rmsnorm_at && upload_at != 0ULL &&
+              gate_at < upload_at,
+          "the gate is above the txt_in_norm upload and the rmsnorm that reads it as [hidden,1], so the "
+          "artifact is refused at the job's entry and not one statement into its front end",
+          "gate " + std::to_string(gate_at) + ", upload " + std::to_string(upload_at) + ", rmsnorm " +
+              std::to_string(rmsnorm_at));
+}
+
+// cfg_integer's guard is the loader's only defence for a negative count in the component config, and the
+// lane has no host route to it: bind_dit() takes a Binder&, which needs a real Reader, and the container
+// that carries one is outside this suite's reach (the artifact-backed suites gate on INFERNIX_TEST_ARTIFACT
+// and return before any of this runs). So the fact this suite can pin is the guard's TEXT: is_number_unsigned
+// in the clause that refuses, and no is_number_integer anywhere in the function body. The difference is the
+// defect: is_number_integer accepts -1, get<std::uint64_t>() wraps it, and out.blocks.resize(4294967295)
+// dies as std::length_error / std::bad_alloc where the header promises an ArtifactError.
+static void test_the_config_integer_guard_refuses_negative_counts() {
+    const auto weights = read_lines(cited_source("src/models/qwen_image/image_weights.cpp"));
+    std::size_t open_at = 0ULL;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        if (weights[i].find("std::uint64_t cfg_integer(") != std::string::npos) {
+            open_at = i + 1;
+            break;
+        }
+    }
+    check(open_at != 0ULL, "image_weights.cpp defines cfg_integer",
+          "no definition of 'std::uint64_t cfg_integer(' in the bound file (0 = absent)");
+    std::size_t close_at = weights.size();
+    for (std::size_t i = open_at; i < weights.size(); ++i) {
+        if (weights[i] == "}") { close_at = i + 1; break; }
+    }
+    check(close_at > open_at && close_at - open_at <= 20ULL,
+          "the guard is the body of cfg_integer itself, not a helper it calls",
+          "definition at " + std::to_string(open_at) + ", closing brace at " + std::to_string(close_at));
+    std::string body;
+    bool unsigned_guard = false, integer_guard = false, throws_artifact_error = false;
+    for (std::size_t i = open_at; i < close_at; ++i) {
+        body += weights[i];
+        if (weights[i].find(".is_number_unsigned()") != std::string::npos) { unsigned_guard = true; }
+        if (weights[i].find(".is_number_integer()") != std::string::npos) { integer_guard = true; }
+        if (weights[i].find("throw ArtifactError") != std::string::npos) { throws_artifact_error = true; }
+    }
+    check(unsigned_guard && !integer_guard,
+          "cfg_integer refuses on is_number_unsigned, the rule this file states beside the M-RoPE section "
+          "reader, so a negative JSON integer is refused by name instead of wrapping to a huge count",
+          "is_number_unsigned in the body: " + std::to_string(unsigned_guard) +
+              ", is_number_integer in the body: " + std::to_string(integer_guard) + " (want yes / no)");
+    check(throws_artifact_error,
+          "the refusal is an ArtifactError, the fail-closed type the header promises for a config the "
+          "loader cannot use",
+          "no 'throw ArtifactError' between lines " + std::to_string(open_at) + " and " +
+              std::to_string(close_at));
+    // The consumer that made the wrap fatal: a layer count that feeds a block vector.
+    check(body.find("get<std::uint64_t>()") != std::string::npos,
+          "the guard returns through get<std::uint64_t>(), which is the conversion that wraps -1 - the "
+          "reason the guard has to be the unsigned test",
+          "no get<std::uint64_t>() in the body");
+    std::size_t layers_at = 0ULL;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        if (weights[i].find("cfg_integer(config, \"num_layers\"") != std::string::npos) {
+            layers_at = i + 1;
+            break;
+        }
+    }
+    check(layers_at != 0ULL,
+          "a caller takes num_layers from cfg_integer, so a negative count is refused before out.blocks "
+          "is sized from it",
+          "no cfg_integer(config, \"num_layers\" call site (0 = absent)");
+}
+
 static void test_every_peak_winner_has_a_site() {
     struct Row {
         std::uint32_t side, text, neg, ref, vision;
@@ -3196,6 +3462,12 @@ int main() {
     test_the_loop_site_refuses_its_own_plane_before_the_first_step();
     test_every_peak_winner_has_a_site();
     test_the_ledger_is_monotone_in_the_work_it_adds();
+    // The whole-branch review's Important 1 and 2 over this ledger: the rope tables per pass that exists,
+    // the ViT block's roles counted from the two lists that create them, and the gate over the width the
+    // txt_in front end reads its norm at.
+    test_the_rope_tables_follow_the_passes_that_exist();
+    test_the_vit_block_roles_are_the_operands_the_lane_makes();
+    test_the_txt_in_width_gate_is_in_the_dims_check();
 
     // The review's failure case: the same target size with a reference must cost more than without.
     check(need_of(768, 200, 0, 0) < need_of(768, 200, 0, 4096), "a reference raises the need");
@@ -3764,8 +4036,14 @@ int main() {
                    patches * patch_width * qi::kImageElementBytes +
                    patches * (2ULL * 4ULL + 4ULL * 4ULL + 4ULL * 4ULL) +
                    merged * v.out_hidden * qi::kImageElementBytes +
-                   (4ULL * vh_ * vh_ + 3ULL * vi * vh_ +
-                    2ULL * v.head_dim * qi::kImageElementBytes);
+                   // The tower's streamed block: the sixteen operands its block loop uploads, at the
+                   // shapes the binder binds them (four [hidden, hidden] attention matrices, TWO MLP
+                   // matrices, nine [hidden] vectors and one [intermediate] bias), every element 2 bytes.
+                   // The counts are not a mirror of the ledger -- test_the_vit_block_roles_are_the_operands
+                   // _the_lane_makes reads them out of vision_tower.cu and image_weights.cpp and refuses
+                   // both this bound and the ledger's term if a role is added to either side.
+                   (4ULL * vh_ * vh_ + 2ULL * vi * vh_ + 9ULL * vh_ + vi) *
+                       qi::kImageElementBytes;
         };
 
         const auto one   = job(std::span<const std::uint32_t>{&kSquare, 1}, kSquare);

@@ -36,9 +36,15 @@ inline constexpr std::uint64_t kImageMiB          = 1024ULL * 1024ULL;
 
 // How many DiT block slots the shipped route keeps resident at once -- and the ONE number the need
 // model, the serving layer and the ledger cert must all agree on. The pipeline's CopyLane double-
-// buffers exactly this many slots (a static_assert in image_pipeline.cu pins it to 2), the serving
-// layer stamps it onto ImageDeviceNeedRequest::blocks_resident, and the cert requests the same value
-// the resident calibration was measured with. A single symbol so `resident_weights` can never drift
+// buffers exactly this many slots (a static_assert in image_pipeline.cu pins it to 2), and it is the
+// request's OWN default (ImageDeviceNeedRequest::blocks_resident), which is how the serving layer
+// agrees with it: the family's need_request (plugins/image/families/qwen_image_2_1.cpp) names every
+// other field and leaves this one to the default, so the admitted row and the allocated slots are the
+// same symbol by construction rather than by a stamp the serve applies -- no serving site writes the
+// field, and a route that ever keeps a different number resident has to change this constant, which
+// moves the admission, the cert row and the CopyLane's static_assert together. The cert and the host
+// suites do stamp it explicitly, at this same symbol, so a row states the value it prices.
+// A single symbol so `resident_weights` can never drift
 // from the slots actually allocated, nor from the blocks_resident that calibration (stamped onto the
 // VaeTopology by the binding, and multiplied by this constant below) was taken against.
 inline constexpr std::uint32_t kImageResidentBlocks = 2;
@@ -383,15 +389,32 @@ static_assert(kVisionWorstReferencePatches >
 // That number is not an estimate the caller may exceed: it is the CEILING over the charge. The ledger
 // below bills need.vision_peak for the plane the request DECLARES (ImageDeviceNeedRequest::
 // reference_patches -- the widest of the references prepare_reference_planes produced), and the serving
-// layer yields on the total it bills: never more than the tower will be handed, never less.
-// require_patches_within_vision_ledger keeps both ends honest -- run_vision_tower calls it on the count
-// its caller hands it BEFORE a single plane is sized, so a caller handing it a bigger plane than the
-// admission billed for would hold live device bytes no decision priced: the joint ceiling admits 20480
-// merged rows, which would be 81920 patches, ten times the worst legal reference -- ~3.0 GiB of live
-// activations against the ~325 MiB the ceiling itself bills (the per-patch terms at the shipped ViT's
-// shape) -- and is refused instead of starving the resident LLM on a stale number. That is the exact
-// blindness this branch exists to close, and the blindness was in the reader:
-// vision_tower.cu sized every live plane from the CALLER's count and refused only int overflow.
+// layer yields on the total it bills.
+//
+// WHAT THE GUARD ENFORCES, stated at the strength the code delivers, because the paragraph that stood
+// here claimed more than the code does. require_patches_within_vision_ledger compares the count
+// run_vision_tower is handed against THIS compile-time ceiling and nothing else:
+//
+//   * it is a ceiling, not an equality. The billed plane (req.reference_patches) lives in the admission
+//     request; run_vision_tower's arguments (reader, weights, patches, grid) carry no copy of it, so
+//     nothing at the tower entry compares the two. A caller that admitted a 1024-patch plane and handed
+//     the tower a 4096-patch one is refused by this guard if -- and only if -- 4096 exceeds the ceiling;
+//     inside the ceiling it runs over a plane the admission never priced. The joint ceiling admits
+//     20480 merged rows, i.e. 81920 patches = ~3.0 GiB of live activations against the ~325 MiB the
+//     ceiling itself bills, and only the last 73728 of those patches are refused here.
+//   * on the served route the two numbers have one source, which is what makes the gap unmeasured rather
+//     than open: the family derives reference_patches from the same referenced_planes() it renders the
+//     job from (plugins/image/families/qwen_image_2_1.cpp, need_request beside referenced_planes), and the
+//     pipeline sizes each plane from the ref_grids the same prepare produced. No client input reaches the
+//     gap; a serve that sprouted a second, unpriced path to the tower would.
+//   * the blindness this branch closed is intact and is the guard's own: before it,
+//     vision_tower.cu sized every live plane from the CALLER's count and refused only int overflow, so
+//     the route's worst plane was neither bounded nor priced anywhere.
+//
+// Making the advertised equality real needs the billed plane at the tower entry: a parameter on
+// run_vision_tower threaded from the admission by its only production caller (the family's tower entry
+// in plugins/image/families), which is a signature change across the plugin lane, not a check this header
+// can make on its own. It is recorded here as the open half of the property.
 //
 // The guard therefore lives beside the charge it protects, so the two cannot drift apart, and
 // run_vision_tower calls it on the count its caller hands it BEFORE a single plane is sized
@@ -822,9 +845,28 @@ struct ImageDeviceNeed {
     // The tower's bytes are billed by text_tower_activations above, in the scope that allocates them.
     take(latent_upload);                       // d_vae, the latent the decode is handed
     // The interleaved rope tables are S * 64 * 2 floats per pass, held as BF16 on device
-    // (image_pipeline.cu:889-898), plus the shared ones/zeros/tnorm constants (image_pipeline.cu:827-832).
+    // (image_pipeline.cu:889-898), plus the shared constants (image_pipeline.cu:827-832).
+    //
+    // The NEGATIVE pass's table is billed only on a run that has a negative pass. drot_neg is allocated
+    // under `neg_edit` / `use_cfg` and nowhere else (the site beside the drot upload), so with
+    // negative_tokens == 0 the job allocates ONE table while `(s_pos + s_neg)` billed two: s_neg is
+    // all_img, not zero, on a no-CFG row, and the served default is a zero-length negative
+    // (plugins/image/families/qwen_image_2_1.cpp prices negative_prompt_rows = 0 unless cfg_scale > 1),
+    // so every text-to-image draw carried a second full rope table -- 4,194,304 bytes of nothing at
+    // 2048x2048. `negative_tokens != 0` is exactly the condition under which the second table exists: a
+    // run with true_cfg_scale != 1 and NO negative embeds reaches no allocation at all, because the job
+    // refuses it as "true CFG needs whole negative prompt embeds" before the rope upload.
+    //
+    // The constants are d_ones and d_zeros, 2*D elements each (image_pipeline.cu:827-832) -- four D-wide
+    // BF16 halves in all. The fifth of the old `5ULL * d` was d_tnorm, the txt_in_norm upload beside them,
+    // which is resident WEIGHT bytes and is billed by resident_weights (compute_resident_ledger's nine
+    // top-level roles, image_weights.cpp), and was bound at context_in there while being priced here at
+    // `hidden`: a double-bill, exact only where the two widths agree. The gate that makes them agree is
+    // run_image_job's dims check (image_pipeline.cu, beside the D/heads/mlp0/Cin clauses), not a second
+    // charge here.
     need.rope_and_tables =
-        (s_pos + s_neg) * 64ULL * 2ULL * kImageElementBytes + 5ULL * d * kImageElementBytes;
+        (s_pos + (req.negative_tokens != 0 ? s_neg : 0ULL)) * 64ULL * 2ULL * kImageElementBytes +
+        4ULL * d * kImageElementBytes;
     // The single largest rope allocation: the joint table drot, uploaded as drot.alloc(bits.size() * 2)
     // over bits_of(rot), where rot is S * kRopeC64HeadRowFloats floats. bits_of gives ONE uint16_t per float
     // (image_device_util.h:55-59), so the buffer is TWO bytes a float: kRopeC64HeadRowFloats floats a row is
@@ -833,12 +875,14 @@ struct ImageDeviceNeed {
     // The gate at image_pipeline.cu:580-581 is what pins kRopeC64HeadRowFloats to the width the upload
     // really carries. The peak's arm, priced at the site.
     //
-    // The plan's Global Constraints freeze the rope_and_tables term, and it is exact for what it bills:
-    // 64 * 2 * kImageElementBytes = 256 bytes a row, against an upload of 128 floats * 2 bytes = 256 bytes a
-    // row. The comment here used to claim the term billed 256 where the site uploaded 512, and priced the
-    // peak's arm at 512 on that reading; both were wrong by a factor of two, in the over-bill's direction,
-    // and the whole-branch review caught it. The arm is now the site's own number, and the term is untouched
-    // as the plan ruled.
+    // The plan's Global Constraints froze the rope_and_tables term's PRICE PER ROW, and it is exact for
+    // what it bills: 64 * 2 * kImageElementBytes = 256 bytes a row, against an upload of 128 floats * 2
+    // bytes = 256 bytes a row. The comment here used to claim the term billed 256 where the site uploaded
+    // 512, and priced the peak's arm at 512 on that reading; both were wrong by a factor of two, in the
+    // over-bill's direction, and the whole-branch review caught it. The arm is now the site's own number.
+    // The frozen per-row price is what the two changes above leave untouched: they move the NUMBER of rows
+    // billed (a no-CFG draw bills one table, not two) and take the doubled txt_in_norm charge out of the
+    // constants, which is the whole-branch review's Important 2 over this term, not a re-pricing of a row.
     take(s_max * kRopeC64HeadRowFloats * 2ULL);
     // The widest decoder stage: `planes` full planes at the stage's working side. Each up-stage
     // doubles the side before its widest planes exist, so the late low-channel stages dominate.
@@ -904,9 +948,10 @@ struct ImageDeviceNeed {
     // with ~160 MiB of the shortfall bought by bytes no allocation would ever occupy.
     // kVisionWorstReferencePatches stays exactly where it was, as the CEILING: run_vision_tower refuses
     // any plane above it (require_patches_within_vision_ledger, called before a single allocation) and
-    // check_image_device_need_request refuses an admission that declares one, so the price can never
-    // fall under what the tower will be handed -- a serve that ran the tower over a wider plane than it
-    // admitted gets a refusal, not an OOM of the resident LLM.
+    // check_image_device_need_request refuses an admission that declares one. That bounds the lane's
+    // WORST case -- it is not a check that the tower was handed the plane this row billed, which nothing
+    // at the tower entry can make (see the guard's own paragraph above for what it enforces, why the
+    // served route closes the gap by construction, and what a real equality check would cost).
     //
     // WHAT THIS TERM DOES NOT BILL, and where those bytes are instead: the merger operands, and the
     // prelude's. The tower keeps six merger operands live for the whole merger call -- norm_weight,
@@ -951,6 +996,31 @@ struct ImageDeviceNeed {
         // the shipped lane the widest tower plane at that ceiling is 8192 * 4304 * 2 = 70,516,736 bytes
         // = 67 MiB. (It said 34 MiB here until the whole-branch review, which read the product as
         // 70,524,928; the true product is this one. Halved it had been, and mis-multiplied.)
+        // One streamed block is the SIXTEEN operands run_vision_tower uploads per layer (vision_tower.cu,
+        // the block loop's upload_ref group), at the shapes bind_image_vision binds them
+        // (image_weights.cpp, the per-layer row_take list): four [hidden, hidden] attention matrices
+        // (query, key, value, output), TWO MLP matrices -- mlp/fc1 [intermediate, hidden] and mlp/fc2
+        // [hidden, intermediate] -- and ten one-dimensional BF16 vectors, nine at `hidden` (norm1
+        // weight+bias, norm2 weight+bias, the q/k/v biases, the attention output bias, the fc2 bias) and
+        // one at `intermediate` (the fc1 bias). Every element is 2 bytes, so the set is
+        // 2 * (4*vh*vh + 2*vmlp*vh + 9*vh + vmlp).
+        //
+        // It read (4*vh*vh + 3*vmlp*vh + 2*head_dim*kImageElementBytes), which was wrong in BOTH
+        // directions at once, and the whole-branch review named the multiplicity. THREE MLP matrices is
+        // the DiT block's gate/up/down count (image_weights.cpp, the per-block block_take list) copied
+        // onto a ViT block that binds two and uploads two: at the shipped shape (hidden 1152,
+        // intermediate 4304, head_dim 72) that is a matrix of 9,916,416 bytes the lane is charged for and
+        // never allocates. And the parenthesis priced every element of the set at ONE byte, matrices
+        // included -- the lane's rule is an upper bound, never under a site -- while the vectors it
+        // allowed for were `2 * head_dim * 2` = 288 bytes against the 29,344 the ten real ones occupy, at
+        // a width (head_dim) that belongs to no operand of a ViT block at all. The two errors did not
+        // cancel: the set is 30,479,008 bytes at the shipped shape, where the old term billed 20,183,328,
+        // so this is a net raise of 10,295,680 bytes per streamed block and it moves the edit route's
+        // admission UP. The reviewer's per-block figure (a saving of 9,916,416) assumed the matrices were
+        // already billed at their true 2 bytes an element; read that way the multiplicity is real, and
+        // read as the code was written the term was an under-bill of the whole set.
+        const std::uint64_t block_roles =
+            (4ULL * vh * vh + 2ULL * vmlp * vh + 9ULL * vh + vmlp) * kImageElementBytes;
         need.vision_peak =
             11ULL * p * vh * kImageElementBytes +                             // the eleven live planes
             p * vmlp * kImageElementBytes +                                    // d_up
@@ -958,8 +1028,7 @@ struct ImageDeviceNeed {
             p * (2ULL * 4ULL + 4ULL * 4ULL + 4ULL * 4ULL) +                    // pos / idx / weights
             merged * (req.vision.out_hidden != 0 ? req.vision.out_hidden : vh) *
                 kImageElementBytes +                                           // d_out, the merger rows
-            (4ULL * vh * vh + 3ULL * vmlp * vh +
-             2ULL * req.vision.head_dim * kImageElementBytes);                 // one block's roles
+            block_roles;                                                       // one block's sixteen roles
     }
 
     // ---- the #75 reference VAE encode, at the reference's own geometry ----
@@ -1247,7 +1316,21 @@ struct PeakReservation {
     // claim by one excludes the other four, which is what keeps the max a single buffer. A site asks for the
     // byte count ITS allocation hands Buf::alloc, so equality is the ledger's claim that this allocation is the
     // widest one of the job, and the cert's claim that the reservation went where the price was for.
+    //
+    // kBlockObject is not one of those five, and is refused here on purpose (the whole-branch review's
+    // finding in this machine). One role of a streamed block is priced as an allocation and handed as an
+    // OBSERVATION: the lane lays it into [offset, offset + dev_bytes) of a slot (image_device_util.h's
+    // upload_block_async), so the allocation that owns those bytes is the slot, and the slot's claim is the
+    // kBlockSlot arm above. The streaming site says exactly that -- it hands the plan's per-role stride to
+    // observe() beside lane.start and asks for nothing (image_pipeline.cu, the block-streaming scope). A
+    // claim from a range would move the job's reserved buffer into bytes nobody allocated as a buffer, and
+    // leave the slot that DOES exist allocated beside a reservation it no longer has to fit: the under-bill
+    // class, arriving from the other side. Refusing the site is the contract the arm list, the site and
+    // tests/test_image_device_need.cpp (the observed-never-claimed pair) all already state; the size test
+    // below hid it, because a role is narrower than the slot its row reserves, and the pair's own arm test
+    // makes the two equal -- which is the row that shows the refusal is load-bearing and not a formality.
     void* take(std::size_t n, PeakClaimSite site) {
+        if (site == PeakClaimSite::kBlockObject) { return nullptr; }
         if (plane != nullptr && !claimed && bytes != 0 && n == bytes) {
             claimed    = true;
             claim_site = site;
