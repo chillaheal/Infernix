@@ -1,4 +1,24 @@
-// CPU-only numeric oracle for the Qwen-Image-2.1 VAE DECODER (AutoencoderKLQwenImage21), single frame.
+// Oracle for the Qwen-Image-2.1 VAE DECODER (AutoencoderKLQwenImage21), single frame: the decoder's
+// GEOMETRY from the production artifact reader, plus a naive-float32 re-derivation of the decode.
+//
+// WHAT IS COMPARED, and what is NOT, because the two halves certify different things:
+//   * COMPARED AGAINST PRODUCTION (the "PRODUCTION LEG" in main()): the decoder topology the engine
+//     runs -- read_vae_topology (src/models/qwen_image/artifact_constants.cpp) over the committed
+//     tests/convert/fixtures/qwen_image_vae_config.json, via the same fixture the topology seam's own
+//     suite uses -- gated stage by stage against the chain this file decodes: latent_channels,
+//     spatial_downscale, the mid block's widths, all five up stages' channels_in / channels_out /
+//     doubles_side, the tail width, and the code-owned stage counts (kQwenImageVaeUpBlocks,
+//     kQwenImageVaeResnetsPerUpBlock, kQwenImageVaeMidBlockResnets). Plus the VRAM ledger's price for
+//     this canvas, image_device_need().vae_peak (src/models/qwen_image/image_device_need.h), required
+//     never to under-price the widest live set this reference decode holds. A change to the reader, to
+//     the shipped document, to those counts, or to the ledger's decode term fails this suite.
+//   * NOT compared against production: the decode arithmetic. The engine's decoder is the CUDA graph in
+//     src/models/qwen_image/image_pipeline.cu (VaeGraph: att / dup_up / dresnet over ops::conv2d,
+//     ops::upsample_nearest_2x, ops::spatial_attn, ops::rmsnorm, ops::silu), which cannot execute in a
+//     host process; it is qualified on device against this same vae_decode_frame0.npy by
+//     infernix_image_vae_prod_cuda_test, which links infernix_ops and infernix_image_ops. What the
+//     float32 path below computes qualifies the UPSTREAM reference's self-consistency -- the numbers
+//     every on-device gate in the lane is measured against -- and it passes with the engine broken.
 //
 // Naive float32 (double-accumulation) re-derivation of the full decode path against the authoritative
 // diffusers model, which ran the identical forward in float32 on CPU (image-spike/oracle/dump_vae.py):
@@ -18,8 +38,12 @@
 // double accumulators (at least as precise as torch), so a residual above 1e-3 indicates a graph/wiring
 // defect (an order-of-magnitude gap would be the signature of a real bug).
 
+#include "models/qwen_image/image_device_need.h"
+#include "vae_topology_fixture.h"
+
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -27,7 +51,10 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+namespace qi = infernix::models::qwen_image;
 
 namespace {
 
@@ -329,11 +356,94 @@ double max_abs(const T& a, const T& b) {
 
 int main() {
     try {
+        // ================= PRODUCTION LEG: the decoder geometry the engine runs ==================
+        // The decode below is this file's naive-float32 re-derivation of the upstream model; it passes
+        // with the engine's decoder broken. What the engine owns about this decoder on the host is its
+        // TOPOLOGY -- the channels, the up-block chain, the latent width and the tail width the CUDA
+        // graph allocates its planes from and the VRAM ledger charges for -- and that is read here
+        // through the PRODUCTION reader (src/models/qwen_image/artifact_constants.cpp,
+        // read_vae_topology, over the committed tests/convert/fixtures/qwen_image_vae_config.json) and
+        // gated against the chain this file runs, stage by stage, and against the ledger's price for
+        // this canvas (image_device_need, image_device_need.h). A change to the reader, to the shipped
+        // document, to the code-owned stage counts, or to the ledger's decode term fails this suite.
+        {
+            const qi::VaeTopology topo = infernix::tests::qwen_image::qwen_image_2_1_topology();
+            std::size_t bad = 0;
+            auto eq = [&](const char* name, long long got, long long want) {
+                const bool ok = (got == want);
+                std::cout << "  PRODUCTION " << name << " = " << got << ", this decoder runs " << want
+                          << "  " << (ok ? "OK" : "FAIL") << "\n";
+                if (!ok) ++bad;
+            };
+            eq("latent_channels", topo.latent_channels, 64);   // the z_dim this file decodes
+            eq("spatial_downscale", topo.spatial_downscale, 16);   // 128 px out of an 8-row latent
+            eq("mid_stage.channels_in", topo.mid_stage.channels_in, 1152);
+            eq("mid_stage.channels_out", topo.mid_stage.channels_out, 1152);
+            eq("up_stages.size", static_cast<long long>(topo.up_stages.size()),
+               static_cast<long long>(qi::kQwenImageVaeUpBlocks));
+            eq("mid block resnets (this file runs 2)",
+               static_cast<long long>(qi::kQwenImageVaeMidBlockResnets), 2);
+            eq("resnets per up block (this file runs 3)",
+               static_cast<long long>(qi::kQwenImageVaeResnetsPerUpBlock), 3);
+            // The chain, deepest first, against the {Cin, Cout, temporal, up} table main() decodes with.
+            const std::pair<std::size_t, std::size_t> chain[] = {{1152, 1152}, {1152, 1152},
+                                                                {1152, 576},  {576, 288},
+                                                                {288, 144}};
+            const bool up[] = {true, true, true, true, false};
+            for (std::size_t b = 0; b < topo.up_stages.size() && b < 5; ++b) {
+                eq(("up_stages[" + std::to_string(b) + "].channels_in").c_str(),
+                   topo.up_stages[b].channels_in, static_cast<long long>(chain[b].first));
+                eq(("up_stages[" + std::to_string(b) + "].channels_out").c_str(),
+                   topo.up_stages[b].channels_out, static_cast<long long>(chain[b].second));
+                eq(("up_stages[" + std::to_string(b) + "].doubles_side").c_str(),
+                   topo.up_stages[b].doubles_side ? 1 : 0, up[b] ? 1 : 0);
+            }
+            // The tail's width is the last stage's width PLUS the artifact's out_channels (the field's
+            // documented meaning): this file's conv_out takes the 144-wide norm_out output and writes the
+            // 4-wide frame, so the topology's figure is 144 + 4, derived here from the two widths this
+            // decode names rather than from a number copied out of the header.
+            eq("final_channels (= norm_out width + frame channels)", topo.final_channels, 144 + 4);
+            // The last up block's width plus the artifact's out_channels is what norm_out normalizes.
+            eq("norm_out width (this file's rmsnorm)", topo.up_stages.back().channels_out, 144);
+            // And the ledger's price for this canvas, never UNDER what the reference decode holds live:
+            // the widest channels_out live set of an up block is its three [Cout, 2H, 2W] planes (the
+            // upsampled input, the conv output beside it, the duplicated shortcut at the add), and the
+            // tail holds the 4-wide full-resolution frame. Stated from THIS file's own graph, so the two
+            // sides are independent; the direction is the one the ledger is certified in.
+            qi::DiTDims dims{};
+            dims.layers = 32; dims.heads = 32; dims.head_dim = 128; dims.hidden = 4096;
+            dims.intermediate = 12288; dims.image_in = 64; dims.image_out = 64; dims.context_in = 4096;
+            const qi::ResidentLedger ledger =
+                infernix::tests::qwen_image::shipped_resident_ledger(dims, topo);
+            qi::ImageDeviceNeedRequest req{qi::ImageGeometry::derive(128, 128), dims,
+                                           0, 0, 0, qi::kImageResidentBlocks, 0, qi::VisionLaneDims{},
+                                           0, 0, topo, ledger};
+            const qi::ImageDeviceNeed need = qi::image_device_need(req);
+            std::size_t widest_live = 0;
+            for (std::size_t b = 0; b < 5; ++b) {
+                const std::size_t side = up[b] ? 16ULL : 8ULL;    // the 8-row latent, doubled where the stage upsamples
+                const std::size_t live = 3ULL * chain[b].second * side * side * 2ULL;
+                if (live > widest_live) widest_live = live;
+            }
+            const std::size_t tail_live = 4ULL * 128ULL * 128ULL * 2ULL;
+            if (tail_live > widest_live) widest_live = tail_live;
+            std::cout << "  PRODUCTION vae_peak = " << need.vae_peak
+                      << " bytes, this decode's widest live set = " << widest_live << " bytes  "
+                      << (need.vae_peak >= widest_live ? "OK" : "FAIL") << "\n";
+            if (need.vae_peak < widest_live) ++bad;
+            require(bad == 0, "the production decoder topology / ledger does not describe this decoder");
+        }
+        // ================= END PRODUCTION LEG =====================================================
+        // ---- the EXTERNAL anchor: the upstream FP32 decode. Skips (77) when the dump is absent. ----
+        // The production leg above has already run and passed, so a machine without the dump still
+        // gets the decoder-geometry and ledger credential.
         const char* env = std::getenv("INFERNIX_IMAGE_ORACLE");
         if (env == nullptr || std::string(env).empty()) {
-            std::cout << "INFERNIX_IMAGE_ORACLE unset; skipping Qwen-Image VAE oracle\n";
+            std::cout << "INFERNIX_IMAGE_ORACLE unset; the production topology + ledger leg above ran "
+                         "and passed; skipping the FP32 decode comparison\n";
             return 77;
         }
+
         const std::string oracle(env);
         const std::string tdir = join(oracle, "tensors_vae");
         const std::string wdir = join(oracle, "tensors_vae_weights");
@@ -352,6 +462,7 @@ int main() {
                     ref_arr.shape[3] == 128,
                 "vae_decode_frame0 not [1,4,128,128]");
         const T ref = ref_arr.floats();  // [4,128,128]
+
 
         // Weight loader: reads tensors_vae_weights/<name>.npy into a map keyed by sanitized name (no .npy).
         std::map<std::string, T> WM;

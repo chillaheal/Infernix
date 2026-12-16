@@ -22,26 +22,68 @@ infernix_add_op_test(infernix_image_stream_arena_test
   LIBRARIES infernix_artifact)
 set_tests_properties(infernix_image_stream_arena_test PROPERTIES SKIP_RETURN_CODE 77)
 
-# CPU-only coexistence-feasibility bound (task #13 step-4 admission): the image lane's per-step device
-# peak (streamed block weights + BF16 activation workspace + shared) as a function of token count,
-# gated to fit inside ONE increment-2 yield (8192 MiB) at every supported resolution; asserts streaming
-# (one block resident) is what makes a single yield sufficient. Pure published-dimension arithmetic;
-# needs no oracle or artifact, always runs.
+# Coexistence-feasibility bound (task #13 step-4 admission), priced by the PRODUCTION admission ledger:
+# infernix_qwen_image's image_device_need() (src/models/qwen_image/image_device_need.h) is called for
+# five real canvases -- 128x128 + the T=72 probe's 8 prompt rows, 256x256 + the oracle's 11, 512x512,
+# 512x512 behind a 1024-row prompt, 1024x1024 -- from the production VaeTopology (the committed
+# artifact document, through read_vae_topology) and the production ResidentLedger, and the suite asserts
+# (A) the ledger's per-step transient terms never UNDER-price this file's independent model of the
+# block run's live bytes (16 [S,D] + 3 [S,MLP] BF16 activations, the modulation/rotary/affine tables,
+# the seven FP8 RowScale projections of one streamed block, priced by image_block_bytes at
+# kImageResidentBlocks slots), and (B) that footprint fits ONE increment-2 yield (8192 MiB, measured in
+# image_yield_test.out.log -- an EXTERNAL constraint, not an implementation mirror). need.total(), the
+# full admission price the serving layer refuses on, is printed per row and deliberately not gated: the
+# file header says why (the p30/p31 canvas walk, and the on-device cert that owns the measured peaks).
+# A ledger term that loses a plane, a scale plane or a rope row fails this suite. Needs no oracle .npy,
+# no GPU, no server; always runs. The fixtures read the committed documents through the production
+# readers, which return std::expected -- C++23 for this target, as for its siblings.
 infernix_add_op_test(infernix_image_budget_host_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_budget_host.cpp")
+  NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_budget_host.cpp"
+  LIBRARIES infernix_qwen_image infernix_artifact infernix::json)
+target_compile_features(infernix_image_budget_host_test PRIVATE cxx_std_23)
 
-# CPU numeric oracle: naive float32 Qwen-Image-2.1 DiT block re-derived against the upstream
-# diffusers block-0 reference. Needs the oracle .npy dump; skips (77) when it is absent.
+# Oracle for one Qwen-Image-2.1 DiT block. Links the production host module the block belongs to
+# (infernix_qwen_image) and calls it: the block's rotary table from build_joint_rope (rope.cpp), its
+# modulation/attention split from build_joint_layout (joint_layout.cpp) and its streamed-block byte
+# model from image_block_bytes (image_device_need.h) are gated against the dumped block_rotary /
+# block_target_mask / weight shapes, so a change in those three production files fails this suite. The
+# block's float math stays this file's naive-float32 re-derivation of the upstream FP32 reference and
+# gates against block_out.npy; the engine's block forward is run_block (dit_block.cpp, CUDA) and is
+# qualified on device by infernix_image_block_prod_cuda_test. Needs the oracle .npy dump; skips (77)
+# when it is absent.
 infernix_add_op_test(infernix_image_block_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_block.cpp")
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_block.cpp"
+  LIBRARIES infernix_qwen_image)
 
-# CPU numeric oracle: naive float32 full DiT forward (top level + block) against sample.npy.
+# Oracle for the full Qwen-Image-2.1 DiT top level (num_layers=1 build). Links infernix_qwen_image and
+# calls the production host halves of the joint assembly: build_img_mask (img_mask.cpp) against the
+# dumped in_img_mask, build_joint_layout (joint_layout.cpp) -- repeats, expanded image-pad mask,
+# img_in scatter rows, modulation split -- against the assembly the file performs by hand, and
+# build_joint_rope (rope.cpp) against the dumped block_rotary at the rope suite's a-priori 1e-2 anchor.
+# The projections, the block and the tail are the CUDA legs (run_block, run_image_job) qualified on
+# device by infernix_image_toplevel_prod_cuda_test / infernix_image_pipeline_prod_cuda_test; the
+# float32 graph here qualifies the upstream reference's self-consistency and is disclosed as such in
+# the file header. Needs the oracle .npy dump; skips (77) when it is absent.
 infernix_add_op_test(infernix_image_forward_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_forward.cpp")
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_forward.cpp"
+  LIBRARIES infernix_qwen_image)
 
-# CPU numeric oracle: flow-match scheduler schedule + Euler step against the upstream dump.
+# Qualification of the PRODUCTION flow-match schedule: infernix_qwen_image's calculate_shift +
+# build_schedule, built from the constants the production reader reads out of the COMMITTED scheduler
+# document (tests/convert/fixtures/qwen_image_scheduler_config.json), gated bit-for-bit against this
+# file's independent float32 re-derivation and at 2e-5 against the upstream tensors_scheduler/ dump;
+# the terminal-sigma and length contract is asserted on production's own vectors. The Euler step is
+# this file's re-derivation of the rule against the dumped trajectory (the production step lives in the
+# CUDA denoise loop and is qualified by infernix_image_pipeline_prod_cuda_test), and the file header
+# says so. Needs the oracle .npy dump; skips (77) when it is absent. The fixture reads the document
+# through read_scheduler_config, which returns std::expected -- C++23 for this target, as for its
+# siblings above.
 infernix_add_op_test(infernix_image_scheduler_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_scheduler.cpp")
+  NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_scheduler.cpp"
+  LIBRARIES infernix_qwen_image infernix_artifact infernix::json)
+target_compile_features(infernix_image_scheduler_test PRIVATE cxx_std_23)
 
 # Task 9, the fail-closed reader gate: the image lane's scheduler constants and DiT rope axes come
 # from the artifact's metadata (src/models/qwen_image/artifact_constants.{h,cpp}) and nothing falls
@@ -122,8 +164,24 @@ infernix_add_op_test(infernix_image_noise_test
 # (3 resnets + nearest-2x upsample + 3x3 + DupUp3D avg_shortcut) -> RMS_norm -> silu -> conv_out -> clamp.
 # A-priori gate rel_fro < 1e-3 vs tensors_vae/vae_decode_frame0.npy; never narrowed to pass.
 # Needs the VAE oracle dump (tensors_vae/ + tensors_vae_weights/); skips (77) when it is absent.
+# Oracle for the single-frame VAE decoder, stage by stage. Links infernix_qwen_image and calls it: the
+# decoder topology the engine runs (read_vae_topology over the committed
+# tests/convert/fixtures/qwen_image_vae_config.json, through the same fixture the topology seam uses) is
+# gated field by field against the chain the file decodes -- latent width, spatial downscale, mid and
+# five up stages' channels and doubling flags, the tail width, and the code-owned counts
+# kQwenImageVaeUpBlocks / kQwenImageVaeResnetsPerUpBlock / kQwenImageVaeMidBlockResnets -- and the VRAM
+# ledger's vae_peak (image_device_need) is required never to under-price the widest live plane set this
+# decode holds. The decode arithmetic stays this file's naive-float32 re-derivation of the upstream
+# FP32 model (the gate below is the disclosure, not the credential): the engine's decoder is the CUDA
+# VaeGraph in image_pipeline.cu and is qualified on device by infernix_image_vae_prod_cuda_test. A
+# change to the reader, to the shipped document, to the stage counts, or to the ledger's decode term
+# fails this suite. Needs the VAE oracle dump (tensors_vae/ + tensors_vae_weights/); skips (77) when
+# absent. The fixture reads the document through read_vae_topology, which returns std::expected.
 infernix_add_op_test(infernix_image_vae_test
-  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_vae.cpp")
+  NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_vae.cpp"
+  LIBRARIES infernix_qwen_image infernix_artifact infernix::json)
+target_compile_features(infernix_image_vae_test PRIVATE cxx_std_23)
 
 # First GPU oracle: img_in dense projection on device vs the CPU oracle img_in.npy. Self-contained CUDA;
 # skips (77) without INFERNIX_IMAGE_ORACLE and returns 2 (runnable, not counted as compile failure) with no device.

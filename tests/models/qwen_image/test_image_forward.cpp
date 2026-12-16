@@ -1,25 +1,47 @@
-// CPU numeric oracle for the FULL Qwen-Image-2.1 DiT top level (num_layers=1 build).
+// Oracle for the FULL Qwen-Image-2.1 DiT top level (num_layers=1 build): the host-side joint
+// assembly from the PRODUCTION modules, plus a naive-float32 re-derivation of the upstream forward.
 //
-// Reproduces, in naive float32 (double accumulators), everything on the outside of the single
-// transformer block that the block oracle (test_image_block.cpp) already qualifies: the img_in /
-// txt_in projections, the sinusoidal timestep embedding + TimestepEmbedding with causal_condition
-// t-doubling, the shared global modulation, the 3-axis RoPE positional grid, build_token_metadata,
-// the joint text+image repeat_interleave assembly, and the norm_out / proj_out tail. It then runs
-// the block and compares the final velocity prediction against the upstream sample.npy, plus every
-// intermediate the upstream forward captured. All 32 blocks are structurally identical to block 0,
-// so this qualifies the whole forward graph except block-to-block chaining.
+// WHAT IS COMPARED, and what is NOT, per the lane's own rule that a suite must not certify a thing it
+// never calls:
+//   * COMPARED AGAINST PRODUCTION (the "PRODUCTION LEG" below, all host-callable infernix_qwen_image):
+//     the DiT joint mask from build_img_mask (src/models/qwen_image/img_mask.cpp), gated for exact
+//     equality against the dumped in_img_mask; the joint text+image repeat_interleave assembly from
+//     build_joint_layout (joint_layout.cpp) -- its repeats, its expanded image-pad mask, its img_in
+//     scatter rows and its modulation split -- gated for exact equality against the assembly this file
+//     performs by hand; and the 3-axis RoPE positional grid from build_joint_rope (rope.cpp), gated at
+//     the a-priori 1e-2 anchor tolerance infernix_image_rope_prod_test uses for this same dumped
+//     geometry. A change to img_mask.cpp, joint_layout.cpp or rope.cpp fails this suite, naming the
+//     row it moved on. The scatter-row gate is the one that matters most: the joint-sequence
+//     text-index defect this lane shipped with put the text rows on pad-token embeddings, and it was
+//     invisible precisely because nothing compared the map against the placement.
+//   * NOT compared against production: the projections, the timestep embedding, the modulation, the
+//     block, and the norm_out/proj_out tail. Those are the engine's CUDA legs -- run_block
+//     (dit_block.cpp) and run_image_job (image_pipeline.cu) -- which cannot execute in a host process.
+//     They are qualified on device against this same dump by
+//     infernix_image_toplevel_prod_cuda_test and infernix_image_pipeline_prod_cuda_test. The float32
+//     graph this file re-derives qualifies the UPSTREAM reference's self-consistency (the numbers every
+//     on-device gate in the lane is measured against), and it passes with the engine broken. It is
+//     stated this way rather than described as qualifying the forward.
 //
 // Needs the oracle .npy dump (INFERNIX_IMAGE_ORACLE = the dir holding tensors/,
 // tensors_toplevel_weights/, tensors_block_weights/). Skips (77) when absent.
 
+#include "models/qwen_image/img_mask.h"
+#include "models/qwen_image/joint_layout.h"
+#include "models/qwen_image/rope.h"
 #include "qwen_image_oracle_ref.h"
 
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace qo = qioracle;
+namespace qi = infernix::models::qwen_image;
 
 int main() {
     const char* root_env = std::getenv("INFERNIX_IMAGE_ORACLE");
@@ -168,6 +190,127 @@ int main() {
         qo::require(it == img_tokens, "image placement count mismatch");
     }
     check("block_in", block_in, F(T, "block_in.npy"), 2e-3);
+
+    // =============== PRODUCTION LEG: what the engine itself owns of this forward ==================
+    // The graph above is this file's naive-float32 re-derivation of the upstream top level; it passes
+    // with the engine broken. What the engine owns on the host -- the joint mask, the joint index map
+    // (repeats, the img_in scatter rows, the modulation split), and the rope table -- is called from
+    // production here and gated against the same dump and against the assembly above, so a change in
+    // src/models/qwen_image/img_mask.cpp, joint_layout.cpp or rope.cpp fails this suite. The production
+    // CUDA legs of this forward (the img_in/txt_in/time-embed projections, the block, the
+    // norm_out/proj_out tail) are run_block (dit_block.cpp) + run_image_job (image_pipeline.cu), which
+    // cannot execute in a host process; they are qualified on device against this same dump by
+    // infernix_image_toplevel_prod_cuda_test and infernix_image_pipeline_prod_cuda_test.
+    {
+        const qi::DitRopeAxes axes{{16, 56, 56}};
+
+        // (1) The DiT joint mask, from the production rule (base rows ++ target_slots ones), against
+        // the dumped in_img_mask. Exact: a 0/1 map has no tolerance to discuss.
+        const std::vector<std::uint8_t> base(in_mask.begin(), in_mask.begin() + text_prefix);
+        const std::vector<std::uint8_t> prod_mask =
+            qi::build_img_mask(base.data(), 1, static_cast<int>(text_prefix), static_cast<int>(slots));
+        {
+            std::size_t bad = 0, first = 0;
+            if (prod_mask.size() != vlm) { bad = 1; }
+            else {
+                for (std::size_t i = 0; i < vlm; ++i) {
+                    if ((prod_mask[i] ? 1 : 0) != (in_mask[i] ? 1 : 0)) { if (bad == 0) first = i; ++bad; }
+                }
+            }
+            std::printf("  %-16s mismatches=%zu of %zu  %s\n", "prod img_mask", bad, vlm,
+                        bad ? "FAIL" : "OK");
+            if (bad) {
+                std::printf("      first at base row %zu: production %d, dump %d\n", first,
+                            first < prod_mask.size() ? (prod_mask[first] ? 1 : 0) : -1,
+                            first < vlm ? (in_mask[first] ? 1 : 0) : -1);
+                ++failures;
+            }
+        }
+
+        // (2) The joint index map, from production, against the assembly the file just did by hand.
+        const std::vector<qi::ImageShape> shapes{qi::ImageShape{1, static_cast<long long>(H),
+                                                               static_cast<long long>(W)}};
+        const qi::JointLayout layout = qi::build_joint_layout(
+            axes, std::span<const std::uint8_t>(in_mask.data(), vlm),
+            std::span<const qi::ImageShape>(shapes));
+        {
+            int bad = 0;
+            if (layout.expanded_len != static_cast<long long>(S)) {
+                std::printf("  %-16s FAIL (production expanded_len %lld, the dump's S %zu)\n",
+                            "prod expanded", layout.expanded_len, S);
+                ++bad;
+            }
+            std::vector<long long> want_pad(S), want_scatter(S), want_target(S);
+            for (std::size_t s = 0; s < S; ++s) {
+                want_pad[s] = ipad[s] ? 1 : 0;
+                want_target[s] = tmask[s] ? 1 : 0;
+            }
+            {
+                std::size_t it = 0;
+                for (std::size_t s = 0; s < S; ++s) {
+                    want_scatter[s] = ipad[s] ? static_cast<long long>(it++) : -1LL;
+                }
+            }
+            const auto cmp_u8 = [&](const char* name, const std::vector<std::uint8_t>& got,
+                                    const std::vector<long long>& want) {
+                std::size_t diff = 0, first = 0;
+                if (got.size() != want.size()) { ++diff; }
+                else for (std::size_t i = 0; i < got.size(); ++i)
+                    if ((got[i] ? 1 : 0) != want[i]) { if (diff == 0) first = i; ++diff; }
+                std::printf("  %-16s mismatches=%zu of %zu  %s\n", name, diff, want.size(),
+                            diff ? "FAIL" : "OK");
+                if (diff) {
+                    std::printf("      first at %zu: local %lld, production %d\n", first, want[first],
+                        first < got.size() ? (got[first] ? 1 : 0) : -1);
+                    ++bad;
+                }
+            };
+            const auto cmp_i32 = [&](const char* name, const auto& got,
+                                     const std::vector<long long>& want) {
+                std::size_t diff = 0, first = 0;
+                if (got.size() != want.size()) { ++diff; }
+                else for (std::size_t i = 0; i < got.size(); ++i)
+                    if (static_cast<long long>(got[i]) != want[i]) { if (diff == 0) first = i; ++diff; }
+                std::printf("  %-16s mismatches=%zu of %zu  %s\n", name, diff, want.size(),
+                            diff ? "FAIL" : "OK");
+                if (diff) {
+                    std::printf("      first at %zu: local %lld, production %d\n", first, want[first],
+                        first < got.size() ? got[first] : 0);
+                    ++bad;
+                }
+            };
+            cmp_i32("prod repeats", layout.repeats,
+                    std::vector<long long>(repeats.begin(), repeats.end()));
+            cmp_u8("prod img_pad", layout.expanded_image_pad_mask, want_pad);
+            cmp_i32("prod scatter", layout.scatter_row, want_scatter);
+            cmp_u8("prod target", layout.target_token_mask, want_target);
+            // (3) The rope table the forward feeds the block: production's, against the dumped one.
+            // Tolerance 1e-2 is infernix_image_rope_prod_test's a-priori anchor for this same dumped
+            // geometry (8 text rows, an 8x8 grid), copied, not narrowed.
+            const std::vector<float> prod_rot =
+                qi::build_joint_rope(axes, static_cast<int>(text_prefix), static_cast<int>(H),
+                                     static_cast<int>(W));
+            const std::vector<float> dumped_rot = F(T, "block_rotary.npy");
+            if (prod_rot.size() != S * 128 || dumped_rot.size() != S * 128) {
+                std::printf("  %-16s FAIL (prod %zu, dumped %zu, expected %zu)\n", "prod rope",
+                            prod_rot.size(), dumped_rot.size(), S * 128);
+                ++bad;
+            } else {
+                double d_sq = 0.0, r_sq = 0.0;
+                for (std::size_t i = 0; i < prod_rot.size(); ++i) {
+                    const double dv = static_cast<double>(prod_rot[i]) - static_cast<double>(dumped_rot[i]);
+                    d_sq += dv * dv;
+                    r_sq += static_cast<double>(dumped_rot[i]) * static_cast<double>(dumped_rot[i]);
+                }
+                const double rel = std::sqrt(d_sq) / (std::sqrt(r_sq) + 1e-30);
+                std::printf("  %-16s rel=%.3e  tol=%.1e  %s\n", "prod rope", rel, 1e-2,
+                            (rel < 1e-2 && std::isfinite(rel)) ? "OK" : "FAIL");
+                if (!(rel < 1e-2 && std::isfinite(rel))) ++bad;
+            }
+            failures += bad;
+        }
+    }
+        // =============== END PRODUCTION LEG ========================================================
 
     // ---- the block (already independently qualified) ----
     std::vector<float> block_out;

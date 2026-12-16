@@ -1,30 +1,58 @@
-// CPU-only numeric oracle for one Qwen-Image-2.1 DiT block. It loads the authoritative block-0
-// forward reference (block_in -> block_out) and its FP32 weights, both produced by the upstream
-// diffusers QwenImage21Transformer2DModel in an isolated oracle venv, then re-derives the block in
-// naive float32 (double accumulation) and requires it to match block_out. It qualifies the whole
-// novel-block composition in one falsifiable unit: LayerNorm(affine=False) -> scale-only AdaLN with
-// the [scale_attn, gate_attn, scale_mlp, gate_mlp] chunk order and causal_condition row select ->
-// shared QKV -> per-head RMSNorm BEFORE RoPE -> 3-axis complex RoPE -> block-causal attention ->
-// gate.tanh() residual -> LayerNorm -> SwiGLU -> gate.tanh() residual.
+// Numeric oracle for one Qwen-Image-2.1 DiT block: the block's OWN INPUTS, taken from the PRODUCTION
+// host modules, plus a naive-float32 re-derivation of the block's math against the upstream reference.
+//
+// WHAT IS COMPARED, and what is NOT, stated because the two halves of this file certify different
+// things and a reader must not take the second for the first:
+//   * COMPARED AGAINST PRODUCTION (the "PRODUCTION LEG" in main(), host-callable code of
+//     infernix_qwen_image): the rotary table the block is rotated with, built by
+//     infernix::models::qwen_image::build_joint_rope (src/models/qwen_image/rope.cpp) on the artifact's
+//     declared rope axes, gated against the dumped [S,64] complex table; the per-token modulation and
+//     attention split, built by build_joint_layout (joint_layout.cpp), gated for exact equality against
+//     the dumped block_target_mask; and the streamed block's device byte model, image_block_bytes
+//     (image_device_need.h), gated for exact equality against the bytes the nine dumped roles occupy
+//     under the FP8 RowScale layout. A change to any of those three production files fails this suite.
+//   * NOT compared against production: the block forward itself. The engine's block is
+//     infernix::models::qwen_image::run_block (src/models/qwen_image/dit_block.cpp), which composes
+//     CUDA kernels and cannot run in a host process; it is qualified on device, against the same
+//     upstream dump, by infernix_image_block_prod_cuda_test (test_image_block_prod_cuda.cu), which
+//     links infernix_ops and infernix_image_ops. What this file's block body computes -- LayerNorm
+//     (affine=False) -> scale-only AdaLN with the [scale_attn, gate_attn, scale_mlp, gate_mlp] chunk
+//     order and causal_condition row select -> shared QKV -> per-head RMSNorm BEFORE RoPE -> 3-axis
+//     complex RoPE -> block-causal attention -> gate.tanh() residual -> LayerNorm -> SwiGLU ->
+//     gate.tanh() residual -- is this file's own naive-float32 (double-accumulator) re-derivation of
+//     the upstream diffusers QwenImage21Transformer2DModel, and its gate (rel_fro < 1e-3 against
+//     block_out.npy) qualifies the DERIVATION and the dump's internal consistency. It passes with the
+//     engine's block broken, and it is kept for that reason, not in spite of it: it is the check that
+//     the reference this lane is measured against is itself self-consistent, which every on-device
+//     gate in the lane is measured against.
 //
 // The reference is FP32 (the original checkpoint weights), so the FP8 route's quantization error is
 // deliberately kept out of this unit; FP8 RowScale decode is qualified separately by the load oracle.
 //
 // Reads $INFERNIX_IMAGE_ORACLE/tensors/*.npy and $INFERNIX_IMAGE_ORACLE/tensors_block_weights/*.npy.
 // Returns 77 (CTest skip) when the oracle data is absent, so CI without the dump is unaffected.
+// Host-only: no GPU, no artifact, no server.
+
+#include "models/qwen_image/image_device_need.h"
+#include "models/qwen_image/joint_layout.h"
+#include "models/qwen_image/rope.h"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+namespace qi = infernix::models::qwen_image;
 
 namespace {
 
@@ -280,6 +308,98 @@ int main() {
         require(w_nq.size() == head_dim && w_nk.size() == head_dim, "qk norm weight size");
         const std::size_t mlp = w_mlp_proj.size() / D;
         require(w_mlp_gate.size() == D * mlp && w_mlp_out.size() == mlp * D, "mlp weight size");
+
+        // ===================== PRODUCTION LEG: the block's own inputs ==============================
+        // The block's float math below is this file's re-derivation of the upstream FP32 reference;
+        // it says nothing about the engine. What the engine DOES own, on the host, is the two tables
+        // this block is fed and the byte model that prices its weights, so those three are called
+        // here from production and gated against the dump -- a change in src/models/qwen_image/rope.cpp,
+        // joint_layout.cpp or image_device_need.h fails this suite.
+        const std::size_t target_rows = S - prefix_len;
+        std::size_t grid = 0;
+        while (grid * grid < target_rows) ++grid;
+        require(grid * grid == target_rows, "the dumped target block is not a square latent grid");
+        const int grid_h = static_cast<int>(grid), grid_w = static_cast<int>(grid);
+        const std::vector<float> dumped_rot = rotary.floats();  // interleaved re,im; [S][64][2]
+
+        // (1) The rotary table the block rotates with: production build_joint_rope (rope.cpp) on the
+        // axes the artifact's "dit" component declares (the shipped {16,56,56}, written out as in
+        // test_image_rope_prod.cpp), against the dumped [S,64] complex table. Tolerance 1e-2 is the
+        // a-priori anchor tolerance test_image_rope_prod.cpp uses for this same dump, not narrowed.
+        const qi::DitRopeAxes axes{{16, 56, 56}};
+        const std::vector<float> prod_rot =
+            qi::build_joint_rope(axes, static_cast<int>(prefix_len), grid_h, grid_w);
+        require(prod_rot.size() == dumped_rot.size(),
+                "production rope table has a different length than the dump");
+        {
+            double d_sq = 0.0, r_sq = 0.0;
+            for (std::size_t i = 0; i < prod_rot.size(); ++i) {
+                const double dv = static_cast<double>(prod_rot[i]) - static_cast<double>(dumped_rot[i]);
+                d_sq += dv * dv;
+                r_sq += static_cast<double>(dumped_rot[i]) * static_cast<double>(dumped_rot[i]);
+            }
+            const double rel = std::sqrt(d_sq) / (std::sqrt(r_sq) + 1e-30);
+            std::cout << "PRODUCTION rope table (build_joint_rope) S=" << S << " H=" << grid_h
+                      << " W=" << grid_w
+                      << " rel_fro_err=" << rel << "\n";
+            require(rel < 1e-2, "the production rope table diverges from the dumped rotary");
+            require(std::isfinite(rel), "non-finite production rope table");
+        }
+
+        // (2) The per-token modulation/mask split the block reads: production build_joint_layout
+        // (joint_layout.cpp) for this text-prefix + one-target-block sequence, against the dumped
+        // block_target_mask. Exact, no tolerance: it is a 0/1 map.
+        {
+            std::vector<std::uint8_t> pad_base(prefix_len, 0);
+            pad_base.resize(prefix_len + target_rows / 4, 1); // the packed target slots
+            const std::vector<qi::ImageShape> shapes{qi::ImageShape{1, grid_h, grid_w}};
+            const qi::JointLayout layout = qi::build_joint_layout(
+                axes, std::span<const std::uint8_t>(pad_base), std::span<const qi::ImageShape>(shapes));
+            require(layout.expanded_len == static_cast<long long>(S),
+                    "the production joint layout is not this block's sequence length");
+            require(layout.target_token_mask.size() == S,
+                    "the production layout's target mask is not one entry per joint row");
+            std::size_t bad = 0, first = 0;
+            for (std::size_t s = 0; s < S; ++s) {
+                const int got = layout.target_token_mask[s] ? 1 : 0;
+                const int want = tmask[s] ? 1 : 0;
+                if (got != want) { if (bad == 0) first = s; ++bad; }
+            }
+            std::cout << "PRODUCTION target_token_mask (build_joint_layout) mismatches=" << bad
+                      << " of " << S << "\n";
+            if (bad != 0) {
+                std::cout << "  first at joint row " << first << ": production "
+                          << (layout.target_token_mask[first] ? 1 : 0) << ", dump "
+                          << (tmask[first] ? 1 : 0) << "\n";
+                require(false, "the production layout's modulation split diverges from the dumped target mask");
+            }
+        }
+
+        // (3) The streamed block's device byte model: production image_block_bytes (image_device_need.h)
+        // must equal the bytes the nine dumped roles really occupy under the FP8 RowScale rule the
+        // device holds them in -- [codes][one BF16 scale per row] for the seven linear roles, plus the
+        // two BF16 head norms. The shapes come from the REFERENCE checkpoint's own arrays, so this is a
+        // cross-check of the ledger's block term against the weights it prices, not a mirror of itself.
+        {
+            qi::DiTDims dims{};
+            dims.layers = 32;
+            dims.heads = static_cast<std::uint32_t>(heads);
+            dims.head_dim = static_cast<std::uint32_t>(head_dim);
+            dims.hidden = static_cast<std::uint32_t>(D);
+            dims.intermediate = static_cast<std::uint32_t>(mlp);
+            const std::uint64_t dumped_codes =
+                4ULL * D * D + 2ULL * mlp * D + 1ULL * D * mlp;
+            const std::uint64_t dumped_scales =
+                (4ULL * D + 2ULL * mlp + 1ULL * D) * 2ULL; // one BF16 scale per FP8 row
+            const std::uint64_t dumped_norms = 2ULL * head_dim * 2ULL; // q_norm + k_norm, BF16
+            const std::uint64_t dumped = dumped_codes + dumped_scales + dumped_norms;
+            const std::uint64_t prod = qi::image_block_bytes(dims);
+            std::cout << "PRODUCTION image_block_bytes = " << prod << ", dumped block roles = " << dumped
+                      << " (codes " << dumped_codes << " + scales " << dumped_scales
+                      << " + norms " << dumped_norms << ")\n";
+            require(prod == dumped, "the production block byte model diverges from the dumped weight shapes");
+        }
+        // =================== END PRODUCTION LEG ====================================================
 
         const std::vector<float> x_in = block_in.floats();
         const std::vector<float> mod = modulation.floats();
