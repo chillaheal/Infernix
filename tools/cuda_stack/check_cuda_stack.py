@@ -239,7 +239,11 @@ def merge_allowlist(kernels: dict[str, dict[str, int]],
         value stands. `update` raises a ceiling, it never lowers one;
       * a reviewed entry this binary does not name at all is a VANISHED entry, and vanishing is a
         decision a reviewer makes, not a side effect of which file was handed over: the caller
-        refuses it and writes nothing.
+        refuses it and writes nothing;
+      * a reviewed entry this binary DOES name keeps its line even when every counter is zero. The
+        zero is the review: a kernel reviewed at zero is the tree's promise that it never spills,
+        and dropping it on the way through `update` would leave the next regression unrecorded.
+        Only a kernel that was never reviewed and measures zero is left out.
     """
     vanished = sorted(name for name in allowed if name not in kernels)
     listed: dict[str, dict[str, int]] = {}
@@ -248,7 +252,7 @@ def merge_allowlist(kernels: dict[str, dict[str, int]],
         for key, limit in (allowed.get(name) or {}).items():
             if limit > ceiling.get(key, 0):
                 ceiling[key] = limit
-        if any(ceiling.get(key, 0) for key in KEYS):
+        if name in allowed or any(ceiling.get(key, 0) for key in KEYS):
             listed[name] = ceiling
     return listed, vanished
 
@@ -273,9 +277,15 @@ def main() -> int:
                   "after review.", file=sys.stderr)
             return 1
         args.allowlist.write_text(format_allowlist(listed), encoding="utf-8")
+        # Counted, not asserted: the old line printed `len(allowed)` "preserved" for a list that
+        # could hold fewer. A write that lost a reviewed entry is a failed update, so it exits 1.
+        lost = sorted(set(allowed) - set(listed))
+        for name in lost:
+            print(f"{name}: reviewed entry did not survive the write", file=sys.stderr)
         print(f"{len(listed)} of {len(kernels)} kernels use stack or local memory; wrote "
-              f"{args.allowlist} ({len(allowed)} reviewed entries preserved)")
-        return 0
+              f"{args.allowlist} ({len(allowed) - len(lost)} of {len(allowed)} reviewed entries "
+              f"carried, {len(lost)} lost)")
+        return 1 if lost else 0
     failures = check(kernels, allowed)
     for failure in failures:
         print(failure, file=sys.stderr)
