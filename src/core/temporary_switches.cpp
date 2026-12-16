@@ -92,6 +92,41 @@ constexpr Registration kSwitches[] = {
     // Diagnostic (2026-10-29): =<MB/s>; the artifact read queues (core/direct_read_queue.cpp) hold each finished read
     // until a device of that rate would have delivered it, to measure the SSD tier on a slower drive. Same bits.
     {"INFERNIX_TMP_SSD_MBPS", Scope::All, Kind::Value},
+
+    // The registrations below are the port's own debt, paid here: every one of these names is READ in this
+    // tree (the reader is named beside it) and was left out of the registry when the port was cut, so the
+    // first read of it reaches index_of()'s std::logic_error -- a throw escaping a noexcept reader is
+    // std::terminate. Each row is the donor's registration (b42fd2a07) with its measurement comment, restored;
+    // no new call site is wired by this change, and the arms' reachability is the shipped tree's.
+    // Flash-Next: each block's attention-half inject folded into the MLP half's fused mixer reads
+    // (ops::hyper_connection_inject_mix; models/qwen4_exp/execution/forward.cpp; candidates sec. 7.3 D6).
+    // Same bits.
+    {"INFERNIX_TMP_HC_INJECT_FOLD", Scope::Qwen4, Kind::Flag},
+    // =<file>: the offloaded-expert models' startup link and CPU expert team rates (Flash-Next's, and the
+    // Qwen3.5-122B-A10B's through runtime/expert_offload) are checked against the last good ones saved in
+    // that file; a reading below 0.85 of the saved rate is measured again, and the saved rate kept when
+    // that is low too (core/machine_calibration.h; candidates sec. 7.3 D11). Same bits. Read in
+    // core/machine_calibration.cpp; the donor's four call sites are not ported, so the reader runs only
+    // when its own entry is called.
+    {"INFERNIX_TMP_MACHINE_CALIBRATION", Scope::All, Kind::Value},
+    // Flash-Next QSA layers: the output gate applied in the attention's split merge instead of a separate
+    // sigmoid_mul launch (ops/qsa/qsa.cu merge_kernel; candidates sec. 7.3 D7). Same bits.
+    {"INFERNIX_TMP_QSA_GATE_MERGE", Scope::Qwen4, Kind::Flag},
+    // Flash-Next eager prefill chunks: the shared expert on its side stream beside the routed experts,
+    // as in decode (models/qwen4_exp/execution/forward.cpp; candidates W18). Same bits.
+    {"INFERNIX_TMP_SHARED_SIDE_PREFILL", Scope::Qwen4, Kind::Flag},
+    // Flash-Next QSA layers: the [13952,2560] group projection (Q8 Dense8, MXFP8 FP4-Local) writes its query,
+    // gate, key, value and index parts directly, without the [13952,T] result and its split_rows copy
+    // (ops::linear_qsa_group; models/qwen4_exp/execution/forward.cpp; candidates sec. 7 D7). Same bits.
+    {"INFERNIX_TMP_QSA_GROUP_DIRECT", Scope::Qwen4, Kind::Flag},
+    // f16-accumulate-prefill on Q8 (Dense8): past 8,192 tokens only the problems measured faster take the route
+    // (ops/linear/q8/q8_f16acc.cu q8_f16acc_admits). That reader is noexcept, which is why this row is the
+    // urgent one: an unregistered name makes it throw out of a noexcept function, and the server aborts with
+    // no diagnostic. The route is unreachable today (FastPath::F16AccumulatePrefill is qualified for the Fp8Row
+    // and Mxfp8 dense kernels only, models/qwen4/program/fast_paths.cpp, whose own comment keeps the
+    // 1.6-1.9 % adverse measurement that removed Q8 from it), so the trap is armed and not fired; it fires
+    // the first time the route is qualified, A/B'd, or reached by tools/ablate.
+    {"INFERNIX_TMP_Q8_F16ACC_ADMIT", Scope::Qwen4, Kind::Flag},
 };
 constexpr std::size_t kCount = std::size(kSwitches);
 

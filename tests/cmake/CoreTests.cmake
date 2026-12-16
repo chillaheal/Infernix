@@ -53,7 +53,8 @@ set_tests_properties(infernix_device_sync_empty_test PROPERTIES
 
 # INFERNIX_TMP_CONTINUING_PROMPT is parsed where every start lists the switches (temporary_switches::describe): a
 # malformed value fails there, a fraction in (0, 1] is read as given, unset is 0.
-infernix_add_test(infernix_temporary_switches_test SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_temporary_switches.cpp"
+infernix_add_test(infernix_temporary_switches_test NEEDS_SOURCE_DIR
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_temporary_switches.cpp"
   LIBRARIES infernix_core ARGS 0.25)
 set_tests_properties(infernix_temporary_switches_test PROPERTIES ENVIRONMENT "INFERNIX_TMP_CONTINUING_PROMPT=0.25")
 add_test(NAME infernix_temporary_switches_unset_test COMMAND infernix_temporary_switches_test 0)
