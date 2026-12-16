@@ -17,7 +17,7 @@
 // Tolerance (a-priori, never narrowed to pass): 2e-2 on rel-Frobenius. The BF16 storage floor is
 // ~4e-3; a border/padding defect shifts entire rows (O(1)).
 //
-// No oracle data required. Returns 2 (runnable) with no CUDA device.
+// No oracle data required. Skips (77) with no CUDA device.
 
 #include "infernix/ops/vae_decoder.h"
 
@@ -281,7 +281,8 @@ int main() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_vae_encode_ops_test needs a free card, so it skips.\n");
+        return 77;
     }
     g_all_pass = run_conv2d_s2(4, 8, 16, 16, 1, "s2_c4n8", 0) && g_all_pass;
     g_all_pass = run_conv2d_s2(96, 96, 64, 64, 2, "s2_c96", 0) && g_all_pass;

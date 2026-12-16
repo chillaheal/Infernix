@@ -11,7 +11,7 @@
 // license (or refuse) max(reference_encode_peak, job_peak), item 8 of
 // docs/research/2026-11-29-image-lane-open-defects.md, printed per supported edit configuration.
 //
-// Skips (77) without INFERNIX_TEST_ARTIFACT or when the artifact is absent; returns 2 with no CUDA
+// Skips (77) without INFERNIX_TEST_ARTIFACT or when the artifact is absent; skips (77) with no CUDA
 // device. It runs the real pipeline on the real GPU, so it must not overlap a live serve.
 
 #include "artifact/binder.h"
@@ -137,7 +137,8 @@ int main() {
         }
         if (cudaSetDevice(0) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) {
             std::cout << "no CUDA device; the qualification is runnable\n";
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_image_need_ledger_real_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         Reader        reader(path);

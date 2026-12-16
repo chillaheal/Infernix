@@ -32,7 +32,7 @@
 // FP32 reference) for the production-acceptance number.
 //
 // Reads $INFERNIX_IMAGE_ORACLE/tensors_vae/*.npy and .../tensors_vae_weights/*.npy. Returns 77 (CTest
-// skip) when the oracle data is absent; returns 2 (runnable) when no CUDA device is present.
+// skip) when the oracle data is absent; skips (77) when no CUDA device is present.
 
 #include "infernix/ops/linear.h"
 #include "infernix/ops/add_bias.h"
@@ -408,7 +408,8 @@ int run() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_vae_prod_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     // ---- Device forward through the production ops ----

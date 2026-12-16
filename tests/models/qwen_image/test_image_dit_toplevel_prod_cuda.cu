@@ -21,7 +21,7 @@
 // .npy (reported) so a single blackout run localizes a divergent op.
 //
 // Reads $INFERNIX_IMAGE_ORACLE/tensors/*.npy and .../tensors_toplevel_weights/*.npy.
-// Returns 77 (CTest skip) when the oracle data is absent; returns 2 (runnable) when no CUDA device.
+// Returns 77 (CTest skip) when the oracle data is absent; skips (77) when no CUDA device.
 
 #include "infernix/ops/linear.h"
 #include "infernix/ops/layer_norm.h"
@@ -224,7 +224,8 @@ int run() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_toplevel_prod_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     // ---- device weights ----

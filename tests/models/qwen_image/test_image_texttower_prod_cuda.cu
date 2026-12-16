@@ -34,7 +34,7 @@
 //
 // Reads $INFERNIX_IMAGE_ORACLE/tensors_text_tower/*.npy (pre_norm_hidden, input_ids) and
 // .../tensors_text_tower_weights/*.npy (inputs_embeds [S,4096] + 36 x 11 weights).
-// Returns 77 (CTest skip) when the oracle data is absent; returns 2 (runnable) when no CUDA device.
+// Returns 77 (CTest skip) when the oracle data is absent; skips (77) when no CUDA device.
 
 #include "infernix/ops/linear.h"
 #include "infernix/ops/rmsnorm.h"
@@ -336,7 +336,8 @@ int run() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_texttower_prod_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     // inv_freq[i] = theta^(-2i/128), i in [0,64); positions = arange(S)

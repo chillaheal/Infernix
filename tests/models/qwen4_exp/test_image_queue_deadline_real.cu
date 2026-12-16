@@ -10,7 +10,7 @@
 //      request that cannot be admitted still expires at its deadline. Without this second half, D1 could
 //      be satisfied by a queue that never expires.
 //
-// Needs INFERNIX_QWEN4_ARTIFACT ([INFERNIX_QWEN4_NGRAM]); skips (77) without it; returns 2 with no CUDA
+// Needs INFERNIX_QWEN4_ARTIFACT ([INFERNIX_QWEN4_NGRAM]); skips (77) without it; skips (77) with no CUDA
 // device. A .cu for the cudaStream_t cast. Run under the blackout (server stopped).
 //
 //   INFERNIX_QWEN4_ARTIFACT=part1.infernix [INFERNIX_QWEN4_NGRAM=..ngram] \
@@ -168,7 +168,8 @@ int main() {
     int dev_count = 0;
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_qwen4_exp_image_queue_deadline_real_test needs a free card, so it skips.\n");
+        return 77;
     }
     try {
         auto source = infernix::open_vram_budget_source(0);

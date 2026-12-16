@@ -22,7 +22,7 @@
 // Reads $INFERNIX_IMAGE_ORACLE/{tensors_toplevel_weights,tensors_full_depth_weights}/*.npy for the
 // model weights and $INFERNIX_IMAGE_ORACLE_PIPELINE (default <oracle>/tensors_pipeline) for the
 // prompt/seed/geometry references. Needs both INFERNIX_QWEN4_ARTIFACT (the LLM to yield from) and
-// INFERNIX_IMAGE_ORACLE. Skips (77) without them; returns 2 with no CUDA device.
+// INFERNIX_IMAGE_ORACLE. Skips (77) without them; skips (77) with no CUDA device.
 //
 //   INFERNIX_QWEN4_ARTIFACT=part1.infernix [INFERNIX_QWEN4_NGRAM=..ngram] \
 //   INFERNIX_IMAGE_ORACLE=.../oracle [INFERNIX_IMAGE_ORACLE_PIPELINE=.../tensors_pipeline] \
@@ -229,7 +229,8 @@ int main() {
         int dev_count = 0;
         if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
             std::printf("NO_CUDA_DEVICE\n");
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_qwen4_exp_image_interlude_dit_real_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         // ---- reference + weight dirs ----

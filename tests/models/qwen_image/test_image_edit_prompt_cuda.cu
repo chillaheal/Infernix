@@ -38,7 +38,7 @@
 // the identity -- which is the certified t2i route's regression, without a second fixture.
 //
 // Skips (77) without INFERNIX_TEST_ARTIFACT or INFERNIX_IMAGE_ORACLE, or when either is absent;
-// returns 2 with no CUDA device. Runs on the real GPU: it must not overlap a live serve.
+// skips (77) with no CUDA device. Runs on the real GPU: it must not overlap a live serve.
 
 #include "artifact/binder.h"
 #include "artifact/reader.h"
@@ -191,7 +191,8 @@ int main() {
     }
     if (cudaSetDevice(0) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) {
         std::cout << "no CUDA device; the conditioned tower qualification is runnable\n";
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_edit_prompt_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
     const std::string dir         = qo::join(oracle_path, "tensors_edit_text_tower");
     const std::string vision_dir  = qo::join(oracle_path, "tensors_edit_vision");

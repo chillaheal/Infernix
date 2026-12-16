@@ -68,7 +68,8 @@ int main() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_gemm_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     float *dx = nullptr, *dw = nullptr, *dc = nullptr;

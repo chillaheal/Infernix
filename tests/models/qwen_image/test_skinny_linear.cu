@@ -199,7 +199,8 @@ int main() {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
         std::printf("NO CUDA DEVICE\n");
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_skinny_linear_test needs a free card, so it skips.\n");
+        return 77;
     }
     cudaSetDevice(0);
     cudaDeviceProp prop;

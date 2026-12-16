@@ -15,7 +15,7 @@
 // the packed latents for BOTH dumps. This matches the VAE-decoder production precedent: a ~125-op
 // deep BF16 device chain vs FP32, whose measured error sits at O(1e-3..1e-2); a real op/layout
 // defect is O(0.1..10). Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_REF_ENCODE_ORACLE;
-// returns 2 (runnable) with no CUDA device.
+// skips (77) with no CUDA device.
 
 #include "artifact/reader.h"
 #include "models/qwen_image/image_pipeline.h"
@@ -101,7 +101,8 @@ int main() {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::printf("IMAGE_VAE_ENCODE_PROD_TEST: no CUDA device\n");
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_vae_encode_prod_cuda_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     const double tol = 5e-2;  // a-priori, never narrowed

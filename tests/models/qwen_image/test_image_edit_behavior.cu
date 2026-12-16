@@ -43,7 +43,7 @@
 //
 // Skips (77) without INFERNIX_TEST_ARTIFACT or INFERNIX_QWENVL_PROCESSOR, or when either is absent, and
 // skips (77) BEFORE any CUDA call whenever an infernix-serve.exe process holds the card (the shared serve
-// probe, tests/models/qwen_image/serve_probe.h); returns 2 with no CUDA device. Its entry's name carries
+// probe, tests/models/qwen_image/serve_probe.h); skips (77) with no CUDA device. Its entry's name carries
 // no "_real", so the suite enforces standing aside beside a live serve itself rather than leaning on the
 // RUN_SERIAL and "gpu;real" label that tests/CMakeLists.txt:21-26 grants only to a "_real" name.
 
@@ -419,7 +419,8 @@ int main() {
         }
         if (cudaSetDevice(0) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) {
             std::cout << "no CUDA device; the behavioural edit gate is runnable\n";
-            return 2;
+            std::printf("SKIP: no CUDA device; infernix_image_edit_behavior_test needs a free card, so it skips.\n");
+            return 77;
         }
 
         Reader reader(artifact_path);

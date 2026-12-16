@@ -40,7 +40,7 @@
 //
 // The #17 ledger is gated at 0 image-owned device bytes before and after each call (tower Buffers
 // fully released). Skips (77) without INFERNIX_TEST_ARTIFACT / INFERNIX_QWENVL_PROCESSOR /
-// INFERNIX_IMAGE_ORACLE; returns 2 (runnable) with no CUDA device.
+// INFERNIX_IMAGE_ORACLE; skips (77) with no CUDA device.
 
 #include "infernix/image/text_tower.h"
 
@@ -346,7 +346,8 @@ int run() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_tower_provider_real_test needs a free card, so it skips.\n");
+        return 77;
     }
 
     const std::string oracle(ora_env);

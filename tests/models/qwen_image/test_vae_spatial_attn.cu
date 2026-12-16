@@ -19,7 +19,7 @@
 // BF16 output storage floor against the FP64 oracle is ~4e-3; a real online-softmax defect (missing
 // rescale, tile misalignment, barrier race) is O(0.1..1), orders above the bound.
 //
-// No oracle data required. Returns 2 (runnable) with no CUDA device.
+// No oracle data required. Skips (77) with no CUDA device.
 
 #include "infernix/ops/vae_decoder.h"
 
@@ -258,7 +258,8 @@ int main() {
     if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count == 0) {
         std::printf("NO_CUDA_DEVICE\n");
         std::fflush(stdout);
-        return 2;
+        std::printf("SKIP: no CUDA device; infernix_image_vae_spatial_attn_test needs a free card, so it skips.\n");
+        return 77;
     }
     // Small exhaustive cases: tile tail (N<256 and N>256), C<blockDim, strided C, residual.
     g_all_pass = run_case(32, 64, true, 1, "attn_c32n64") && g_all_pass;
