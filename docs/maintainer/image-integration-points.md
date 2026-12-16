@@ -36,7 +36,7 @@ files, `18 kravda av inventariet, alla narvarande` on manifest 2's side and `13`
 Measured on today's tree (2026-12-16, same three manifests, `--offline`, `--ours b42fd2a07d...`, the
 copy-set arm ON): the run is **exit 1**, not 0 - the copy-set control itself is green (`copy set : 206
 file(s), 13 kravda av inventariet, alla narvarande`, and `0 kravda` on the other side, log
-`.agent/upstream-check/t17f4-gate-final-copyset.log`, 53,740 lines), and the exit comes from the 902
+`.agent/upstream-check/t17f4-gate-final-copyset.log`, 53,775 lines), and the exit comes from the 902
 delivered anchor reds below. Expect exit 0 from the copy-set arm only as its own verdict, never from
 this run.
 
@@ -52,10 +52,16 @@ manifest 3 **458 rows** / `checked 667 anchors`, and the counters `MISSING fork-
 missing=0 unexpected=0`. That is the record of the state THIS task started from; the same command on
 the tree as it now stands (2026-12-16, after the tool fixes, the tokenizer re-point below and the
 `docs/serving.md` image section) prints, in
-`.agent/upstream-check/t17f4-gate-final-3manifest.log` (53,744 lines, exit 1, `VERDICT: FAIL`, same
+`.agent/upstream-check/t17f4-gate-final-3manifest.log` (53,779 lines, exit 1, `VERDICT: FAIL`, same
 rows/anchors 66/108, 1395/4798, 458/667): `MISSING fork-leg 588`, `MISSING fork-owns 295`,
-`MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`, `PASS 979`, `SKIP 3`. The three
-movements are each attributed, and none of them is an opening:
+`MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`, `PASS 978`, `SKIP 3`, `PASS exempt 61`;
+the strict copy-set variant of the same command, same tree, is exit 1 with 53,775 log lines and the same
+counters (`t17f4-gate-final-copyset.log`). `PASS 978` equals the baseline's 978 by net, and the net is
+three movements: +1 (the `docs/serving.md` row below), -1 (a parallel agent's uncommitted lane text in
+`CMakeLists.txt`, which took that row from PASS to the red lane gate `8 line(s) carry a lane token,
+manifest says 3` - not this task's edit, not closed here, and the reason a delivered-state pin is a
+dated fact and not a constant), and 0 from the tokenizer re-point (the old path's PASS and the new
+path's PASS cancel). The three movements are each attributed, and none of them is an opening:
 `MISSING fork-owns 298 -> 295` and `PASS 978 -> 979` are the `docs/serving.md` row, whose anchors
 `true_cfg_scale`, `b64_json` and `image_vram_insufficient` were red because the port's serving document
 carried no image surface at all, and which now prints `PASS fork-owns docs/serving.md hunks=74

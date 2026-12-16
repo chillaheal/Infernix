@@ -46,8 +46,9 @@ manifests are audited as one run:
 
 All nine figures above are measured 2026-12-16 in this tree: the three file sizes are `len()` of the
 file's lines, the row and anchor columns are the gate's own `rows :` / `checked N anchors` lines in
-`.agent/upstream-check/t17f4-gate-final-3manifest.log` (the sanctioned command below, exit 1, 53,744
-log lines), and manifest 3's composition is counted per section heading in the file (206 + 248 + 2 + 2).
+`.agent/upstream-check/t17f4-gate-final-3manifest.log` (the sanctioned command below, exit 1, 53,779
+log lines; the strict copy-set variant of the same command is exit 1 with 53,775 lines,
+`t17f4-gate-final-copyset.log`), and manifest 3's composition is counted per section heading in the file (206 + 248 + 2 + 2).
 The figures this table carried before (2065 / 19782 / 5260 lines, 1394 rows, 4789 anchors) were a
 2026-12-14/15 vintage: manifest 2 has grown by one row, and the row counts, anchors and sizes move with
 every manifest edit, so a table like this one is only ever true on the day it is measured.
