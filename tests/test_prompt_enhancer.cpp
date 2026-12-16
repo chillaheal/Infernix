@@ -91,7 +91,18 @@ int test_accepts_a_well_formed_edit_answer() {
                       "ratio_follow carries the canvas");
     failures += check(answer.thinking == "the picture is a landscape under a grey sky",
                       "the thinking block travels with the answer");
-    failures += check(answer.new_tokens == 0, "an answer that names no token count says so with 0");
+    // A bare `new_tokens == 0` cannot fail: the field defaults to 0, the answer above names no count, and
+    // a validator that never read the field at all answered the same 0. The 0 is only a statement about
+    // an absent field next to a count that IS read, so the same check hands the validator an answer that
+    // names one and requires that number back.
+    Json counted    = good_answer();
+    counted["new_tokens"] = 4213;
+    const auto with_count = validate_enhancer_answer(counted, 2);
+    failures += check(answer.new_tokens == 0 && with_count.new_tokens == 4213,
+                      "an answer that names no token count says so with 0, and one that names a count "
+                      "comes back with that number (got " +
+                          std::to_string(answer.new_tokens) + " and " +
+                          std::to_string(with_count.new_tokens) + ")");
 
     // Whitespace padding is the same answer.
     Json padded = good_answer();

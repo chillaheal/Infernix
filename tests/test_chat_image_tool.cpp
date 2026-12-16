@@ -146,19 +146,23 @@ void test_injection() {
           "the hidden tool carries a parseable input schema with a required prompt");
     // The schema is the only place the model reads its limits, so the family's numbers belong in its
     // text: a model that learns the ceiling only from a 400 spends a round per guess to find it, which
-    // is the five wasted rounds the refusal was measured costing. Both figures are taken from the
-    // contract the tool was built with, so a schema that stopped reading the family fails here.
-    const std::string ceiling  = std::to_string(qwen_constants().joint_max_tokens);
-    const std::string counting = "(W/" + std::to_string(qwen_constants().spatial_downscale) +
-                                 ")x(H/" + std::to_string(qwen_constants().spatial_downscale) + ")";
-    check(definition.input_schema_json.find(ceiling) != std::string::npos &&
-              definition.input_schema_json.find(counting) != std::string::npos,
+    // is the five wasted rounds the refusal was measured costing. The three figures below are the SHIPPED
+    // family's, written as literals. Read back out of FamilyConstants they were the same strings the tool
+    // itself substitutes (plugins/image/serve/chat_image_tool.cpp's write_family_number feeding
+    // std::to_string(constants.joint_max_tokens) into %JOINT_CEILING%), which made these two checks true
+    // for every family and left them unable to fail; as literals, with the words around each number fixed
+    // so a longer number cannot match, they gate what the model is actually told. A schema that drops the
+    // clause, truncates a figure, or advertises a family this process does not serve is refused here.
+    const std::string ceiling  = "20480";         // FamilyConstants::joint_max_tokens
+    const std::string counting = "(W/16)x(H/16)"; // spatial_downscale, one factor per side
+    const std::string ref_cap  = "(up to 4)";     // FamilyConstants::maximum_references
+    check(definition.input_schema_json.find("at most " + ceiling + " tokens") != std::string::npos &&
+              definition.input_schema_json.find("the canvas costs " + counting + " of them") !=
+                  std::string::npos,
           "the schema states the ceiling the canvas and the words share and how a canvas is counted");
     // The reference cap is the schema's other number, and the parser enforces it on the chat arguments
     // exactly as it does on the route's: a model told "up to N" must be told the N the route holds to.
-    check(definition.input_schema_json.find(
-              "(up to " + std::to_string(qwen_constants().maximum_references) + ")") !=
-              std::string::npos,
+    check(definition.input_schema_json.find(ref_cap) != std::string::npos,
           "the schema states the reference cap the parser enforces on the image argument");
 
     GenerationRequest disabled;
@@ -306,7 +310,15 @@ void test_cap_and_bad_arguments() {
         0, observer_of(generator));
     check(rejected_size.executed == 0 && generator.calls == 0,
           "an argument set the images contract refuses never reaches the pipeline");
-    check(tool_result_text(bad_size, 1).find("error") != std::string::npos,
+    // A tool error result is json_error_result's `{"error":code,"message":...}` (chat_image_tool.cpp:96),
+    // so the substring "error" sat in that string before the round ran: this check passed for every code
+    // the parser might answer with, including none. The claim is that the model can CORRECT the ask, which
+    // is the code the images parser chose for a size with no 'x', the shape it names, and the flag that
+    // marks the turn as an error so the model may retry.
+    const std::string size_result = tool_result_text(bad_size, 1);
+    check(size_result.find("image_size_invalid") != std::string::npos &&
+              size_result.find("<width>x<height>") != std::string::npos &&
+              bad_size.messages.size() == 2U && bad_size.messages[1].tool_result_is_error,
           "and comes back as an error result the model can correct");
 }
 

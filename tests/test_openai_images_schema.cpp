@@ -229,13 +229,18 @@ int test_steps() {
         parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", 8}});
     failures += check(few.steps == 8, "explicit steps captured");
 
+    // The two boundary asks are written as the shipped family's own literals, not read back out of the
+    // contract the parser compares against. `parse({steps: X}).steps == X` for X taken from that contract
+    // is true by construction for any X the parser accepts, and stays true when the accepted range moves:
+    // it proved only that the field is copied. Naming 2 and 100 makes the pair the boundary claim it
+    // names -- a parser whose floor moved to 3, or whose ceiling moved to 101, throws here.
     const OpenAIImagesRequest floor =
-        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", qwen_constants().minimum_steps}});
-    failures += check(floor.steps == qwen_constants().minimum_steps, "minimum steps accepted");
+        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", 2}});
+    failures += check(floor.steps == 2, "the family's step floor of 2 is admitted and captured");
 
     const OpenAIImagesRequest ceil =
-        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", qwen_constants().maximum_steps}});
-    failures += check(ceil.steps == qwen_constants().maximum_steps, "maximum steps accepted");
+        parse(Json{{"model", "qwen-image"}, {"prompt", "x"}, {"steps", 100}});
+    failures += check(ceil.steps == 100, "the family's step ceiling of 100 is admitted and captured");
 
     // The schedule divides by (steps - 1), so a single step is rejected before it reaches the pipeline.
     const ApiError one =
@@ -417,12 +422,15 @@ int test_true_cfg_fields() {
     failures += check(steered.true_cfg_scale == 3.5 && steered.negative_prompt == "blurry",
                       "true_cfg_scale + negative_prompt parsed");
 
+    // The same shape as the step pair: the top of the range is named as the shipped family's 20.0, so
+    // this is the inclusive-boundary claim and not a tautology about a field the parser copies. A parser
+    // that read the comparison as a strict `<` refused this ask.
     const OpenAIImagesRequest boundary = parse(Json{{"model", "qwen-image"},
                                                     {"prompt", "x"},
-                                                    {"true_cfg_scale", qwen_constants().maximum_cfg_scale},
+                                                    {"true_cfg_scale", 20.0},
                                                     {"negative_prompt", "b"}});
-    failures += check(boundary.true_cfg_scale == qwen_constants().maximum_cfg_scale,
-                      "the top of the CFG range is accepted");
+    failures += check(boundary.true_cfg_scale == 20.0,
+                      "the top of the CFG range, 20.0, is accepted and captured");
 
     // Steering without something to steer away from would silently mean "no steering".
     const ApiError no_negative = api_error([&] {

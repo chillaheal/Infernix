@@ -214,17 +214,26 @@ int test_job_progress_rides_the_record() {
     store.put(value);
     const auto record = store.get("img-progress");
     failures += check(record->progress != nullptr && record->progress->percent.load() == 25,
-                      "the stored record did not carry the job's live progress state");
+                      "the stored record carries the job's live progress state");
     value.progress->percent = 50;  // the job thread writes through the same shared state
     failures += check(record->progress->percent.load() == 50,
-                      "the stored progress was a copy, not the job's shared state");
+                      "the stored progress is the job's shared state, not a copy of it");
 
     ImageJobProgress progress;
     const long long first = progress.last_progress.load();
-    failures += check(progress.percent.load() == -1, "fresh progress did not start unknown");
-    failures += check(progress.advance(70), "advance failed a job the watchdog never flagged");
-    failures += check(progress.percent.load() == 70 && progress.last_progress.load() >= first,
-                      "advance did not record the step and its time");
+    failures += check(progress.percent.load() == -1, "a fresh progress starts unknown");
+    // The stamp the step is given, not the clock's own reading: `>= first` is satisfied by EQUALITY, so
+    // an advance() that never wrote last_progress at all kept the suite green and the watchdog measuring
+    // a stamp from construction -- a job that stopped reporting looked wedged only after its own lifetime
+    // had passed. A named stamp compared for equality is the assertion that can fail.
+    const long long stamp = first + 1234567LL;
+    failures += check(progress.advance(70, stamp),
+                      "advance accepted a step the watchdog never flagged");
+    failures += check(progress.percent.load() == 70 && progress.last_progress.load() == stamp,
+                      "advance recorded the step and the time it was given (percent " +
+                          std::to_string(progress.percent.load()) + ", stamp " +
+                          std::to_string(progress.last_progress.load()) + " vs " +
+                          std::to_string(stamp) + ", constructed at " + std::to_string(first) + ")");
     progress.stalled = true;
     failures += check(!progress.advance(72), "advance accepted a step past the stall flag");
     return failures;

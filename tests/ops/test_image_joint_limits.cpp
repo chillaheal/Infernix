@@ -20,6 +20,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -211,9 +212,24 @@ int main() {
     check(static_cast<std::int32_t>(family.joint_max_tokens) == kCeiling,
           "the shipped family's contract carries the ops' ceiling");
     const std::string ceiling = std::to_string(family.joint_max_tokens);
-    check(infernix::serve::make_chat_image_tool_definition(family).input_schema_json.find(ceiling) !=
-              std::string::npos,
-          "the tool schema the model reads names the shared ceiling");
+    // The schema carries the ceiling inside a sentence the model reads, so a substring test is not an
+    // equality: "20480" is found inside "204800", inside "120480", and inside any prose that merely
+    // mentions the figure. The digits are read OUT of the clause they sit in and compared for equality
+    // with the ops' own constant -- a schema that advertises a ceiling the ops would refuse above, one
+    // that drops the clause, or one that moves the number into other words all fail here.
+    const std::string schema =
+        infernix::serve::make_chat_image_tool_definition(family).input_schema_json;
+    constexpr std::string_view kLead = "attention sequence of at most ";
+    constexpr std::string_view kTail = " tokens";
+    const std::size_t lead = schema.find(kLead);
+    const std::size_t tail =
+        lead == std::string::npos ? std::string::npos : schema.find(kTail, lead + kLead.size());
+    const std::string advertised =
+        tail == std::string::npos ? std::string() : schema.substr(lead + kLead.size(),
+                                                                  tail - lead - kLead.size());
+    check(advertised == std::to_string(kCeiling),
+          "the tool schema the model reads names the shared ceiling: it advertises \"" + advertised +
+              "\", the ops' ceiling is " + std::to_string(kCeiling));
     const std::string capabilities = infernix::serve::make_capabilities_json(
         infernix::serve::ServeOptions{}, "chat-model",
         infernix::serve::ImageModule::capabilities_from(infernix::serve::ServeOptions{}, "image-model",

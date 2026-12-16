@@ -44,8 +44,12 @@ std::vector<std::uint8_t> gradient(std::uint32_t w, std::uint32_t h) {
 [[nodiscard]] std::size_t stored_floor(std::uint32_t w, std::uint32_t h) {
     const std::size_t raw     = static_cast<std::size_t>(h) * (1U + 4ULL * w);
     const std::size_t blocks  = (raw + 65534U) / 65535U; // at least one, even for an empty raw
+    // The IEND chunk is 4 (length) + 4 (type) + 4 (CRC) = 12 bytes and carries no data; the adler32
+    // that closes the zlib stream is its own 4 bytes. The line read 4 + 4 + 12 for IEND, which counted
+    // the chunk 4 bytes too big -- harmless while every user of this figure was an upper bound, and the
+    // first thing the exact stored-path assertion below exposes.
     return 8U + 4U + 4U + 13U + 4U /* sig + IHDR */ + 4U + 4U + 4U /* IDAT framing */ +
-           2U + 5U * blocks + raw + 4U + 4U + 12U /* IEND */;
+           2U + 5U * blocks + raw + 4U /* zlib Adler-32 */ + 4U + 4U + 4U /* IEND */;
 }
 
 std::vector<std::uint8_t> noise(std::uint32_t w, std::uint32_t h) {
@@ -108,7 +112,14 @@ void round_trip(std::uint32_t w, std::uint32_t h, const std::string& tag) {
         check(size <= stored_floor(w, h), tag + ": the tiny image is no larger than stored");
     }
 #else
-    (void)size;
+    // No zlib on this build: every image the encoder writes takes the stored path, whose size the
+    // formula above states exactly (2 zlib header bytes, one 5-byte header per <=64 KiB block, the
+    // filtered scanlines, the 4-byte Adler-32, and the chunk framing). Equality is the assertion: a
+    // build that padded the stream, wrote the adler twice, or dropped the block header is a build
+    // whose pictures a client cannot read, and "> 8" would let all three through.
+    check(size == stored_floor(w, h),
+          tag + ": without zlib the encoder ships exactly the stored-block size (" +
+              std::to_string(size) + " vs " + std::to_string(stored_floor(w, h)) + ")");
 #endif
 }
 
