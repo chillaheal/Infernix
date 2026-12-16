@@ -105,6 +105,17 @@ A `seam` row additionally carries, at the same four-space key indentation:
         residue: <token>, <token>, ...     fixed strings that may only occur on seam lines
         lines: <int>                        how many lines of ours may contain any of them
 
+A row of a measured category (`fork-leg`, `fork-owns`, `fork-adds`, `must-port`,
+`port-if-missing`) that genuinely has no anchor text says so with the no-anchors declaration
+`anchors: none` (or the sentinel the manifests already write, `INGEN_RADBYGGBAR_TOKEN`). The gate
+then measures the row by what it carries instead - its `residue:`/`lines:` lane gate and its
+`sha256:` pin of the file at --ours - and prints `anchors=none (declared: <token>; <evidence>)`.
+A declaration that carries neither is refused as a manifest defect (exit 2), a pin that no longer
+matches the ref is `BROKEN`, a lane-gate leak is red, and a row that KEEPS its anchors and loses
+one of the texts they name is `MISSING` exactly as any other row: the declaration is for a row
+with nothing to pin, not an escape hatch for a row that lost its pin. `seam` and `ours-only` rows
+may not declare it at all - their category IS their anchors.
+
 An `ours-only` row may carry `companions: <path>, <path>, ...` naming the headers that travel with the
 source it documents. `tools/port_lane.ps1` copies `our path` plus its companions.
 
@@ -302,14 +313,37 @@ DEFAULT_UPSTREAM = "windows-2026.12.11"
 
 FORK_CATEGORIES = ("fork-leg", "fork-owns", "fork-adds")
 VALID_CATEGORIES = ("must-port", "port-if-missing", "ours-only", "seam") + FORK_CATEGORIES
+# The explicit "this row has no anchor text" declaration, for a category the row loop measures.
+# A row of these categories is verified THROUGH its anchors, so a row that carries none has to
+# say so out loud, and the gate has to recognise the saying: the manifests already write a
+# hand-authored sentinel (`INGEN_RADBYGGBAR_TOKEN`, 45 rows of
+# docs/maintainer/fork-legs-in-upstream-files.md's `## Undantagna fran ankare`), and before this
+# key existed that token was measured as an anchor anywhere the exemption control did not swallow
+# the section - permanently red, and red for a row that has nothing to pin. `none` is the
+# spelling the format documents. A declared row is measured by what it DOES carry - its `sha256:`
+# pin, its `residue:`/`lines:` lane gate - and a row that carries neither certifies nothing,
+# which is a structural defect (exit 2), never a pass. Deleting the declaration is not a way to
+# a green row either: `anchors:` empty is the "row has no anchors" exit-2 defect.
+NO_ANCHOR_TOKENS = ("none", "ingen_radbyggbar_token")
+# The categories whose whole claim is an anchor: a `seam` row's anchors ARE its typed calls and an
+# `ours-only` row's ownership claim is measured by them, so neither may declare itself anchorless.
+NO_ANCHOR_FORBIDDEN = ("seam", "ours-only")
+
+
+def declares_no_anchors(anchors):
+    """True when the row's `anchors:` key is exactly one no-anchors declaration token."""
+    return len(anchors) == 1 and anchors[0].strip().lower() in NO_ANCHOR_TOKENS
 REQUIRED_KEYS = ("our path", "upstream path", "category", "hunks", "anchors")
 # A fork row (docs/maintainer/fork-legs-in-upstream-files.md) is keyed by 'file:' alone.
 FORK_REQUIRED_KEYS = ("file", "category", "anchors", "does")
 # A `seam` row must also say what may not appear in the file and how many lines may carry it.
 SEAM_EXTRA_KEYS = ("residue", "lines")
 # Every key the parser recognises at four-space indentation; anything else there is a defect.
+# `sha256` is legal on a measured row as well as on an anchor exemption: a row that declares
+# itself anchorless (NO_ANCHOR_TOKENS) is held to its hash pin, and a key the parser refused to
+# see would make that requirement unsatisfiable outside the exemption sections.
 RECOGNIZED_KEYS = set(REQUIRED_KEYS) | set(FORK_REQUIRED_KEYS) | {"file", "does", "companions"} \
-    | set(SEAM_EXTRA_KEYS) | {"bucket", "renamed-from"}
+    | set(SEAM_EXTRA_KEYS) | {"bucket", "renamed-from", "sha256"}
 
 # --- manifest 3: the fork's own inventory, checked on refs ------------------------------
 # The sections are named by their '## ' heading, normalised (lowercase, punctuation dropped).
@@ -937,6 +971,22 @@ def parse_manifest(path):
             problems.append("%s:%d: %s section '%s' has no anchors - the checker cannot "
                             "verify it; name the upstream symbol it hangs off"
                             % (path, row["line"], category, row_id))
+        if declares_no_anchors(anchors):
+            if category in NO_ANCHOR_FORBIDDEN:
+                problems.append("%s:%d: %s row '%s' declares no anchors (%s) - the category IS "
+                                "its anchors: a seam row's anchors are its typed calls and an "
+                                "ours-only row's ownership claim is measured by them, so a row "
+                                "of this category cannot waive them"
+                                % (path, row["line"], category, row_id,
+                                   keys.get("anchors", "").strip()))
+            elif not keys.get("sha256", "").strip() \
+                    and not (keys.get("residue") and keys.get("lines")):
+                problems.append("%s:%d: %s row '%s' declares no anchors (%s) and carries neither "
+                                "a sha256: pin nor a residue:/lines: lane gate - the row would be "
+                                "measured against nothing at all, which is a manifest defect "
+                                "(exit 2), never a green row"
+                                % (path, row["line"], category, row_id,
+                                   keys.get("anchors", "").strip()))
         primary = keys.get("our path") or keys.get("file")
         if row["heading"] is not None and primary and row["heading"] != primary.strip():
             problems.append("%s:%d: heading '%s' disagrees with 'our path: %s'"
@@ -1738,8 +1788,15 @@ def generated_target_present(repo_root, build_dir, target):
                 if fn.split(".")[0].lower() == target.lower():
                     return True, True
             elif fn.endswith(".txt") and "autogen" not in root:
+                # Exact, not a substring: `infernix_serve_options_test.txt` is not metadata of
+                # the target `infernix_serve`, and a contract row whose target the port never
+                # generated must not go green on a sibling's file. Measured on this tree before
+                # the change: the substring arm matched nothing here (the two `required target:`
+                # rows are satisfied by src/serve/infernix_serve.vcxproj, the exact arm), so
+                # tightening it costs no legitimate target - a substring hit was only ever a
+                # false positive, on a name that CONTAINS the target.
                 low = fn.lower()
-                if target.lower() in low and low.endswith((".json", ".txt")):
+                if low in ("%s.json" % target.lower(), "%s.txt" % target.lower()):
                     return True, True
         if seen > 20000:
             break
@@ -2379,6 +2436,17 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
         upstream_path = (keys.get("upstream path") or keys.get("file", "")).strip()
         hunks = (keys.get("hunks") or "0").strip()
         anchors = split_anchors(keys.get("anchors", ""))
+        # A row may DECLARE that it has no anchor text (see NO_ANCHOR_TOKENS). validate_manifest
+        # already refused such a row without a `sha256:` pin or a `residue:`/`lines:` lane gate,
+        # so what is left here is to stop measuring the declaration as if it were an anchor: the
+        # row is judged by the evidence it does carry, and it prints PASS with the declaration
+        # named. A row that lost its anchors does NOT get here - an emptied `anchors:` is the
+        # "row has no anchors" defect, and a row that keeps its anchors and loses one of the
+        # texts they name is measured red below, exactly as before.
+        declared_no_anchors = declares_no_anchors(anchors)
+        anchor_text = keys.get("anchors", "").strip()
+        if declared_no_anchors:
+            anchors = []
 
         if category == "ours-only":
             # The row claims the file is OURS. Three facts make that a checkable claim, all
@@ -2513,10 +2581,46 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
                 _, gate_notes = seam_check(repo_root, our_path, [],
                                            split_anchors(keys["residue"]),
                                            int(keys["lines"].strip()))
+            if declared_no_anchors:
+                # The row waived its anchors, so the row is measured by the evidence it DOES
+                # carry: the lane gate (which counts the lane's residue tokens against `lines:`
+                # in this very file) and its `sha256:` pin of the file at --ours. The validator
+                # refused a declaration that carries neither, so a row that reaches here is
+                # measured by at least one of them. A leak of lane text, or a pin that no longer
+                # matches the ref, is red - the declaration does not buy a pass.
+                evidence = []
+                if keys.get("residue") and keys.get("lines"):
+                    evidence.append("lane gate lines=%s" % keys["lines"].strip())
+                pin = (keys.get("sha256") or "").strip().lower()
+                if pin:
+                    got_sha, sha_err = ref_blob_sha256(repo_root, resolved_ours, our_path)
+                    if got_sha is None:
+                        errors.append("%s: git show failed for %s at %s: %s"
+                                      % (our_path, resolved_ours, our_path, sha_err))
+                    elif got_sha != pin:
+                        counts[category]["missing"] += 1
+                        failures.append("%s: NO_ANCHOR_PIN: %s har SHA-256 %s i %s, manifestet "
+                                        "uppger %s - raden har inga ankaren och inte sin pin "
+                                        "langre, sa den mater ingenting"
+                                        % (our_path, our_path, got_sha[:12], resolved_ours[:12],
+                                           pin[:12]))
+                        print("BROKEN  %-15s %-46s no-anchors (declared: %s), the row pins "
+                              "sha256 %s while %s has %s"
+                              % (category, our_path, anchor_text, pin[:12],
+                                 resolved_ours[:12], got_sha[:12]))
+                        continue
+                    evidence.append("sha256 %s at %s" % (pin[:12], resolved_ours[:12]))
+                if not gate_notes:
+                    counts[category]["pass"] += 1
+                    print("PASS    %-15s %-46s hunks=%-4s anchors=none (declared: %s; %s)"
+                          % (category, our_path, hunks, anchor_text, ", ".join(evidence)))
+                    continue
             if not row_missing and not gate_notes:
                 counts[category]["pass"] += 1
-                print("PASS    %-15s %-46s hunks=%-4s anchors=%d"
-                      % (category, our_path, hunks, len(anchors)))
+                print("PASS    %-15s %-46s hunks=%-4s anchors=%s"
+                      % (category, our_path, hunks,
+                         ("none (declared: %s)" % anchor_text) if declared_no_anchors
+                         else len(anchors)))
                 continue
             counts[category]["missing"] += 1
             for anchor in row_missing:
@@ -2585,8 +2689,10 @@ def _run_single_manifest(manifest, *, offline, upstream, repo_root, strict_warni
 
         if not row_missing:
             counts[category]["pass"] += 1
-            print("PASS    %-15s %-46s hunks=%-4s anchors=%d"
-                  % (category, our_path, hunks, len(anchors)))
+            print("PASS    %-15s %-46s hunks=%-4s anchors=%s"
+                  % (category, our_path, hunks,
+                     ("none (declared: %s)" % anchor_text) if declared_no_anchors
+                     else len(anchors)))
             continue
 
         counts[category]["missing"] += 1
