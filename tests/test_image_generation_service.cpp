@@ -2497,10 +2497,10 @@ int main() {
         (void)service.generate(sample_request(), 4000);
         const auto live = service.last_job_progress();
         check(live != nullptr && live->percent.load() == 100,
-              "the service does not name the finished job's progress at 100");
+              "the service names the newest job's progress, and it reads 100 once the job is done");
         const auto record = store.get("img-4000-1");
         check(record != nullptr && record->progress == live && live->percent.load() == 100,
-              "the stored record does not share the job's progress state");
+              "the stored record carries the job's own shared progress state, not a copy");
 
         // The stall flag and the refusal it produces, from inside the step that owns the progress handle.
         ExecuteSeam stalled = [](const PreparedJob&, void*,
@@ -2527,7 +2527,7 @@ int main() {
         const auto failed = stalled_store.get("img-5000-1");
         check(threw && failed != nullptr && failed->state == ImageJobState::Failed &&
                   failed->error["message"].get<std::string>().find("stalled") != std::string::npos,
-              "a watchdog-flagged job does not fail terminally with its stall message");
+              "a watchdog-flagged job fails terminally with its stall message");
 
         // The status object the GET route serves for stored jobs (the route's own wiring is the
         // same call; this is its single authority).
@@ -2535,17 +2535,17 @@ int main() {
         check(succeeded_status != nullptr &&
                   succeeded_status["status"].get<std::string>() == "succeeded" &&
                   succeeded_status["progress_percent"].get<int>() == 100,
-              "a succeeded job's status object is not its stored terminal state at 100");
+              "a succeeded job's status object is its stored terminal state at 100");
         const auto failed_status = stalled_service.job_status_json("img-5000-1");
         check(failed_status != nullptr && failed_status["status"].get<std::string>() == "failed",
-              "a failed job's status object lost its state");
+              "a failed job's status object carries its failed state");
         check(service.job_status_json("img-9999-9").is_null(),
-              "an unknown id named a status object (the route must still 404)");
+              "an unknown id names no status object (the route must still 404)");
         const auto stall_percent = failed->progress->percent.load();
-        check(stall_percent == 50, "the failed job's stored percent is not its last step");
+        check(stall_percent == 50, "the failed job's stored percent is the last step it reported");
         const auto failed_status_percent = failed_status["progress_percent"].get<int>();
         check(failed_status_percent == stall_percent,
-              "the status object's percent does not read the job's live state");
+              "the status object's percent reads the job's live shared state");
     }
 
     // The producer half of that flag, on the serving side: the HeartbeatTicker's own thread. A draw whose
