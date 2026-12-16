@@ -407,11 +407,27 @@ namespace infernix::models::qwen_image {
 //
 // It is a hard gate, not a report: bind_image_vae calls it before returning, so a refusal stops the
 // binding the same way a missing role does, and no job is ever decoded with a geometry the artifact did
-// not declare. Three representations have to agree for it to pass -- the artifact's declared config, the
-// shapes the Binder resolved from the stored bytes, and this comparison -- so a pass is verification
-// rather than a tautology, and a topology that was never read (every field zero) is refused outright.
+// not declare. THREE representations have to agree for it to pass, and the third is the artifact's, not a
+// restatement of the second:
+//   1. the artifact's declared config, read by read_vae_topology into `topology` and expanded into the
+//      operand table vae_decoder_operands builds from it;
+//   2. the shape each operand's bound ParameterReference carries -- which Binder::binding took from the
+//      REQUEST of bind_image_vae, itself made at the same table, so on its own this is representation 1
+//      read a second time, and it is only a check against a plan assembled somewhere else;
+//   3. the shape the artifact's own entry DECLARES for the tensor the operand occupies, read from
+//      `stored` (the Reader's directory) through the binding's parts -- the fact the Binder can only
+//      check for a whole-object binding, and the one that catches a conv_in stored [1152, 16, 9, 1]
+//      against a declared [1152, 16, 3, 3]: equal element counts, so binding and comparison 2 pass.
+// An operand whose binding does not occupy one whole stored tensor is refused with the rest: the graph
+// addresses each operand as the single tensor its declared shape describes, so a plan built from parts of
+// several tensors has no declared shape to verify against and is not admissible. The shipped artifact
+// binds each decoder role one-to-one (measured in its conversion report, 136 vae/decoder* records, each
+// naming one object and the full [0:elements] range), so this refuses no honest artifact.
+// With all three read, a pass is verification rather than a tautology, and a topology that was never read
+// (every field zero) is refused outright.
 [[nodiscard]] std::expected<void, std::string> check_vae_topology(const VaeTopology& topology,
-                                                                  const VaeWeights& weights);
+                                                                  const VaeWeights& weights,
+                                                                  const artifact::Directory& stored);
 
 } // namespace infernix::models::qwen_image
 #endif // INFERNIX_IMAGE_READS_ARTIFACT_CONSTANTS

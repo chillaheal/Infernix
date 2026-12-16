@@ -140,7 +140,15 @@ qi::DiTDims certified_dims() {
 // and it is now the plane the decode writes: VaeGraph::offer_peak_reservation hands those bytes to the stage
 // that allocates them, so the job pays for the planes it writes, once, and the seven terms are byte-for-byte
 // what they were. The gates below are unchanged, and they are the evidence: vae_peak never moved.
-constexpr std::uint64_t kCertifiedShippedTotal = 5202075008ULL; // the ledger suite's own pin
+// (6) The whole-branch review's pre-tag fix round (2026-12-16) moved it by -598,016 bytes, every byte of it
+// inside rope_and_tables: the row billed the NEGATIVE rope table on a pass that allocates none (2304 rows at
+// 256 bytes, the joint plane of a negative prompt this row does not have) and it billed the txt_in_norm
+// upload a second time beside the two shared constants (8,192 bytes, one D-wide plane). The arithmetic and
+// the tests that pin both halves are in the paragraph beside kGoldenT2I768Bytes in
+// tests/test_image_device_need.cpp, whose report line prints this figure. What this suite certifies about the
+// decoder did not move, and the gates below are the evidence: vae_peak is the same 972 MiB, and the two
+// suites still price the row from one builder, so the two pins still cannot drift apart.
+constexpr std::uint64_t kCertifiedShippedTotal = 5201476992ULL; // the ledger suite's own pin
 
 // The certified canvas, priced against the topology the caller names AND the resident inventory the caller
 // owns. Both are references: the request refers to them, so the ledger is not a temporary this function
@@ -217,9 +225,25 @@ void expect_shipped(const qi::VaeTopology& t, const std::string& who) {
 
 // ---- the artifact's stored decoder rows, as the converter packs them ----
 
+// The plan's two shapes, named apart. `shape` is the shape bind_image_vae ASKS for (the topology's, and
+// what Binder::binding echoes into the reference); `stored` is the shape the artifact's ENTRY declares
+// for the tensor, which defaults to the same and is the gate's third representation. A fixture with one
+// field for both cannot express the case that representation exists to catch, so the type is the gate's.
 struct Row {
     std::string name;
     artifact::Shape shape;
+    std::optional<artifact::Shape> stored;
+};
+
+// The artifact-side twin of a bound plan: every row becomes one whole-object TensorObject in a Directory,
+// and its ParameterReference carries the Binding that points at it -- the same shape of fact
+// bind_image_vae binds over, so check_vae_topology's stored-shape gate has a directory to read. Measured
+// against the shipped conversion report (Infernix/out/Qwen-Image-2.1-FP8-v4.infernix.conversion.json):
+// each of its 136 vae/decoder* records names one object, one source and the full [0:elements] range,
+// which is exactly the whole-object plan built here.
+struct StoredPlan {
+    artifact::Directory directory;
+    qi::VaeWeights      weights;
 };
 
 // Every "vae/..." operand of the DECODER chain the qualified route consumes, at the shape the production
@@ -281,16 +305,42 @@ std::vector<Row> shipped_decoder_rows() {
     return rows;
 }
 
-qi::VaeWeights bind_the_stored_rows(const std::vector<Row>& rows) {
-    qi::VaeWeights weights;
+StoredPlan bind_the_stored_rows(const std::vector<Row>& rows) {
+    StoredPlan plan;
     for (const auto& row : rows) {
+        artifact::TensorObject tensor;
+        tensor.id      = row.name;
+        tensor.shape   = row.stored.has_value() ? *row.stored : row.shape;
+        tensor.format  = "bf16";
+        tensor.layout  = "contiguous_le_v1";
+        const std::uint64_t elements = infernix::weight_element_count(tensor.shape);
+        tensor.bytes   = elements * 2ULL;
+        plan.directory.objects.push_back(artifact::Object{tensor});
+        const artifact::ObjectHandle handle{plan.directory.objects.size() - 1ULL};
+        plan.directory.object_index.insert_or_assign(tensor.id, handle);
+
+        artifact::Binding binding;
+        binding.whole_object = true;
+        binding.elements     = elements;
+        binding.parts.push_back({handle, 0, elements});
+
         artifact::ParameterReference ref;
-        ref.name     = row.name;
-        ref.shape    = row.shape;
+        ref.name      = row.name;
+        ref.shape     = row.shape;   // the shape the binding was ASKED for, as Binder::binding echoes it
+        ref.binding   = binding;     // the shape the entry declares is reachable only through this
         ref.residency = artifact::Residency::Streamed;
-        weights.by_name.insert_or_assign(row.name, std::move(ref));
+        plan.weights.by_name.insert_or_assign(row.name, std::move(ref));
     }
-    return weights;
+    return plan;
+}
+
+// One gate run, both representations handed over together: the plan and the directory its references'
+// bindings point into. The pair is built by one call so no site can price a plan against a directory
+// that was not made from it.
+std::expected<void, std::string> check_the_stored_rows(const qi::VaeTopology& topology,
+                                                       const std::vector<Row>& rows) {
+    const StoredPlan plan = bind_the_stored_rows(rows);
+    return qi::check_vae_topology(topology, plan.weights, plan.directory);
 }
 
 // Any reader verdict, spelled the way the suite reports it: the accepted case names no value, so the
@@ -598,9 +648,66 @@ void gate_bound_shapes() {
     const qi::VaeTopology shipped = qt::qwen_image_2_1_topology();
 
     // The artifact's stored rows agree with the topology derived from the same artifact's config.
-    const auto accepted = qi::check_vae_topology(shipped, bind_the_stored_rows(shipped_decoder_rows()));
+    const auto accepted = check_the_stored_rows(shipped, shipped_decoder_rows());
     check_detail(accepted.has_value(), "the bound decoder shapes agree with the artifact-derived topology",
                  accepted_or(accepted));
+
+    // The accepted plan has to carry the THIRD representation for the gates below to mean anything: each
+    // role's binding names one whole tensor, and the directory answers that handle with a shape. Without
+    // this, a fixture whose references had empty bindings would make every stored-shape refusal below
+    // fire on the missing binding instead of on the shape, and the suite would certify nothing.
+    {
+        const StoredPlan plan = bind_the_stored_rows(shipped_decoder_rows());
+        const auto& ref = plan.weights.by_name.at("vae/decoder.conv_in.weight");
+        check(ref.binding.whole_object && ref.binding.parts.size() == 1 &&
+                  ref.binding.parts.at(0).begin == 0 &&
+                  ref.binding.parts.at(0).end == ref.binding.elements &&
+                  plan.directory.tensor(ref.binding.parts.at(0).object).shape == ref.shape,
+              "the fixture's plan carries a whole stored tensor per role, which is what the gate reads");
+    }
+
+    // THE STORED SHAPE, in the case the comparison against the bound reference cannot see: the plan asks
+    // for the declared shape -- so the reference-shape comparison passes, as it must -- and the artifact's
+    // entry declares a PERMUTATION of it with the same element count. Element count is the only thing
+    // Binder::binding compares for a binding it did not get whole, and the conv graph then reads a 9-wide
+    // kernel as a 3x3 one over the wrong row stride. This is the artifact/plan the shipped gate let
+    // through, which is why the header's claim ("three representations have to agree") had to become true
+    // rather than stay a sentence.
+    {
+        auto rows = shipped_decoder_rows();
+        for (auto& row : rows) {
+            // [1152, 64, 3, 3] and [1152, 64, 1, 9] each carry 663,552 elements.
+            if (row.name == "vae/decoder.conv_in.weight") row.stored = artifact::Shape{1152, 64, 1, 9};
+        }
+        const auto refused = check_the_stored_rows(shipped, rows);
+        check_detail(!refused.has_value() &&
+                         refused.error().find("vae/decoder.conv_in.weight") != std::string::npos &&
+                         refused.error().find("is stored as [1152, 64, 1, 9]") != std::string::npos,
+                     "a decoder conv stored as a same-element-count permutation of its declared shape is "
+                     "refused by name",
+                     refused.has_value() ? refused.error()
+                                         : "the checker ACCEPTED a stored shape nothing verified");
+    }
+    // The same hole in its Binder-admissible form: a binding stitched from two parts of one tensor, whose
+    // coverage equals the declared element count. Binder::binding checks the stored shape only for a
+    // whole-object binding, so this plan is built; the gate has to refuse it, because a plan the Binder
+    // can build and the gate cannot verify is exactly the plan a loader gate is for.
+    {
+        const std::vector<Row> rows = shipped_decoder_rows();
+        StoredPlan plan = bind_the_stored_rows(rows);
+        auto& ref = plan.weights.by_name.at("vae/decoder.conv_in.weight");
+        const std::uint64_t full = ref.binding.elements;
+        const artifact::ObjectHandle handle = ref.binding.parts.at(0).object;
+        ref.binding.whole_object = false;
+        ref.binding.parts        = {{handle, 0, full / 2ULL}, {handle, full / 2ULL, full}};
+        const auto refused = qi::check_vae_topology(shipped, plan.weights, plan.directory);
+        check_detail(!refused.has_value() &&
+                         refused.error().find("vae/decoder.conv_in.weight") != std::string::npos &&
+                         refused.error().find("does not occupy one whole stored tensor") != std::string::npos,
+                     "an operand bound from parts of a tensor is refused, not admitted on its element count",
+                     refused.has_value() ? refused.error()
+                                         : "the checker ACCEPTED an operand whose shape it cannot read");
+    }
 
     // A stage whose bound conv is not the topology's width stops the binding, naming the role, the
     // stage index and both shapes.
@@ -609,7 +716,7 @@ void gate_bound_shapes() {
         for (auto& row : rows) {
             if (row.name == "vae/decoder.up_blocks.2.resnets.1.conv2.weight") row.shape[0] = 1152;
         }
-        const auto refused = qi::check_vae_topology(shipped, bind_the_stored_rows(rows));
+        const auto refused = check_the_stored_rows(shipped, rows);
         check_detail(!refused.has_value() &&
                          refused.error().find("up_blocks.2") != std::string::npos &&
                          refused.error().find("resnets.1") != std::string::npos,
@@ -621,7 +728,7 @@ void gate_bound_shapes() {
         for (auto& row : rows) {
             if (row.name == "vae/decoder.conv_in.weight") row.shape[1] = 16;
         }
-        const auto refused = qi::check_vae_topology(shipped, bind_the_stored_rows(rows));
+        const auto refused = check_the_stored_rows(shipped, rows);
         check_detail(!refused.has_value() && refused.error().find("conv_in") != std::string::npos,
                      "a decoder input that is not the latent width is refused",
                      refused.has_value() ? "the checker ACCEPTED a deviating weight" : refused.error());
@@ -631,7 +738,7 @@ void gate_bound_shapes() {
         for (auto& row : rows) {
             if (row.name == "vae/decoder.norm_out.gamma") row.shape[0] = 1152;
         }
-        const auto refused = qi::check_vae_topology(shipped, bind_the_stored_rows(rows));
+        const auto refused = check_the_stored_rows(shipped, rows);
         check_detail(!refused.has_value() && refused.error().find("norm_out") != std::string::npos,
                      "a final norm that is not the last stage's width is refused",
                      refused.has_value() ? "the checker ACCEPTED a deviating weight" : refused.error());
@@ -644,7 +751,7 @@ void gate_bound_shapes() {
                                       return r.name == "vae/decoder.up_blocks.4.resnets.0.conv_shortcut.weight";
                                   }),
                    rows.end());
-        const auto refused = qi::check_vae_topology(shipped, bind_the_stored_rows(rows));
+        const auto refused = check_the_stored_rows(shipped, rows);
         check_detail(!refused.has_value() &&
                          refused.error().find("conv_shortcut") != std::string::npos &&
                          refused.error().find("up_blocks.4") != std::string::npos,
@@ -668,7 +775,7 @@ void gate_bound_shapes() {
         foreign.final_channels        = 216 + 4;
         foreign.denorm_elements       = 24;
         foreign.weight_resident_bytes = 512ULL * qi::kImageMiB;
-        const auto refused = qi::check_vae_topology(foreign, bind_the_stored_rows(shipped_decoder_rows()));
+        const auto refused = check_the_stored_rows(foreign, shipped_decoder_rows());
         check_detail(!refused.has_value() &&
                          refused.error().find("vae/post_quant_conv.weight") != std::string::npos &&
                          refused.error().find("[24, 24, 1, 1]") != std::string::npos &&
@@ -690,7 +797,7 @@ void gate_bound_shapes() {
         four_blocks.final_channels        = 192 + 4;
         four_blocks.denorm_elements       = 24;
         four_blocks.weight_resident_bytes = 512ULL * qi::kImageMiB;
-        const auto refused = qi::check_vae_topology(four_blocks, bind_the_stored_rows(shipped_decoder_rows()));
+        const auto refused = check_the_stored_rows(four_blocks, shipped_decoder_rows());
         check_detail(!refused.has_value() &&
                          refused.error().find("up blocks") != std::string::npos &&
                          refused.error().find("4") != std::string::npos,
@@ -700,14 +807,14 @@ void gate_bound_shapes() {
     // An unread or unset topology cannot be admitted: the ledger would be charging for a decoder nobody
     // bound.
     {
-        const auto refused = qi::check_vae_topology(qi::VaeTopology{}, bind_the_stored_rows(shipped_decoder_rows()));
+        const auto refused = check_the_stored_rows(qi::VaeTopology{}, shipped_decoder_rows());
         check_detail(!refused.has_value(), "an unset topology is refused",
                      refused.has_value() ? "the checker ACCEPTED an unset topology" : refused.error());
     }
     {
         qi::VaeTopology unstamped = shipped;
         unstamped.weight_resident_bytes = 0;
-        const auto refused = qi::check_vae_topology(unstamped, bind_the_stored_rows(shipped_decoder_rows()));
+        const auto refused = check_the_stored_rows(unstamped, shipped_decoder_rows());
         check_detail(!refused.has_value() &&
                          refused.error().find("weight_resident_bytes") != std::string::npos,
                      "a family that never stamped its calibration is refused",
@@ -716,7 +823,7 @@ void gate_bound_shapes() {
     {
         qi::VaeTopology wrong_floor = shipped;
         wrong_floor.denorm_elements = 32;
-        const auto refused = qi::check_vae_topology(wrong_floor, bind_the_stored_rows(shipped_decoder_rows()));
+        const auto refused = check_the_stored_rows(wrong_floor, shipped_decoder_rows());
         check_detail(!refused.has_value(), "a denormalization width that disagrees with the latent width is refused",
                      refused.has_value() ? "the checker ACCEPTED a disagreement" : refused.error());
     }

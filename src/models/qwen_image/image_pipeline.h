@@ -68,9 +68,18 @@ struct ImageJobInputs {
     // image slots x4 plus the appended (Hl*Wl)/4 target slots must cover ref_grids' grids and the
     // target grid (build_joint_layout's invariant), so a prompt whose vision plane and VAE plane
     // disagree fails host-side before any device work. The negative route is the SAME references and
-    // its own prompt rows, so it carries its own mask: empty = no negative pass.
+    // its own prompt rows, so it carries its own mask -- and on the edit route a negative pass REQUIRES
+    // it: with ref_grids set and the negative pass running (`neg_edit`, which the pipeline sets to
+    // `use_cfg`), the mask goes through the same row-count gate as the positive one and an EMPTY one is
+    // refused ("the negative prompt image pad mask has 0 rows but that prompt kept N rows"), because
+    // defaulting it to "no reference" would drop the reference block out of that pass. "Empty" is a
+    // legal value only where nobody reads the field: ref_grids EMPTY (the text-to-image assembly ignores
+    // both masks), and there the negative pass itself is decided by negative_prompt_embeds and
+    // true_cfg_scale -- a run with true_cfg_scale != 1 and no negative embeds is refused outright as
+    // needing whole negative prompt embeds, so this field never stands in for a missing negative pass.
     std::vector<std::uint8_t> prompt_image_pad_mask;      // [tp] 0/1, one byte per kept prompt row
-    std::vector<std::uint8_t> negative_prompt_image_pad_mask; // [tp_neg] 0/1, one byte per negative row
+    std::vector<std::uint8_t> negative_prompt_image_pad_mask; // [tp_neg] 0/1, one byte per negative row;
+    // required (non-empty) on the edit route whenever a negative pass runs, refused empty there
 };
 
 // The job's output. channels is the decoded image ([4, height, width] channel-major float, the

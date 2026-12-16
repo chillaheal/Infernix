@@ -651,8 +651,8 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     }
     if (D == 0 || heads == 0 || mlp0 == 0 || Cin == 0 || dit.blocks.empty() ||
         inputs.height_px % topo.spatial_downscale || inputs.width_px % topo.spatial_downscale ||
-        inputs.height_px == 0 || inputs.width_px == 0) {
-        throw std::runtime_error("image job: dims or job size are unusable");
+        inputs.height_px == 0 || inputs.width_px == 0 || dit.dims.context_in != D) {
+        throw std::runtime_error("image job: dims or job size are unusable (context_in != hidden: txt_in_norm is bound at one and read as the other)");
     }
     const std::size_t Hl = inputs.height_px / topo.spatial_downscale,
                       Wl = inputs.width_px / topo.spatial_downscale;

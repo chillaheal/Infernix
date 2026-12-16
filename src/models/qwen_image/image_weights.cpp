@@ -36,7 +36,13 @@ using artifact::Shape;
 // operand at it, so the resident ledger's account of dit/time_embed/linear_1 reads the same symbol.
 
 std::uint64_t cfg_integer(const Json& config, const char* key, std::string_view component) {
-    if (!config.contains(key) || !config.at(key).is_number_integer()) {
+    // is_number_unsigned, not is_number_integer -- the rule this file states for a count beside the
+    // M-RoPE section reader below. Every caller here feeds the result to a dimension, a block count or a
+    // resize, and a negative JSON integer IS a number_integer whose get<std::uint64_t>() wraps:
+    // {"num_layers": -1} reached out.blocks.resize(4294967295) and died as std::length_error /
+    // std::bad_alloc -- an allocation failure where the header promises an ArtifactError -- instead of
+    // being refused by name as the negative count it is.
+    if (!config.contains(key) || !config.at(key).is_number_unsigned()) {
         throw ArtifactError(std::string(component) + " config lacks integer " + key);
     }
     return config.at(key).get<std::uint64_t>();
@@ -787,6 +793,47 @@ std::uint64_t resident_object_device_bytes(const artifact::Reader& reader,
     return object_device_bytes(object_geom(reader.geometry(ref.binding.parts.front().object)));
 }
 
+// The shape the artifact's own entry DECLARES for a bound reference -- the representation
+// check_vae_topology needs and the one the Binder cannot check for a sliced binding:
+// artifact/binder.cpp compares the stored shape only when the binding is a whole object, and the
+// ParameterReference it hands back carries the shape that was REQUESTED of it, so comparing that against
+// a table is a value compared with itself. The read is the tree's own idiom for a stored shape
+// (tests/artifact/test_materialization.cpp reads one the same way): the tensor a whole-object binding
+// occupies, or the single tensor a one-part binding covers end to end.
+//   usable  -- the binding names at least one tensor;
+//   complete -- every part it names occupies its tensor from element 0 to the last: the decoder graph
+//              addresses each operand as one contiguous tensor of its declared shape, so a plan whose
+//              operand is stitched from parts of several tensors has no declared shape to verify, and
+//              the gate refuses it rather than convolving an unverified geometry;
+//   shaped  -- exactly one such tensor, whose declared shape is comparable (`shape` is then it).
+// The shipped artifact binds each decoder role one-to-one -- measured in
+// Infernix/out/Qwen-Image-2.1-FP8-v4.infernix.conversion.json, whose 136 "vae/decoder*" and
+// "vae/post_quant*" method records each name one object, one source and the full [0:elements] range --
+// so complete is what its plan already satisfies.
+struct StoredOperandShape {
+    bool usable   = false;
+    bool complete = false;
+    bool shaped   = false;
+    Shape shape;
+};
+
+StoredOperandShape stored_operand_shape(const Directory& directory, const artifact::Binding& binding) {
+    StoredOperandShape out;
+    out.usable   = !binding.parts.empty();
+    out.complete = out.usable;
+    for (const auto& part : binding.parts) {
+        const Shape tensor_shape = directory.tensor(part.object).shape;
+        if (part.begin != 0 || part.end != weight_element_count(tensor_shape)) {
+            out.complete = false;
+        }
+    }
+    if (out.complete && binding.parts.size() == 1) {
+        out.shaped = true;
+        out.shape  = directory.tensor(binding.parts.at(0).object).shape;
+    }
+    return out;
+}
+
 // Every decoder operand the artifact's topology describes, at the bytes this binding's plan holds it in.
 // ONE function for two customers: the stamp bind_image_vae puts into VaeTopology::weight_resident_bytes
 // (the field check_vae_topology refuses at zero, and the one the CUDA decode graph reads its geometry
@@ -995,10 +1042,14 @@ VaeWeights bind_image_vae(Binder& binder) {
     if (!operands.has_value()) {
         throw ArtifactError(binder.reader().file_path(0).string() + ": " + operands.error());
     }
-    // Binding each role AT the topology's shape is already verification: Binder::binding refuses a stored
-    // tensor whose coverage or shape differs from what was asked for, so an artifact whose bytes disagree
-    // with its own declared config never produces a plan. check_vae_topology re-reads every resolved
-    // reference against the same table afterwards, and is the call that says WHICH stage and role it was.
+    // Binding each role AT the topology's shape is HALF the verification, and the rest is below.
+    // Binder::binding refuses a stored tensor whose coverage differs from what was asked for, and its
+    // shape differs from it only for a WHOLE-OBJECT binding (artifact/binder.cpp), so a sliced binding is
+    // admitted on element count alone -- and the reference it hands back echoes the requested shape, so
+    // nothing read off the plan can see the stored one. check_vae_topology is the call that closes both:
+    // it re-reads every resolved reference against the table (which is what says WHICH stage and role it
+    // was) and every operand's binding against the shape the artifact's own entry declares for the tensor
+    // the role occupies, read from the directory the binding was made over.
     for (const auto& operand : *operands) { add(operand.name, operand.shape); }
 
     // #75 reference/edit encode chain: the same named-tensor discipline for the encoder + quant_conv,
@@ -1022,13 +1073,15 @@ VaeWeights bind_image_vae(Binder& binder) {
     // loader gate, before any quiesce, yield, CUDA allocation or partially initialised model state -- so
     // no job is ever decoded through a geometry the artifact did not declare, and none is decoded with a
     // geometry the ledger did not price.
-    if (const auto verdict = check_vae_topology(out.topology, out); !verdict.has_value()) {
+    if (const auto verdict = check_vae_topology(out.topology, out, binder.reader().directory());
+        !verdict.has_value()) {
         throw ArtifactError(binder.reader().file_path(0).string() + ": " + verdict.error());
     }
     return out;
 }
 
-std::expected<void, std::string> check_vae_topology(const VaeTopology& topology, const VaeWeights& weights) {
+std::expected<void, std::string> check_vae_topology(const VaeTopology& topology, const VaeWeights& weights,
+                                                   const Directory& stored) {
     // vae_decoder_operands is the single place the chain's shape rules live: it refuses a topology that
     // was never read, one whose stages disagree about their seams, and one that does not describe the
     // block/resnet/doubling pattern image_pipeline.cu runs. Its operand list is then the expectation this
@@ -1052,6 +1105,34 @@ std::expected<void, std::string> check_vae_topology(const VaeTopology& topology,
                                    "ledger and the graph were built from disagree, so the artifact is "
                                    "refused rather than decoded through a chain its weights were not "
                                    "trained under");
+        }
+        // THE STORED SHAPE, read off the artifact's entry and not off the plan. The comparison above is
+        // the plan against the table it was built from: Binder::binding echoes the REQUESTED shape into
+        // the reference it returns, and bind_image_vae asks for the topology's own shape, so both sides
+        // of it come from the same read of the component config. What the stored bytes declare is a
+        // separate fact, and Binder::binding only checks it for a whole-object binding -- a sliced one is
+        // checked for element count alone. That is the hole this closes:
+        // vae/decoder.conv_in.weight stored [1152, 16, 9, 1] against a declared [1152, 16, 3, 3] has the
+        // same element count, so it passes binding, passes the comparison above, and the conv graph then
+        // reads a 9-wide kernel as a 3x3 one, channel-major over the wrong row stride.
+        const StoredOperandShape stored_shape = stored_operand_shape(stored, found->second.binding);
+        if (!stored_shape.usable || !stored_shape.complete) {
+            return std::unexpected("\"" + operand.name + "\" is bound from a binding that does not occupy "
+                                   "one whole stored tensor: the decode graph addresses each operand as "
+                                   "the single tensor its declared shape describes, and a binding stitched "
+                                   "from parts of several tensors declares no shape this gate can verify, "
+                                   "so the artifact is refused rather than decoded through an operand "
+                                   "whose geometry nothing checked");
+        }
+        if (stored_shape.shape != operand.shape) {
+            return std::unexpected("\"" + operand.name + "\" is stored as " + shape_text(stored_shape.shape) +
+                                   " (" + std::to_string(weight_element_count(stored_shape.shape)) +
+                                   " elements) while the artifact's declared topology gives it " +
+                                   shape_text(operand.shape) + " -- the same element count, which is why "
+                                   "the binding's coverage rule passed it: the stored bytes and the "
+                                   "declared geometry disagree about the shape, and the conv graph reads "
+                                   "the former as the latter, so the artifact is refused before any job "
+                                   "is decoded through it");
         }
     }
     return {};
