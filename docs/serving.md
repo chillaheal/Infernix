@@ -234,6 +234,10 @@ What is exact and what is estimated (`estimated` is always `true`):
 | `POST /v1/messages/count_tokens` | Engine-native expanded input-token count |
 | `POST /v1/decide` (alias `/v1/systemone`) | typed decisions read from the next-token distribution, with nothing generated ([Decisions](#decisions)) |
 | `POST /v1/score` | teacher-forced log-probabilities of a given continuation, with the top-k at every scored position and nothing generated; needs `--causal-scoring` ([Teacher-forced scoring](#teacher-forced-scoring)) |
+| `GET /v1/capabilities` | the machine-readable capability document: the chat half's limits, and the image lane's `image_generation` and `image_edit` blocks carrying the limits its parsers enforce ([Images](#images)) |
+| `POST /v1/images/generations` | text-to-image on the image lane; needs `-DINFERNIX_IMAGE=ON`, and answers `503 image_generation_not_configured` while the process has no `--image-artifact` ([Images](#images)) |
+| `POST /v1/images/edits` | instruction-guided edit on the image lane; a reference image is required, as base64 in JSON (`application/json`) or as a file part (`multipart/form-data`) ([Images](#images)) |
+| `GET /v1/images/{id}` | the finished picture as `image/png`, the stored job's status while no picture exists, and `404 image_not_found` with neither ([Images](#images)) |
 
 Anthropic SDKs append `/v1/messages` to their base URL, so their base URL is
 `http://127.0.0.1:8080`, while OpenAI SDKs take `http://127.0.0.1:8080/v1`. A client given the
@@ -242,7 +246,11 @@ that doubled prefix, with the same behavior, errors, and request IDs.
 
 `GET /health` returns HTTP 200 with `{"status":"ok"}` while the Engine can accept work. After an
 Engine-wide failure it returns HTTP 503 with `{"status":"unavailable"}`. Temporary queue
-saturation does not make the Engine unavailable. The endpoint remains unauthenticated.
+saturation does not make the Engine unavailable. The endpoint remains unauthenticated. With the
+image lane attached it also carries `image_jobs.in_flight` and `image_jobs.oldest_age_seconds`, which
+is how a supervisor tells a card that is drawing a picture from a hung engine; both fields are
+omitted, not zeroed, when this server has no lane and when its lane has no pipeline
+([Images](#images)).
 
 How failures end:
 
@@ -373,8 +381,209 @@ the model family's own tool-call parser, so the probe does not test a template t
 model another call format. The Qwen templates, including those in `tools/chat_templates`, write each
 declared tool as JSON into the System turn, so they report `true`.
 
-`GET /v1/models/{id}` returns the same object for the single configured alias and a `404` for any
-other id.
+`GET /v1/models/{id}` returns the same object for the single configured alias, the image model's own
+object (below) for the image id, and a `404` for any other id.
+
+With the image lane drawing pictures, the catalog carries a **second** entry: the image model.
+`GET /v1/models` appends it after the chat entry, and the same array is published under both `data`
+and `models` (`src/serve/openai_common.cpp:310`, `:312`), so a client that reads either key sees it.
+It carries only what an OpenAI model object is defined to carry, and no `meta`, `chat_template_caps`
+or `max_model_len`, because it is a routeable resource (POST `/v1/images/generations` with this id,
+GET `/v1/images/<id>` for its pictures), not a claim that the chat model emits images
+(`src/serve/openai_common.cpp:275-279`):
+
+```json
+{"id": "qwen-image-2.1", "object": "model", "created": 1780000000, "owned_by": "infernix"}
+```
+
+The id is the **file stem of the `--image-artifact` path** (`src/serve/openai_images.cpp:457-460`),
+so `--image-artifact models\qwen-image-2.1.safetensors` advertises `qwen-image-2.1`. A lane attached
+with no pipeline, and a server with no lane, advertise no image model at all: the entry is then
+simply absent, never an empty object.
+
+## Images
+
+The picture half of this server is a separate lane: the Qwen-Image 2.1 pipeline built with
+`-DINFERNIX_IMAGE=ON`, attached by `infernix-serve` when the process is given an image artifact. It
+registers its own three routes; the server proper registers none of them
+(`src/serve/http_server.cpp:683-687`).
+
+| Method and path | Behavior |
+|---|---|
+| `POST /v1/images/generations` | text-to-image; draws the prompt's picture |
+| `POST /v1/images/edits` | instruction-guided edit; a reference image is required |
+| `GET /v1/images/{id}` | the finished picture, or the job's status while no picture exists |
+
+Like every API path above, each answers under the doubled `/v1/v1/...` prefix as well
+(`api_route_pattern` at `src/serve/http_server.cpp:219-220`, normalization at `:223-226`).
+
+Three states, and the answer each gives:
+
+- Built **with** the lane and started with `--image-artifact` and `--image-family`: the routes draw.
+- Built with the lane and started **without** `--image-artifact`: the lane attaches with no pipeline,
+  and every picture request answers `503` with `code: "image_generation_not_configured"`. That answer
+  comes FIRST: before the body is parsed, before the model gate, reading neither the request nor a
+  contract (`src/serve/openai_images_http.cpp:248`, `:257-259`, built at `:59-64`). The startup log
+  says so, and `/v1/models` lists the chat model alone
+  (`src/serve/image_startup.cpp:38-47`).
+- Built **without** the lane (`-DINFERNIX_IMAGE=OFF`): no picture route is registered at all, so the
+  request is the router's own `404` (`src/serve/http_server.cpp:683-687`).
+
+### The picture options
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `--image-artifact PATH` | the image artifact the lane draws by; required together with `--image-family` (`src/serve/image_serve_options.cpp:129-131`) | unset (no pipeline, routes answer 503) |
+| `--image-family NAME` | the family the artifact is read as; the names the startup accepts are printed by `--help` (`src/serve/image_serve_options.cpp:84-88`) | unset |
+| `--image-text-processor PATH` | the text encoder's preprocessor artifact; must be the one belonging to the image artifact | unset |
+| `--image-prompt-enhancer-url URL` | the prompt rewriter sidecar; the host must be the literal `127.0.0.1` or `localhost` with a port (`src/serve/image_serve_options.cpp:100-117`); without it, `prompt_enhance: true` answers `503 image_prompt_enhancer_unavailable` (`src/serve/prompt_enhancer.cpp:20`) | unset (rewriter absent) |
+| `--image-retention-days N` | days a generated picture stays on disk, which is how long its `/v1/images/<id>` URL answers; after that the file is swept and the URL is `404`. `0` keeps every picture forever; above `3650` the start is refused (`src/serve/image_serve_options.cpp:89-94`) | `14` |
+
+### Request fields
+
+Both POST routes take the same JSON body (`/v1/images/edits` additionally accepts
+`multipart/form-data`). Thirteen top-level keys are accepted, and **anything outside the set is
+refused, never ignored**, so a client cannot mistake a dropped field for honored behavior
+(`src/serve/openai_images.cpp:17-20`, refusal at `:180` with `code: "unsupported_parameter"` and
+`param` the offending key). A JSON `null` is treated as absent for every optional field.
+
+| Field | Type | Default | Bounds | Refusal |
+|---|---|---|---|---|
+| `model` | string | required | the chat alias or the image model id | `404 model_not_found` (`src/serve/openai_common.cpp:346-350`, checked at `src/serve/openai_images_http.cpp:282` after parsing) |
+| `prompt` | string | required, non-empty | <= 16,384 bytes (`src/serve/openai_images.h:118`) | `400` missing/empty; `400 string_above_max_length` (`src/serve/openai_images.cpp:193-199`) |
+| `n` | integer | `1` | exactly 1 | `400 image_n_not_supported` (`:204-209`) |
+| `size` | string `WxH` | `768x768` (`src/serve/openai_images.h:46-47`) | each side a multiple of 32 in `[32, 2048]` for this family (`src/serve/openai_images.cpp:47-69`, `plugins/image/families/qwen_image_2_1.cpp:809-810`) | `400 image_size_invalid`; with the two other canvas keys, `400 image_size_conflict` (`:216-223`) |
+| `wh_ratio` | string `W:H` | - | aspect in `[1/64, 64]` (`src/serve/openai_images.h:123-124`) | `400 image_ratio_invalid` (`:104-117`) |
+| `ratio_follow` | string `<imageN>` | - | a 1-based tag naming a reference this request carries | `400 image_ratio_follow_unsupported` (`:240-248`, `:410-418`) |
+| `image` | base64 string, or array of them | absent (edits: required) | 1..4 references, <= 16 MiB decoded (`src/serve/openai_images.h:109`, `plugins/image/families/qwen_image_2_1.cpp:835`) | `400 image_count_invalid`, `image_url_not_supported` (a URL is never fetched, `:384-386`), `image_data_uri_not_base64` (`:388-397`), `image_too_large`, `image_decode_failed` (`src/serve/image_generation_service.cpp:788-804`); on the edit route with none, `400 image_reference_required` (`src/serve/openai_images.cpp:430-433`) |
+| `response_format` | string | `b64_json` | `b64_json` or `url` (`:273-279`) | `400 response_format_not_supported` |
+| `seed` | integer | engine-chosen | >= 0 (`:288-294`) | `400` (no code) |
+| `steps` | integer | `40` (`src/serve/openai_images.h:54`) | `2..100` for this family (`:301-307`, `plugins/image/families/qwen_image_2_1.cpp:815-816`) | `400 image_steps_invalid` |
+| `true_cfg_scale` | number | `1.0` (`src/serve/openai_images.h:55`) | `1.0..20.0` for this family (`:311-321`, `plugins/image/families/qwen_image_2_1.cpp:822-823`); above 1 the step runs the DiT twice | `400 image_cfg_scale_invalid` (NaN is refused with it) |
+| `negative_prompt` | string | empty | <= 16,384 bytes; **required non-empty above the family's CFG floor** (`:340-344`) | `400 string_above_max_length`, `400 image_negative_prompt_required` |
+| `prompt_enhance` | boolean, or `"auto"` | `false` (off) | the rewriter is asked to expand the instruction before the DiT sees it (`src/serve/openai_images.cpp:252-267`) | `400` for any other type; `503 image_prompt_enhancer_unavailable` when `true` names no configured sidecar (`src/serve/image_generation_service.cpp:626-640`); `500 image_prompt_enhancer_failed` / `image_prompt_enhancer_bad_answer` when the sidecar answers badly (`src/serve/prompt_enhancer.cpp:19-22`) |
+
+`seed`, `true_cfg_scale`, `negative_prompt` and `prompt_enhance` are Infernix extensions to the
+OpenAI image request; the rest are OpenAI's own fields.
+
+`prompt_enhance: "auto"` never fails the request for want of a rewriter: it is skipped, and the
+answer says which of the six outcomes it got in `prompt_enhance_outcome`
+(`off`, `skipped_no_reference`, `skipped_already_rewritten`, `skipped_no_rewriter`,
+`skipped_no_device`, `applied`; `src/serve/image_generation_service.h:123-133`).
+
+### The canvas, and what the card gets to decide
+
+An explicit `size` is the canvas, exactly (`src/serve/openai_images.cpp:142`). Otherwise the canvas
+comes from the aspect -- the one `wh_ratio` names, or the reference's own for an edit that names
+nothing -- and the engine fills it at the family's working area (768x768 of area,
+`plugins/image/families/qwen_image_2_1.cpp:841`): both sides are computed from the **area** and
+snapped to the 32-px grid, so the joint sequence costs the same in every direction
+(`src/serve/openai_images.cpp:157-163`), then each side is clamped into `[minimum_dimension,
+maximum_dimension]` (`:164-169`) and the aspect into `[1/64, 64]` (`:154-155`). Text-to-image with
+no aspect gets the 768x768 default. A `size` a client names is never clamped: out of range is the
+`400 image_size_invalid` above.
+
+A canvas this process cannot hold is **drawn at the largest size that fits** instead of refused: the
+server walks its own 32-px grid down, longer side first so the chosen aspect survives, and the
+answer then names both canvases -- `data[0].size` (drawn) and `data[0].size_asked` (sent)
+(`src/serve/image_generation_service.cpp:1214-1222`). Only when not even the floor fits does the
+client see the `503`, whose message carries the need, the predicted largest single allocation, what
+the model can yield, the free memory, the headroom, and whether a smaller canvas would help
+(`src/serve/image_generation_service.cpp:139-151`, `code: "image_vram_insufficient"`,
+`param: "size"`).
+
+### Refusals
+
+Every 400 is `type: "invalid_request_error"` in the OpenAI envelope
+`{"error":{"message","type","param","code"}}` (`src/serve/request_validation.cpp:206-207`,
+`src/serve/openai_common.cpp:326-333`). Beyond the field refusals above:
+
+| Status and code | When |
+|---|---|
+| `400 request body must be a JSON object` (no code) | the body is not an object (`src/serve/openai_images.cpp:176`) |
+| `400 image_mask_not_supported` (`src/serve/openai_images_http.cpp:139`) | a multipart `mask` part: this pipeline edits by instruction and has no mask input |
+| `400 image_unsupported_file_field` (`:143`) | a multipart file part named other than `image` |
+| `400 image_prompt_too_long` (`src/serve/image_generation_service.cpp:910-914`) | prompt plus canvas exceed the family's joint sequence; the message carries the family's numbers |
+| `404 image_not_found` (`src/serve/openai_images_http.cpp:331-335`) | `GET /v1/images/{id}` with no picture and no stored job, including after the retention sweep |
+| `409 image_job_already_exists`, `image_job_transition_rejected` (`src/serve/image_job_store.cpp:106-109`, `:41-43`) | a job id collision, and a state the store's transition table forbids |
+| `429 image_interlude_in_flight`, `image_interlude_busy` (`src/serve/image_generation_service.cpp:1276-1281`) | another draw holds the card, or the LLM never reached a safe point to yield |
+| `500 image_request_unservable`, `image_artifact_failed`, `image_generation_failed`, `image_need_unpriceable`, `image_store_capacity_exceeded` (`:1294-1307`, `:995-1017`, `src/serve/image_job_store.cpp:36-39`) | a kernel refused the geometry the host admission handed it, a weight could not be bound, the draw failed, a job the serve cannot price, a store at capacity |
+| `503 image_engine_degraded`, `image_interlude_failed`, `image_store_active_full`, `image_interlude_unsupported`, `engine_unavailable` (`:1282-1309`, `:554-561`, `src/serve/image_job_store.cpp:252-253`) | the card is not healthy right now, the handover failed before the draw, every job slot is busy, the loaded model has no handover to give, the engine is gone |
+| `401 invalid_api_key` (`src/serve/http_server.cpp:551-556`) | any picture route with `--api-key` set and no matching `Authorization: Bearer` or `x-api-key`; `/health` and CORS preflight stay unauthenticated (`:542`) |
+
+A draw that fails after the LLM was restored is the job's own failure: the queue's other requests
+continue, and the picture is retried by sending the request again.
+
+### The answer
+
+`b64_json` (the default) returns the OpenAI image object with the picture base64-encoded; `url`
+returns the artifact route's URL for the same picture. Both forms are `created` (epoch seconds) plus
+a `data` array of exactly one item (`src/serve/openai_images.cpp:438-455`):
+
+```json
+{"created": 1780000000, "data": [{"b64_json": "iVBORw0KGgo...", "revised_prompt": "..."}],
+ "prompt_enhance_outcome": "applied"}
+```
+
+`revised_prompt` appears only when the rewriter supplied one, `size` and `size_asked` only when the
+card drew a smaller canvas than the request named, and `prompt_enhance_outcome` rides on both forms
+as the additive lane key (`src/serve/image_generation_service.cpp:1209-1213`). There is no `usage`
+object: a picture is not billed in tokens.
+
+`GET /v1/images/{id}` serves the stored picture (`id` is `img-<created>-<sequence>`,
+`src/serve/openai_images.cpp:462-475`) from `images/<id>.png` beside the server's working directory
+(`src/serve/image_generation_service.cpp:268-271`) as `Content-Type: image/png` with
+`Cache-Control: no-store`; while no file exists it answers the stored job's status object
+(`{"id", "status", "progress_percent"}`, `status` `running` until terminal, plus
+`prompt_enhance_outcome` when the job carries it;
+`src/serve/image_generation_service.cpp:522-538`), and with neither, `404 image_not_found`
+(`src/serve/openai_images_http.cpp:309-336`).
+
+### Reading the lane from the other endpoints
+
+`GET /v1/capabilities` grows four keys when a lane is attached
+(`src/serve/http_server.cpp:915-919`): top-level `image_generation` and `image_edit`, and
+`endpoints.images_generations` and `endpoints.images_edits`. Both blocks are always present, so a
+process with the lane and no image model publishes them as `null`: that is the lane's own way of
+reporting which routes exist and which answer 503. With no lane in the build, none of the four keys
+appear. The blocks are the lane's answer, published as it wrote it
+(`plugins/image/serve/image_module.cpp:145-147`), and every number in them is a field of the
+contract the parsers validate against, so a client that reads only this document is reading the
+limits the routes enforce: `model`, `endpoint`, `artifact_endpoint`, `health` (naming the two
+`/health` fields below), `response_formats`, `dimensions`, `steps`, `true_cfg_scale`,
+`negative_prompt`, `reference_image`, `canvas` (`keys`, `give_at_most_one`, `vram_downgrade`,
+`size`, `wh_ratio`, `ratio_follow`, `joint_sequence`, `refusals`, and the two canvas defaults,
+`plugins/image/serve/image_module.cpp:214-277`), `prompt`, the flat `refusals` map
+(`:294-384`), `automatic_from_chat`, `chat_tool` (`generate_image`) and
+`chat_max_images_per_request` (4) (`:386-389`), `chat_picture_detail`, `chat_tool_attempts`,
+`chat_tool_refusals`, and `prompt_enhancer` (with `reported_as` naming
+`prompt_enhance_outcome` and its values, `:484-543`); the edit block adds `fields`,
+`content_types`, `reference_required`, `reference_max`, `reference_formats` and
+`accepts_url_reference: false` (`:457-467`). `prompt_enhancer.model` is erased from both blocks when
+the family names no rewriter (`:591-594`).
+
+`GET /health` grows the lane's busy signal next to `status`
+(`plugins/image/serve/image_module.cpp:135-143`):
+
+```json
+{"status": "ok", "image_jobs": {"in_flight": 1, "oldest_age_seconds": 37}}
+```
+
+An `in_flight` above 0 means the card is drawing a picture, not hung: the chat routes resume once the
+interlude restores the LLM (`plugins/image/serve/image_module.cpp:174-179`). A keepalive that only
+asks whether the chat model answers reads a picture's queue as death and kills a job that was
+succeeding, which is what these two fields exist to prevent. `oldest_age_seconds` is 0 when nothing
+is in flight (`src/serve/image_generation_service.cpp:505-509`). The fields are **omitted entirely**
+-- not zeroed -- when this server has no lane, and when its lane has no pipeline
+(`src/serve/http_server.cpp:619-627`).
+
+The chat routes reach the same pipeline without a tool call of the client's own: the server runs
+`generate_image` inside the request (up to 4 pictures per request) and reports what it did in the
+lane's `image_tool_attempts` witness ([OpenAI Chat Completions](#openai-chat-completions)). The
+parameters `clamp` in `--thinking-budget-policy` are the chat thinking budget's, not the picture
+lane's: they are documented under [Server options](#server-options) with the `strict`, `clamp` and
+`ignore` handling of a request whose thinking budget cannot fit, and the picture surface above has
+no policy of that name.
 
 ## OpenAI Chat Completions
 
