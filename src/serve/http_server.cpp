@@ -615,8 +615,17 @@ void HttpServer::register_routes() {
     server_.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
         const bool available = service_ != nullptr && service_->is_available();
         res.status           = available ? 200 : 503;
-        res.set_content(nlohmann::json{{"status", available ? "ok" : "unavailable"}}.dump(),
-                        "application/json");
+        nlohmann::json body  = {{"status", available ? "ok" : "unavailable"}};
+        // The busy signal. A keepalive that only asks "does the chat model answer" cannot tell a
+        // drawing engine from a dead one: a chat request queued behind a two-minute picture waits
+        // through the whole interlude and times out, and killing the serve at that moment destroys a
+        // job that was succeeding -- measured on 2026-11-01 22:30. Only the lane knows whether a
+        // picture is in flight, so it says so here, where a supervisor looks first
+        // (ImageModule::append_health_fields). The fields are omitted entirely when this server has no
+        // lane, and when its lane has no pipeline, rather than promising a zero nobody can distinguish
+        // from an answer.
+        append_image_health_fields(*this, body);
+        res.set_content(body.dump(), "application/json");
     });
     server_.Get(api_route_pattern("/models"),
                 [this](const httplib::Request& req, httplib::Response& res) {

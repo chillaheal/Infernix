@@ -189,7 +189,10 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
     try {
         const bool return_progress   = request.return_progress;
         const bool timings_per_token = request.timings_per_token;
-        auto stream                  = std::make_shared<HttpGenerationStream>(std::move(prepared));
+        // The provider runs after this handler returns, so the request the picture rounds extend has to
+        // outlive the handler. Moving it here is free: the aggregate path returned already.
+        auto generation = std::make_shared<GenerationRequest>(std::move(request.generation));
+        auto stream     = std::make_shared<HttpGenerationStream>(std::move(prepared));
         auto encoder = std::make_shared<OpenAIChatStream>(identity, request.include_usage,
                                                           timings_per_token, return_progress,
                                                           options_.usage_chunk_choice);
@@ -197,7 +200,8 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, encoder, lifecycle, return_progress, timings_per_token,
+            [this, stream, encoder, lifecycle, generation, return_progress, timings_per_token, image,
+             picture_url_base, picture_correlation, make_observation,
              remember_reasoning](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
                     sink.done();
@@ -220,44 +224,82 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
                     render_and_write(transport, [&] { return encoder->start(); });
                 };
 
+                // `live` is whether this round's events reach the client. A round that only asked
+                // for a picture carries nothing: its prose is not part of the answer, and its start,
+                // prompt-progress and per-token timing would open a second generation inside the one
+                // streamed message. Its text still reaches the client as the answer's tail, because
+                // the lane keeps everything already streamed in front of it
+                // (plugins/image/serve/chat_image_tool.cpp's run_chat_image_rounds).
+                const auto run_stream_round = [&](PreparedRequest& slot, bool live) {
+                    StreamSink output;
+                    if (live) {
+                        output.on_start = [&](const infernix::GenerationStart& start) {
+                            encoder->note_start(start);
+                            if (return_progress) {
+                                open();
+                                render_and_write(transport,
+                                                 [&] { return encoder->initial_prompt_progress(); });
+                            }
+                        };
+                        if (return_progress) {
+                            output.on_progress = [&](const infernix::PromptProgress& progress) {
+                                open();
+                                render_and_write(transport,
+                                                 [&] { return encoder->prompt_progress(progress); });
+                            };
+                        }
+                        if (timings_per_token) {
+                            output.on_timing =
+                                [&](const infernix::GenerationTimingObservation& timing) {
+                                    encoder->note_timing(timing);
+                                };
+                        }
+                        output.on_content = [&](const std::string& text) {
+                            open();
+                            render_and_write(transport, [&] { return encoder->content_delta(text); });
+                        };
+                        output.on_reasoning = [&](const std::string& text) {
+                            open();
+                            render_and_write(transport, [&] { return encoder->reasoning_delta(text); });
+                        };
+                        output.on_tool_call = [&](const infernix::ToolCallDelta& delta) {
+                            open();
+                            render_and_write(transport, [&] { return encoder->tool_call_delta(delta); });
+                        };
+                    }
+                    output.is_cancelled = [&] { return transport.poll(); };
+                    return service_->run(slot, &output);
+                };
+
                 GenerationOutcome outcome;
                 try {
-                    StreamSink output;
-                    output.on_start = [&](const infernix::GenerationStart& start) {
-                        encoder->note_start(start);
-                        if (return_progress) {
-                            open();
-                            render_and_write(transport,
-                                             [&] { return encoder->initial_prompt_progress(); });
-                        }
-                    };
-                    if (return_progress) {
-                        output.on_progress = [&](const infernix::PromptProgress& progress) {
-                            open();
-                            render_and_write(transport,
-                                             [&] { return encoder->prompt_progress(progress); });
-                        };
+                    outcome = run_stream_round(stream->prepared, true);
+                    if (chat_image_round_needed(image, outcome)) {
+                        // The picture draws with the Engine loop stopped, so the handler sits inside the
+                        // draw and the stream would go silent: the lane says what that silence carries on
+                        // the wire. The ticker is also the stall watchdog's only observer -- only its
+                        // thread sees that the job stopped reporting, and only the lane knows when that
+                        // means a wedge (serve/http_transport.h, serve/image_job_progress.h's `armed`
+                        // gate, opened by the family's device step).
+                        HeartbeatTicker ticker(
+                            transport,
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
+                            });
+                        auto rounds = run_chat_image_rounds(
+                            image, *generation, std::move(outcome),
+                            [&] {
+                                stream->prepared =
+                                    service_->prepare(*generation, GenerationConsumerMode::Streaming,
+                                                      make_observation(),
+                                                      [&] { return transport.poll(); });
+                                return run_stream_round(stream->prepared, false);
+                            },
+                            picture_url_base, "openai_chat", picture_correlation);
+                        outcome       = std::move(rounds.answer);
+                        outcome.text += chat_image_missing_url_suffix(image, outcome.text, rounds);
                     }
-                    if (timings_per_token) {
-                        output.on_timing = [&](const infernix::GenerationTimingObservation& timing) {
-                            encoder->note_timing(timing);
-                        };
-                    }
-                    output.on_content = [&](const std::string& text) {
-                        open();
-                        render_and_write(transport, [&] { return encoder->content_delta(text); });
-                    };
-                    output.on_reasoning = [&](const std::string& text) {
-                        open();
-                        render_and_write(transport, [&] { return encoder->reasoning_delta(text); });
-                    };
-                    output.on_tool_call = [&](const infernix::ToolCallDelta& delta) {
-                        open();
-                        render_and_write(transport, [&] { return encoder->tool_call_delta(delta); });
-                    };
-                    output.is_cancelled = [&] { return transport.poll(); };
-
-                    outcome = service_->run(stream->prepared, &output);
                 } catch (...) {
                     return end_failed_stream_generation(
                         *lifecycle, [](const ApiError& error) -> const ApiError& { return error; },

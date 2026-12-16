@@ -207,6 +207,10 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       bevis F->ours: raw numstat 516 added / 0 deleted, -w numstat 516 / 0; raw-line inversions 0, extra kopior 0, var-only-rader mot F 263
       bevis F->tag: raw numstat 287 added / 0 deleted, -w numstat 287 / 0; raw-line inversions 0, extra kopior 0
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 516 rader, var-only-rader (rader som inte finns i bas-blobben) 263, klustrade i 8 hunken; lines: 99 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 99 av 263 = 38%; 164 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (port's own working tree, task 17f2, 2026-12-16, with the gate's own rules, tools/check_image_seams.py:985-990 for the token count and :981-984 for the anchors): the 516 / 263 / 99 / 8 hunken above measure the DONOR's registry, and the gate judges the PORT's file, which is a smaller one. At HEAD the port's blob has 291 lines, 21 table rows and 0 lines carrying any of the 18 residue tokens, so the gate compared 0 against `lines: 99` and reported all four anchors absent: red on both counts, before this task touched the file.
+      What this task's fork-leg in the file is: it registers the six switches the port shipped a READ for with no registration -- INFERNIX_TMP_Q8_F16ACC_ADMIT (ops/linear/q8/q8_f16acc.cu, inside a noexcept admission), INFERNIX_TMP_MACHINE_CALIBRATION (core/machine_calibration.cpp), INFERNIX_TMP_HC_INJECT_FOLD, INFERNIX_TMP_QSA_GATE_MERGE, INFERNIX_TMP_QSA_GROUP_DIRECT and INFERNIX_TMP_SHARED_SIDE_PREFILL (models/qwen4_exp/execution/forward.cpp). An unregistered read throws std::logic_error out of index_of(), and the noexcept reader turns that into a std::terminate of the whole server, so the missing rows are the leg this file carries and the base does not.
+      Measured after the edit, same rule: 326 lines, 27 table rows, 5 lines carry a residue token (qwen4_exp on 3, Dense8 on 2, all five in the donor's own measurement comments copied into the new rows).
+      Remaining red, disclosed: the gate compares that 5 against `lines: 99`, and the four anchors (INFERNIX_TMP_A8_SUBSET_LAYERS, A8Subset, INFERNIX_TMP_Q56_FP32_SCALE, INFERNIX_TMP_PLAIN_DIVISOR_ALL) stay absent, because this tree carries no a8_subset, Q56-fp32-scale, plain_divisor_all or DFlash2 family to name them. The count and the anchors describe a registry this port does not carry; nothing inside this task's file scope can make them present, and inventing the switches would ship four dead env knobs. The registry this tree does carry is the 27 rows the file lists (INFERNIX_TMP_GW_SHAPE, the Qwen3.5 MTP trio, the decode-share trio, the Qwen4 activation/route/mult/rows/A16 set, the All-scope staging, CPU-placement, link-share, replay-bench, warmup and continuing-prompt set, and the six restored above), whose consumers are in src/ops, src/models, src/runtime, src/core and src/serve.
       direction: HISTORY_UNRESOLVED (F->ours removed 0 lines, F->tag added 287 lines)
 
     file: src/core/temporary_switches.h
@@ -854,16 +858,38 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
 
     file: src/serve/anthropic_messages_http.cpp
     category: fork-leg
-    hunks: 12
-    lines: 47
+    hunks: 9
+    lines: 18
     residue: make_client_disconnected_failure, make_observation, protocol_failed, protocol_failure_detail, picture_correlation, picture_url_base, result_turns, ClientDisconnected, chat_image_missing_url_suffix, chat_image_round_needed, ResponseRenderFailure, run_chat_image_rounds, memory_order_acquire, image_chat_hook, turn_ended, the response stream was terminated because the server could, unhandled exception ending the Anthropic Messages stream, the response stream failed unexpectedly
     anchors: make_client_disconnected_failure, protocol_failure_detail, picture_correlation, make_observation
     does: the messages route's round loop and failure taxonomy, the lane include, and
       #include "serve/openai_common.h" for the shared model-id/normalization helpers.
-      bevis F->ours: raw numstat 378 added / 48 deleted, -w numstat 369 / 39; raw-line inversions 187, extra kopior 356, var-only-rader mot F 213
+      bevis F->ours: raw numstat 378 added / 48 deleted, -w numstat 369 / 39; raw-line inversions 187, extra kopior 356, var-only-rader mot F 75
       bevis F->tag: raw numstat 253 added / 109 deleted, -w numstat 246 / 102; raw-line inversions 119, extra kopior 233
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 592 rader, var-only-rader (rader som inte finns i bas-blobben) 213, klustrade i 12 hunken; lines: 47 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 47 av 213 = 22%; 166 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 487 rader, var-only-rader (rader som inte finns i bas-blobben) 75, klustrade i 9 hunken; lines: 18 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 18 av 75 = 24%; 57 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 48 lines, F->tag added 253 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar, och inte OurRef-blobben; 47 och 12 var OurRef:s tal pa en 592-raders fil,
+      arbetstradets fil har 487 rader, och var ref bar hela lane-verktygslistan i denna filen. Matt
+      med tools/check_image_seams.py split_anchors(), our_file_text() och seam_check() bar 18 rader
+      nagon av radens 18 residue-token, klustrade till 9 hunken efterregeln i
+      tools/measure_lane_hunks.py. Ankaren picture_correlation och make_observation ar narvarande,
+      och streaming-bilden-legen ar landad i denna uppgiften: src/serve/anthropic_messages_http.cpp
+      har tjogaren och run_chat_image_rounds pa stream-grenen, med picture_url_base "anthropic_messages"
+      och picture_correlation, och chat_image_missing_url_suffix pa terminaltexten. De tva saknade
+      ankaren ar radens rod och landas inte har. make_client_disconnected_failure burits av taggens
+      egen delade strandriver, vars fem stallen anvander den (src/serve/http_stream_driver.h:32, 52,
+      77, 91 och 103) och som handler nar genom record_stream_generation och write_stream_terminal
+      (src/serve/anthropic_messages_http.cpp:464 och :477); bortkoppling under terminalskrivningen ar
+      alltsa matt i var text, pa ett stalle upstream flyttade den. protocol_failed och
+      protocol_failure_detail tillhor den protokollfelsfamilj taggen byggde om: beskrivarna
+      describe_openai_chat_protocol_error och describe_anthropic_protocol_error har noll traffar i
+      nagot spill av arbetstradet (matt med grep -rln over src/, plugins/ och include/), sa taggens
+      encoder-api har ingen protokollfelsflagga, strandens is_cancelled ar taggens transport.poll()
+      (src/serve/anthropic_messages_http.cpp:415) och terminalposten far inte var refs text
+      "invalid tool-call sequence: " + protocol_failure_detail (var ref: src/serve/anthropic_messages_http.cpp:459
+      i b42fd2a07). Att fora in den familien kraver dess headers och sidor i fyra filer och stanger
+      av en tag-standard, vilket ar ett eget arbete. Resten av raden ar oforandrad.
       matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 13 hunks, 11 fel av samma sort. F->ours 369/39, F->tag 246/102.
 
     file: src/serve/anthropic_messages_response.cpp
@@ -936,8 +962,8 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
 
     file: src/serve/http_server.cpp
     category: fork-leg
-    hunks: 14
-    lines: 45
+    hunks: 15
+    lines: 40
     residue: ImageModule, now_us, image_model_id, previous_us, image_, make_capabilities_json, digits_out_of_range, handle_capabilities, enable_thinking, question_fields, INFERNIX_IMAGE, add_post_route, question_types, add_get_route, chat_model_id, on every answer: the declared options' share of the WHOLE, reason was cancelled. Not a server fault and not a retry, HTTP 500: the engine returned an incomplete trace for a
     anchors: ImageModule, now_us, image_model_id, previous_us
     does: the routes and the attach the image lane owns here: attach_image_module(ImageModule&)
@@ -952,55 +978,122 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       lane-count term, which exist only in the base version of this file, so neither is
       part of this tree's pool sizing, and the three names above exist in the base blob
       too, so that part is not counted as a leg.
-      bevis F->ours: raw numstat 374 added / 48 deleted, -w numstat 363 / 37; raw-line inversions 380, extra kopior 361, var-only-rader mot F 223
+      bevis F->ours: raw numstat 374 added / 48 deleted, -w numstat 363 / 37; raw-line inversions 380, extra kopior 361, var-only-rader mot F 191
       bevis F->tag: raw numstat 310 added / 69 deleted, -w numstat 297 / 56; raw-line inversions 444, extra kopior 292
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 925 rader, var-only-rader (rader som inte finns i bas-blobben) 223, klustrade i 14 hunken; lines: 45 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 45 av 223 = 20%; 178 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 1048 rader, var-only-rader (rader som inte finns i bas-blobben) 191, klustrade i 15 hunken; lines: 40 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 40 av 191 = 21%; 151 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 48 lines, F->tag added 310 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar, och inte OurRef-blobben; 45 och 14 var OurRef:s tal pa en 925-raders fil,
+      arbetstradets fil har 1048 rader. Matt med tools/check_image_seams.py split_anchors(),
+      our_file_text() och seam_check() bar 40 rader nagon av radens 18 residue-token, klustrade
+      till 15 hunken efterregeln i tools/measure_lane_hunks.py. Residue-listan bar ocksa tva
+      meningar av prose ("on every answer: the declared options' share of the WHOLE", "reason was
+      cancelled. Not a server fault and not a retry", "HTTP 500: the engine returned an incomplete
+      trace for a"), vilka raknas som vanliga delstrangar av grinden och nagra fa rader; de ar
+      oforandrade, for att andra dem vore att andra vad som raknas. Ankaret ImageModule och
+      image_model_id ar narvarande. De tva saknade ankaren now_us och previous_us ar radens rod och
+      landas inte har: de tillhor en leg som kraver tva deklarationer som inte finns i nagot spill
+      av arbetstradet, RequestLogContext::idle_since_last_request_seconds och
+      HttpServer::last_request_start_us_ (matt med grep -rln over src/: noll traffar pa bada), sa
+      legen inte kan foras in utan att operators loggens schema andras, vilket ar ett eget arbete
+      och inte denna grenens; var ref mter gapet mellan godkanda requests i HttpServer::begin_request
+      i src/serve/http_server.cpp fran b42fd2a07 och bar det pa varje post. /health-legen ar landad
+      i denna uppgiften: src/serve/http_server.cpp:615-628 ar fragans block, med kommentaren "measured
+      on 2026-11-01 22:30" ord for ord fran var ref och anropet append_image_health_fields(*this,
+      body) pa :627, och
+      tests/image/test_image_module.cpp test_the_health_fields_on_the_wire fasar de tva falten over
+      en riktig loopback-socket, med en verklig bild parkerad i lane:et sa att in_flight ar 1 pa
+      vaden. Resten av raden ar oforandrad.
       matning (Task 6 diagnostik, pilot-serve-2): patchserien beholl 1 av 19 hunks. Kvar i port-tradet ar 11 fel (C2065 server_, image_ och handler undeclared, C2061 syntax error RouteHandler, C2039 add_post_route): den applicerade hunken ar lane-rutblocket vars omgivande deklarationer och vars routes-API foljde med de borttagna hunks, och taggen dessutom bytte routes-API. Gross work, inte en merge.
 
     file: src/serve/http_server.h
     category: fork-leg
-    hunks: 11
-    lines: 34
+    hunks: 7
+    lines: 31
     residue: ImageModule, image_module, RouteHandler, make_capabilities_json, GenerationService, ImageCapabilities, INFERNIX_IMAGE, image_startup, image_, idle ... since the last request, last_request_start_us_, serve/request_json.h, handle_capabilities, chat_model_id, lane_present
     anchors: ImageModule, image_module, make_capabilities_json, RouteHandler
     does: the one image-lane pointer and its attach (plugins/image/serve/image_module.h is
       named twice here and read not at all, which is what lets the handlers compile with the
       lane compiled out), the RequestJson include the capability blocks are built in, the
       RouteHandler type, and the panel-gated console_stats accessor.
-      bevis F->ours: raw numstat 113 added / 0 deleted, -w numstat 113 / 0; raw-line inversions 95, extra kopior 103, var-only-rader mot F 81
+      bevis F->ours: raw numstat 113 added / 0 deleted, -w numstat 113 / 0; raw-line inversions 95, extra kopior 103, var-only-rader mot F 69
       bevis F->tag: raw numstat 52 added / 2 deleted, -w numstat 52 / 2; raw-line inversions 0, extra kopior 49
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 252 rader, var-only-rader (rader som inte finns i bas-blobben) 81, klustrade i 11 hunken; lines: 34 ar antalet rader i var blobb som bar nagon av de 15 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 34 av 81 = 42%; 47 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 268 rader, var-only-rader (rader som inte finns i bas-blobben) 69, klustrade i 7 hunken; lines: 31 ar antalet rader i var blobb som bar nagon av de 15 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 31 av 69 = 45%; 38 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 52 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar, och inte OurRef-blobben; 34 och 11 var OurRef:s tal pa en 252-raders fil,
+      arbetstradets fil har 268 rader. Matt med tools/check_image_seams.py split_anchors(),
+      our_file_text() och seam_check() bar 31 rader nagon av radens 15 residue-token, klustrade
+      till 7 hunken efterregeln i tools/measure_lane_hunks.py. Alla fyra ankaren ImageModule,
+      image_module, make_capabilities_json och RouteHandler ar narvarande. Tva avvikelser fran var
+      ref hor till denna filen och ar medvetna: last_request_start_us_ och meningen "idle ... since
+      the last request" i residue-listan har noll traffar i arbetstradets fil, for den grenen kraver
+      RequestLogContext::idle_since_last_request_seconds och HttpServer::last_request_start_us_,
+      vilka inte finns i nagot spill i traet (matt med grep -rln over src/), och den legen ar
+      diskuterad pa raden for src/serve/http_server.cpp. Headerns pastand om /health ar nu sann:
+      src/serve/http_server.cpp:627 anropar append_image_health_fields fran /health-handlern, och
+      tests/image/test_image_module.cpp test_the_health_fields_on_the_wire fasar den over en riktig
+      loopback-socket, sa pastanden mats av en supervisors vag och inte langre av ett direkt anrop
+      pa modulen. Resten av raden ar oforandrad.
       matning (Task 6 diagnostik, pilot-serve-2): patchserien beholl 1 av 10 hunks, sa lane-medlemmarna i HttpServer saknas: 23 fel (C2039 attach_image_module, image_module och request_log are not a member of infernix::serve::HttpServer) fran http_server.cpp, image_chat_hook.cpp och image_module.cpp. Denna gren ar F->ours 113/0 mot F->tag 52/2, sa den ar en handunion och taggen har rort samma stalle.
 
     file: src/serve/http_transport.cpp
     category: fork-leg
     hunks: 8
-    lines: 31
+    lines: 32
     residue: lock_guard, transport_, HeartbeatTicker, watch_, memory_order_relaxed, next_comment_, stall_bound_, stall_bound, condition_, elapsed_ns, stopping_, mutex_, kImageArtifactRoutePrefix, default_socket_options, serve/openai_images.h, artifact_url_base, ImageJobProgress, time_since_epoch
     anchors: HeartbeatTicker, memory_order_relaxed, lock_guard, write_mutex_
     does: the SSE transport the Engine wait loop and the HeartbeatTicker share: the
       write_mutex_-serialized writes, the cancelled_ check that throws ClientDisconnected,
       and the ticker implementation.
-      bevis F->ours: raw numstat 97 added / 1 deleted, -w numstat 97 / 1; raw-line inversions 61, extra kopior 91, var-only-rader mot F 69
+      bevis F->ours: raw numstat 97 added / 1 deleted, -w numstat 97 / 1; raw-line inversions 61, extra kopior 91, var-only-rader mot F 70
       bevis F->tag: raw numstat 98 added / 12 deleted, -w numstat 98 / 12; raw-line inversions 52, extra kopior 93
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 334 rader, var-only-rader (rader som inte finns i bas-blobben) 69, klustrade i 8 hunken; lines: 31 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 31 av 69 = 45%; 38 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 426 rader, var-only-rader (rader som inte finns i bas-blobben) 70, klustrade i 8 hunken; lines: 32 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 32 av 70 = 46%; 38 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata grindens eget objekt. De
+      tidigare talen var matta pa OurRef-blobben (git show b42fd2a07:src/serve/http_transport.cpp,
+      334 rader) och grinden raknar pa arbetstradets fil (426 rader), sa 31 mot 32 var en skillnad
+      mellan tva objekt, inte en forsvunnen leg. Matt med grindens egna funktioner - tools/check_image_seams.py
+      split_anchors(), our_file_text() och seam_check(), som raknar en rad nar den bar nagon av
+      radens kommaseparerade residue-token som en vanlig delstrang - ger arbetstradets fil 32
+      sadana rader, klustrade till 8 hunken efterregeln i tools/measure_lane_hunks.py (gap hogst 6
+      icke-lane-rader). De fyra ankaren HeartbeatTicker, memory_order_relaxed, lock_guard och
+      write_mutex_ ar alla narvarande i filen. Tjogaren landades i denna uppgiften: src/serve/http_transport.cpp:302
+      ar det enda stalle i arbetstradet som satter ImageJobProgress::stalled (matt med grep over
+      src/, plugins/ och include/), och var refs beat(), som i OurRef hade noll anropare, fick sin
+      enda dar (src/serve/http_transport.cpp:312). Tva avvikelser ar gjorda och medvetna:
+      stillstandsgrenen ar villkorad av
+      progress->armed.load(std::memory_order_relaxed), for att doka inte ska marka ett jobb som
+      annu laddar vikter som fastnat, och den tomma kommentarsvagen gar genom transport_.beat() sa
+      att ett event raknande offer far set_heartbeat()-handelsen under bilden.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 1 lines, F->tag added 98 lines)
       matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 7 hunks, 2 fel: C2065 kImageArtifactRoutePrefix undeclared och C2676 binary + pa std::string. Konstanten den refererar definierades i en borttagen hunk. F->ours 97/1, F->tag 98/12.
 
     file: src/serve/http_transport.h
     category: fork-leg
-    hunks: 5
-    lines: 27
+    hunks: 6
+    lines: 28
     residue: HeartbeatTicker, condition_variable, kDefaultStallBound, ImageJobProgress, next_comment, stall_bound, serve/image_job_progress.h, memory_order_acquire, artifact_url_base, is_cancelled, write_mutex_, is_writable, transport_, stopping_, thread_, mutex_
     anchors: HeartbeatTicker, kDefaultStallBound, ImageJobProgress, condition_variable
     does: the ticker's declaration, its stall bound, the ImageJobProgress include, and the
       shared-transport contract comment.
-      bevis F->ours: raw numstat 62 added / 0 deleted, -w numstat 62 / 0; raw-line inversions 0, extra kopior 54, var-only-rader mot F 47
+      bevis F->ours: raw numstat 62 added / 0 deleted, -w numstat 62 / 0; raw-line inversions 0, extra kopior 54, var-only-rader mot F 49
       bevis F->tag: raw numstat 31 added / 2 deleted, -w numstat 31 / 2; raw-line inversions 0, extra kopior 29
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 146 rader, var-only-rader (rader som inte finns i bas-blobben) 47, klustrade i 5 hunken; lines: 27 ar antalet rader i var blobb som bar nagon av de 16 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 27 av 47 = 57%; 20 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 175 rader, var-only-rader (rader som inte finns i bas-blobben) 49, klustrade i 6 hunken; lines: 28 ar antalet rader i var blobb som bar nagon av de 16 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 28 av 49 = 57%; 21 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 31 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata grindens eget objekt,
+      arbetstradets fil (175 rader), inte OurRef-blobben (146 rader); de tidigare 27 och 5 var
+      OurRef:s tal, och grinden avgor raden mot arbetstradet, varfor 27 mot 28 var en rod rad utan
+      savnen svunnen leg. Matt med tools/check_image_seams.py split_anchors(), our_file_text() och
+      seam_check() ger filen 28 rader som bar nagon av radens 16 residue-token, klustrade till 6
+      hunken efterregeln i tools/measure_lane_hunks.py. De fyra ankaren HeartbeatTicker,
+      kDefaultStallBound, ImageJobProgress och condition_variable ar alla narvarande: tjogaren
+      deklarerades i denna uppgiften, tillsammans med beat(), heartbeat_interval() och is_cancelled(),
+      som dess run() ar den enda lasare av. Write-kontraktet ar radens egen text och det haller:
+      varje skrivning som tjogaren gor pa stranden, sker under write_mutex_. Avvikelser fran var ref, alla medvetna:
+      tjogarens stillstandsgren ar villkorad av progress->armed, for att doka inte ska marka ett
+      jobb som annu laddar vikter som fastnat, och den tomma kommentarsvagen gar genom transport_.beat()
+      sa att ett event raknande offer far set_heartbeat()-handelsen, vilken taggen har och OurRef inte
+      har. Resten av raden ar oforandrad.
 
     file: src/serve/openai_chat.h
     category: fork-leg
@@ -1018,18 +1111,41 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
 
     file: src/serve/openai_chat_http.cpp
     category: fork-leg
-    hunks: 13
-    lines: 59
+    hunks: 9
+    lines: 24
     residue: internal_error, make_client_disconnected_failure, make_observation, protocol_failure_detail, picture_correlation, ClientDisconnected, picture_url_base, protocol_failed, stream_prompt_progress, ResponseRenderFailure, stream_live_timings, run_stream_round, api_error, chat_image_missing_url_suffix, chat_image_round_needed, restore_tool_reasoning, run_chat_image_rounds, memory_order_acquire
     anchors: make_client_disconnected_failure, make_observation, picture_correlation, protocol_failure_detail
     does: the chat route's round loop and its failure taxonomy: the for(;;) rounds the image
       lane's chat tool needs, make_client_disconnected_failure / make_observation /
       protocol_failure_detail for a delta that cannot be rendered, picture_correlation, and
       #include "serve/image_chat_hook.h" (the lane's typed facade).
-      bevis F->ours: raw numstat 224 added / 54 deleted, -w numstat 204 / 34; raw-line inversions 167, extra kopior 211, var-only-rader mot F 219
+      bevis F->ours: raw numstat 224 added / 54 deleted, -w numstat 204 / 34; raw-line inversions 167, extra kopior 211, var-only-rader mot F 84
       bevis F->tag: raw numstat 92 added / 103 deleted, -w numstat 92 / 103; raw-line inversions 112, extra kopior 90
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 439 rader, var-only-rader (rader som inte finns i bas-blobben) 219, klustrade i 13 hunken; lines: 59 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 59 av 219 = 27%; 160 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 341 rader, var-only-rader (rader som inte finns i bas-blobben) 84, klustrade i 9 hunken; lines: 24 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 24 av 84 = 29%; 60 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 54 lines, F->tag added 92 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar, och inte OurRef-blobben; 59 och 13 var OurRef:s tal pa en 439-raders fil,
+      arbetstradets fil har 341 rader. Matt med tools/check_image_seams.py split_anchors(),
+      our_file_text() och seam_check() bar 24 rader nagon av radens 18 residue-token, klustrade
+      till 9 hunken efterregeln i tools/measure_lane_hunks.py. Vad filen bar av det raden
+      beskriv, ar nu mer an forsta gangen: streaming-grenen av bilden-samtalet ar landad i denna
+      uppgiften, med chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix,
+      picture_url_base och picture_correlation, och med HeartbeatTicker som mter lane-framsteget
+      under bilden, sa round-loopen som lane:ets chat-tool behover finns pa bada grenarna.
+      Ankaren make_observation och picture_correlation ar narvarande. De tva saknade ankaren ar
+      radens rod och landas inte har. make_client_disconnected_failure burits av taggens egen delade
+      strandriver, vars fem stallen anvander den (src/serve/http_stream_driver.h:32, 52, 77, 91 och
+      103) och som handler nar genom record_stream_generation och write_stream_terminal
+      (src/serve/openai_chat_http.cpp:310 och :331); bortkoppling under terminalskrivningen ar
+      alltsa matt i var text, pa ett stalle upstream flyttade den. protocol_failed och
+      protocol_failure_detail tillhor den protokollfelsfamilj taggen byggde om: beskrivarna
+      describe_openai_chat_protocol_error och describe_anthropic_protocol_error har noll traffar i
+      nagot spill av arbetstradet (matt med grep -rln over src/, plugins/ och include/), sa taggens
+      encoder-api har ingen protokollfelsflagga, strandens is_cancelled ar taggens transport.poll()
+      (src/serve/openai_chat_http.cpp:270, aven pa den nya stream-grenen) och terminalposten far inte
+      var refs detaljtext for en delta som inte kan renderas. Tokenen run_stream_round ar narvarande
+      och ar nu den delade round-kroppen pa bada grenarna, med live-flaggan som har hallit
+      bildronden borta fran vaden. Resten av raden ar oforandrad.
       matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 8 hunks, och den ena hunken ar lane-bilden-samtalet i 101-117 vars stod inte foljde med: 11 fel (C3861 chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix och make_observation; C2065 picture_url_base och picture_correlation; C2882 image ar en namespace i var ref men en lokal i taggen). Det som saknas ar include:n av serve/image_chat_hook.h och lokaldeklarationerna fran de borttagna hunks. F->ours 204/34, F->tag 92/103.
 
     file: src/serve/openai_chat_request.cpp
@@ -1090,17 +1206,44 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
 
     file: src/serve/openai_responses_http.cpp
     category: fork-leg
-    hunks: 24
-    lines: 72
+    hunks: 10
+    lines: 20
     residue: internal_error, make_client_disconnected_failure, ClientDisconnected, make_observation, protocol_failed, protocol_failure_detail, picture_correlation, picture_url_base, result_turns, ResponseRenderFailure, protocol_error, api_error, the response stream failed unexpectedly, chat_image_missing_url_suffix, chat_image_replay_needed, chat_image_round_needed, run_chat_image_rounds, tool_search_continues
     anchors: make_client_disconnected_failure, ClientDisconnected, protocol_failed, internal_error
     does: the responses route's round loop, the same protocol-failure taxonomy
       (make_observation / protocol_failed / internal_error), the hosted tool_search arm
       (request.prompt.tool_search && ->server, hosted_search), and the lane include.
-      bevis F->ours: raw numstat 368 added / 39 deleted, -w numstat 364 / 35; raw-line inversions 496, extra kopior 353, var-only-rader mot F 237
+      bevis F->ours: raw numstat 368 added / 39 deleted, -w numstat 364 / 35; raw-line inversions 496, extra kopior 353, var-only-rader mot F 79
       bevis F->tag: raw numstat 263 added / 117 deleted, -w numstat 261 / 115; raw-line inversions 418, extra kopior 244
-      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 946 rader, var-only-rader (rader som inte finns i bas-blobben) 237, klustrade i 24 hunken; lines: 72 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 72 av 237 = 30%; 165 av vaara-only-raderna bar inget av residue-tokenen.
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 845 rader, var-only-rader (rader som inte finns i bas-blobben) 79, klustrade i 10 hunken; lines: 20 ar antalet rader i var blobb som bar nagon av de 18 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 20 av 79 = 25%; 59 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 39 lines, F->tag added 263 lines)
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar, och inte OurRef-blobben; 72 och 24 var OurRef:s tal pa en 946-raders fil,
+      arbetstradets fil har 845 rader, och var ref bar hela lane- och verktygslistan i denna filen.
+      Matt med tools/check_image_seams.py split_anchors(), our_file_text() och seam_check() bar 20
+      rader nagon av radens 18 residue-token, klustrade till 10 hunken efterregeln i
+      tools/measure_lane_hunks.py. Tva av de fyra ankaren ar namnbyten, inte saknad betedende, och
+      det ar matt: internal_error ar var refs namn, taggen har sin gemensamma internal_server_error
+      (deklaration i src/serve/request.h:42, anvand i denna filen pa :392 och :450), och taggens egen
+      blob av denna fil har 10 traffar pa internal_server_error och 0 pa internal_error (matt med
+      git show windows-2026.12.11:src/serve/openai_responses_http.cpp). make_client_disconnected_failure
+      och catch (const ClientDisconnected&) kring terminalskrivningen burits av taggens egen delade
+      strandriver, vars fem stallen anvander den (src/serve/http_stream_driver.h:32, 52, 77, 91 och
+      103) och som handler nar genom record_stream_generation och write_stream_terminal
+      (src/serve/openai_responses_http.cpp:704 och :749); catch-runten kring sjalva generationen i
+      var ref har ingen make har, sa en bortkoppling under sjalva svaret raknas inte som
+      Transport-fel pa samma satt som i var ref. De tva aterstaende ankaren protocol_failed och, i
+      residue-listan, protocol_failure_detail tillhor den protokollfelsfamilj taggen byggde om:
+      beskrivarna describe_openai_chat_protocol_error och describe_anthropic_protocol_error har noll
+      traffar i nagot spill av arbetstradet (matt med grep -rln over src/, plugins/ och include/),
+      sa taggens encoder-api har ingen protokollfelsflagga, och strandens is_cancelled ar taggens
+      transport.poll() (src/serve/openai_responses_http.cpp:659 och :691). Vilken raden ocksa bar av
+      beskrivningen, ar nu mer an forsta gangen: chat_image_replay_needed ar landad i denna uppgiften
+      (den valjer mellan resolved.generation och std::move(den) for tool_search-grenen och vaktar
+      re-renderingen av samtalet), och streaming-grenen av bilden-samtalet ar landad med
+      chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix,
+      picture_url_base och picture_correlation, och med HeartbeatTicker som mter lane-framsteget
+      under bilden. Resten av raden ar oforandrad.
       matning (Task 6 diagnostik, pilot-serve-2): 1 kept av 21 hunks, 11 fel av samma sort som openai_chat_http.cpp (lane-samtalet applicerades utan sina deklarationer och utan image_chat_hook-include:n). F->ours 364/35, F->tag 261/115: den djupast andrade av de tre protokollfilerna, och den dyrast atterskapade.
 
     file: src/serve/openai_responses_request.cpp

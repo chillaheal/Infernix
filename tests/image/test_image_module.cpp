@@ -9,6 +9,7 @@
 
 #include "image/fake_family.h"
 #include "infernix/image/family.h"
+#include "serve/generation_service.h"
 #include "serve/http_server.h"
 #include "serve/image_generation_service.h"
 #include "serve/image_job_store.h"
@@ -19,15 +20,22 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <regex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -189,6 +197,9 @@ public:
 
     [[nodiscard]] ImageModule& module() { return module_; }
     [[nodiscard]] ImageJobStore& store() { return store_; }
+    // The service behind the lane, for the case that has to put a real job inside it: the busy fields
+    // /health reports are the service's, and a case that only asks the module cannot open one.
+    [[nodiscard]] ImageGenerationService& service() { return service_; }
 
 private:
     ImageJobStore store_;
@@ -461,12 +472,248 @@ void test_the_rounds_run_through_the_module() {
                       "protocol that asked, with the request's own correlation id");
 }
 
+// The chat model behind the server, in the one shape a keepalive needs: available, and silent about
+// everything else. Its bodies are copied from the loopback harness (tests/http_loopback_harness.h),
+// which this suite cannot include: the harness pulls <spdlog/logger.h>, and this target does not carry
+// spdlog's include directory (measured: C1083 on harness line 9 when it was included). The harness's own
+// contract is that a test supplies run(), and the one case here that reaches generation is the image
+// lane's, which is driven through the service, never through this backend.
+class HealthBackend final : public GenerationBackend {
+public:
+    [[nodiscard]] const infernix::EngineOptions& engine_options() const override { return engine_options_; }
+
+    [[nodiscard]] infernix::LoadSummary load_summary() const override {
+        infernix::LoadSummary summary;
+        summary.model_name = "chat-model";
+        return summary;
+    }
+
+    [[nodiscard]] infernix::ModelMetadata model_metadata() const override { return {}; }
+
+    [[nodiscard]] infernix::MemorySummary memory_summary() const override { return {}; }
+
+    [[nodiscard]] infernix::RuntimeStats runtime_stats() const override { return {}; }
+
+    void reset_execution_maxima() noexcept override {}
+
+    [[nodiscard]] bool is_available() const override { return true; }
+
+    [[nodiscard]] bool has_failed() const override { return false; }
+
+    [[nodiscard]] infernix::ModelSamplingDefaults sampling_defaults() const override { return {}; }
+
+    [[nodiscard]] std::vector<infernix::TokenId> tokenize_text(std::string_view) const override { return {}; }
+
+    [[nodiscard]] PreparedRequest prepare(const GenerationRequest&, GenerationConsumerMode,
+                                         infernix::GenerationObservationOptions,
+                                         std::function<bool()>) const override {
+        PreparedRequest prepared;
+        prepared.prompt_tokens = 8;
+        return prepared;
+    }
+
+    [[nodiscard]] PreparedRequest prepare_continuation(const GenerationRequest&, GenerationConsumerMode,
+                                                      infernix::GenerationObservationOptions,
+                                                      std::function<bool()>) const override {
+        throw std::logic_error("the keepalive never continues a generation");
+    }
+
+    GenerationOutcome run(PreparedRequest&, const StreamSink*, std::function<bool()>) override {
+        throw std::logic_error("the keepalive never asks the model to generate");
+    }
+
+    [[nodiscard]] int count_prompt_tokens(const GenerationRequest&, std::function<bool()>) const override {
+        return 8;
+    }
+
+    bool admit(PreparedRequest&, std::function<bool()>,
+               std::chrono::steady_clock::time_point) const override {
+        return true;
+    }
+
+    void stop() noexcept override {}
+
+private:
+    infernix::EngineOptions engine_options_;
+};
+
+// A server on a real loopback socket: the routes the server registers itself, a backend that answers, and
+// a client that asks over TCP. The lane is attached before start(), so no handler thread ever reads the
+// attachment while it is being made -- the same order src/serve/image_startup.cpp uses, and the reason the
+// /health handler can read `image_` with no lock.
+class WireServer {
+public:
+    struct HealthAnswer {
+        int status = 0;
+        Json body  = Json();
+    };
+
+    explicit WireServer(const ServeOptions& options) : port_(reserve_loopback_port()) {
+        ServeOptions served            = options;
+        served.host                    = "127.0.0.1";
+        served.port                    = port_;
+        served.log_stats_interval_ms   = 0;
+        served.log_stats_panel         = false;
+        // The nullptr logger is the one this file already builds its two plain servers with: the server
+        // keeps the pointer and writes nothing when it is empty.
+        server_ = std::make_unique<HttpServer>(served, nullptr);
+        if (port_ <= 0 || !server_->bind()) {
+            throw std::runtime_error("the test server could not bind a loopback port");
+        }
+        server_->attach(backend_);
+        client_ = std::make_unique<httplib::Client>("127.0.0.1", port_);
+        client_->set_connection_timeout(std::chrono::seconds(10));
+        client_->set_read_timeout(std::chrono::seconds(10));
+    }
+
+    ~WireServer() {
+        server_->stop();
+        if (listener_.joinable()) { listener_.join(); }
+    }
+    WireServer(const WireServer&)            = delete;
+    WireServer& operator=(const WireServer&) = delete;
+
+    void attach_lane(ImageModule& module) { server_->attach_image_module(module); }
+    void start() { listener_ = std::thread([this] { (void)server_->listen(); }); }
+
+    // GET /health, as the socket's reader received it. A connection that never answered is the case's own
+    // failure and not a state of the lane, so it is reported as a zero status the checks below refuse.
+    [[nodiscard]] HealthAnswer health() const {
+        const auto response = client_->Get("/health");
+        if (!response) { return HealthAnswer{}; }
+        return HealthAnswer{response->status, Json::parse(response->body, nullptr, false)};
+    }
+
+private:
+    [[nodiscard]] static int reserve_loopback_port() {
+        httplib::Server probe;
+        const int port = probe.bind_to_any_port("127.0.0.1");
+        probe.stop();
+        return port;
+    }
+
+    HealthBackend backend_;
+    int port_ = 0;
+    std::unique_ptr<HttpServer> server_;
+    std::thread listener_;
+    std::unique_ptr<httplib::Client> client_;
+};
+
+// One draw, parked. The service's busy guard is taken before the family is asked to prepare anything, so a
+// job stopped inside prepare is a job the lane counts as in flight with the card untouched -- and the seams
+// this suite leaves unset stay untouched. The seam's answer after the release is the refusal
+// ConfiguredLane always gives, so the parked draw ends where every other draw in this suite ends.
+[[nodiscard]] WireServer::HealthAnswer health_while_a_picture_is_in_flight(ConfiguredLane& lane,
+                                                                          WireServer& server) {
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool parked = false;
+    bool released = false;
+    fake_family::state().seams.prepare =
+        [&](const infernix::image::PreparedJobRequest&)
+        -> std::expected<infernix::image::PreparedJob, infernix::image::PreparedJobFailure> {
+        std::unique_lock lock(mutex);
+        parked = true;
+        condition.notify_all();
+        condition.wait(lock, [&] { return released; });
+        return std::unexpected(infernix::image::PreparedJobFailure{
+            infernix::image::PrepareRefusal::PromptTooLong, "the lane refused this canvas"});
+    };
+
+    std::thread drawing([&] {
+        OpenAIImagesRequest request;
+        request.prompt = "a lighthouse at dusk";
+        request.width  = 64;
+        request.height = 64;
+        request.steps  = 2;
+        try {
+            (void)lane.service().generate(request, 7000);
+        } catch (const std::exception&) {
+            // The refusal the seam answers with: this case reads what the wire said while the draw was
+            // parked, not what the draw ended as.
+        }
+    });
+
+    WireServer::HealthAnswer answer;
+    {
+        std::unique_lock lock(mutex);
+        if (condition.wait_for(lock, std::chrono::seconds(10), [&] { return parked; })) {
+            // The gate is dropped for the read: the draw is parked ON that mutex, and the handler thread
+            // has to reach the service underneath it.
+            lock.unlock();
+            answer = server.health();
+            lock.lock();
+        }
+        released = true;
+    }
+    condition.notify_all();
+    drawing.join();
+    fake_family::state().seams.prepare = &fake_family::default_prepare;
+    return answer;
+}
+
+// The busy fields on the wire. The two checks above call the lane's door directly, which is the lane's
+// contract and not the server's: a /health handler that never asks its attached lane leaves them green with
+// the fields gone from the response a supervisor reads -- exactly what the port shipped when the tag's
+// six-line handler survived and the fork's did not. These cases are the keepalive itself: a GET on a real
+// socket, through the routes the server registers, over the three states the field has.
+void test_the_health_fields_on_the_wire() {
+    ScopedLog log("infernix_task17f1_health_wire.jsonl");
+    const ServeOptions options = lane_options(/*configured=*/true);
+
+    {
+        WireServer server(options);
+        server.start();
+        const WireServer::HealthAnswer answer = server.health();
+        failures += check(answer.status == 200 && !answer.body.is_discarded() &&
+                              answer.body.at("status") == "ok" && !answer.body.contains("image_jobs"),
+                          "a server with no lane attached answers the keepalive as it always did, and promises "
+                          "no picture queue it does not have");
+    }
+
+    {
+        const ServeOptions unconfigured = lane_options(/*configured=*/false);
+        ImageModule module(unconfigured, log.log());
+        WireServer server(options);
+        server.attach_lane(module);
+        server.start();
+        const WireServer::HealthAnswer answer = server.health();
+        failures += check(answer.status == 200 && !answer.body.is_discarded() &&
+                              !answer.body.contains("image_jobs"),
+                          "the attached lane of a process with no pipeline writes no fields to /health, so a "
+                          "zero nobody can tell from an answer is never published");
+    }
+
+    {
+        ConfiguredLane lane(options, log.log());
+        WireServer server(options);
+        server.attach_lane(lane.module());
+        server.start();
+
+        const WireServer::HealthAnswer idle = server.health();
+        failures += check(idle.status == 200 && !idle.body.is_discarded() &&
+                              idle.body.contains("image_jobs") &&
+                              idle.body.at("image_jobs").at("in_flight") == 0 &&
+                              idle.body.at("image_jobs").at("oldest_age_seconds") == 0,
+                          "the wire carries the two busy fields of the attached lane, at zero while nothing draws");
+
+        const WireServer::HealthAnswer busy = health_while_a_picture_is_in_flight(lane, server);
+        failures += check(busy.status == 200 && !busy.body.is_discarded() &&
+                              busy.body.at("status") == "ok" &&
+                              busy.body.at("image_jobs").at("in_flight") == 1 &&
+                              busy.body.at("image_jobs").at("oldest_age_seconds") == 0,
+                          "a draw in flight is on the wire as a busy lane while the chat model keeps answering, "
+                          "which is the one signal that keeps a supervisor off a two-minute picture");
+    }
+}
+
 } // namespace
 
 int main() {
     test_the_lane_without_a_pipeline();
     test_the_lane_with_a_pipeline();
     test_the_rounds_run_through_the_module();
+    test_the_health_fields_on_the_wire();
 
     std::cout << (failures == 0 ? "IMAGE_MODULE_TEST: PASS" : "IMAGE_MODULE_TEST: FAIL") << " ("
               << (failures == 0 ? "all" : std::to_string(failures) + " failed") << ")\n";

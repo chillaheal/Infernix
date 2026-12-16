@@ -377,7 +377,8 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, encoder, lifecycle, state,
+            [this, stream, encoder, lifecycle, state, image, picture_url_base, picture_correlation,
+             make_observation,
              continuation_preparer](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
                     sink.done();
@@ -421,6 +422,39 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                             render_and_write(transport, [&] { return encoder->segment(segment); });
                         },
                         [&](const GenerationOutcome& outcome) { return encoder->identify_calls(outcome); });
+                    if (chat_image_round_needed(image, state->final_outcome)) {
+                        // The lane says what the silence while a picture is drawn carries on the wire.
+                        // A picture round streams nothing of its own: its start would open a second
+                        // message inside the streamed one, and its text reaches the client as the
+                        // answer's tail.
+                        // The ticker is also the stall watchdog's only observer: only this thread can see
+                        // that the job stopped reporting, and only the lane knows when that means a wedge
+                        // (serve/image_job_progress.h, armed by the family's device step).
+                        HeartbeatTicker ticker(
+                            transport,
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
+                            });
+                        auto pictures = run_chat_image_rounds(
+                            image, state->request.generation, std::move(state->final_outcome),
+                            [&] {
+                                stream->prepared = service_->prepare(
+                                    state->request.generation, GenerationConsumerMode::Streaming,
+                                    make_observation(), [&] { return transport.poll(); });
+                                StreamSink quiet;
+                                quiet.is_cancelled = [&] { return transport.poll(); };
+                                return service_->run(stream->prepared, &quiet);
+                            },
+                            picture_url_base, "anthropic_messages", picture_correlation);
+                        state->final_outcome       = std::move(pictures.answer);
+                        state->final_outcome.text += chat_image_missing_url_suffix(
+                            image, state->final_outcome.text, pictures);
+                        // The segment's calls follow its generation.
+                        state->final_calls   = encoder->identify_calls(state->final_outcome);
+                        state->final_results = std::vector<std::optional<RequestJson>>(
+                            state->final_calls.size());
+                    }
                 } catch (...) {
                     return end_failed_stream_generation(*lifecycle, normalize_anthropic_error,
                                                         anthropic_internal_error, send_error);

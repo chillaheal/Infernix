@@ -5,11 +5,17 @@
 
 #include "artifact/schema.h"
 #include "image/fake_family.h"
+#include "image/serve/image_module.h"
 #include "infernix/image/family.h"
 #include "media/encode/png_encode.h"
 #include "models/qwen_image/vae_topology_fixture.h"
+#include "serve/http_transport.h"
+#include "serve/image_chat_hook.h"
+#include "serve/request_log.h"
+#include "serve/serve_options.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -19,9 +25,11 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2538,6 +2546,173 @@ int main() {
         const auto failed_status_percent = failed_status["progress_percent"].get<int>();
         check(failed_status_percent == stall_percent,
               "the status object's percent does not read the job's live state");
+    }
+
+    // The producer half of that flag, on the serving side: the HeartbeatTicker's own thread. A draw whose
+    // step reporting stops is flagged by the ticker that keeps the chat stream alive while the handler sits
+    // inside the draw. The ticker is the ONLY writer of `stalled` (serve/image_job_progress.h): with no
+    // ticker the flag has no writer at all, the step boundary above can never refuse, and a wedged draw
+    // holds the interlude's VRAM with nobody observing it (docs/maintainer/image-integration-points.md).
+    // The wedge is scripted in the execute seam -- the step that owns the progress handle -- so no card is
+    // asked for anything, and the two doors the streaming handlers hand the lane (chat_image_progress_note,
+    // chat_image_watch_progress) are this ticker's arguments, exactly as the handlers pass them.
+    //
+    // The production change each case fails on:
+    //   - delete the stall block from HeartbeatTicker::run() (the elapsed test and `stalled.store(true)`):
+    //     case one never sees a flag, its step gate never refuses, and the wedged job is released and
+    //     succeeds, which is the dead watchdog this suite exists to keep alive;
+    //   - delete the `armed` guard beside it: case two's job, which never entered its DiT loop, is killed
+    //     for a span whose silence is a weight upload (the false positive job_progress.h warns about);
+    //   - stop re-stamping the clock on a step (ImageJobProgress::advance): case three's job is killed for
+    //     being slow, which is the failure the 2026-11-01 keepalive taskkill came out of.
+    {
+        struct TickerRun {
+            bool flagged_by_ticker = false;  // the watchdog's own thread raised the flag
+            bool step_gate_refused = false;  // the pipeline's step boundary refused the job
+            bool job_failed        = false;  // it ended Failed, on the stall message
+            std::size_t beats = 0;           // what the ticker put on the wire
+            std::string first_beat;
+            std::string note;                // the lane's own progress comment
+        };
+        enum class Wedge { Armed, NeverArmed, Advancing };
+
+        const auto drive = [&](Wedge mode, std::chrono::milliseconds stall_bound,
+                               std::chrono::milliseconds patience,
+                               const std::filesystem::path& log_path) -> TickerRun {
+            std::atomic<bool> released{false};
+            std::atomic<bool> reporting{false};
+            std::atomic<bool> step_gate_refused{false};
+            std::shared_ptr<ImageJobProgress> job_progress;
+
+            ExecuteSeam seam = [&](const PreparedJob&, void*,
+                                   const std::shared_ptr<ImageJobProgress>& progress)
+                -> std::expected<FinishedPicture, FinishedJobFailure> {
+                job_progress = progress;
+                if (mode != Wedge::NeverArmed) { progress->arm(); }  // the DiT loop opened the window
+                (void)progress->advance(10);
+                reporting.store(true, std::memory_order_release);
+                if (mode == Wedge::Advancing) {
+                    for (int step = 0; step < 40 && !released.load(std::memory_order_acquire); ++step) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        (void)progress->advance(10 + step * 2);  // every step is liveness
+                    }
+                } else {
+                    // The wedge: the loop stops reporting and stays inside the draw until the watchdog
+                    // acts -- or, bounded, until this case gives up on it, so a dead watchdog fails the
+                    // suite instead of hanging it.
+                    for (int tick = 0;
+                         tick < 5000 && !released.load(std::memory_order_acquire); ++tick) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                }
+                // image_pipeline.cu's step lambda, in its exact condition: the loop leaves the draw at
+                // its next step boundary once the watchdog flagged it, and nowhere else.
+                if (!progress->advance(20)) {
+                    step_gate_refused.store(true, std::memory_order_release);
+                    throw std::runtime_error("image job: stalled, flagged by the serving watchdog");
+                }
+                return fake_picture(0x01U);
+            };
+
+            ImageJobStore store(8, 1 << 20);
+            fake_family::reset();
+            fake_family::state().seams.execute               = seam;
+            fake_family::state().seams.vision                = nullptr;
+            fake_family::state().seams.reference_renderer    = nullptr;
+            ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
+            const ServeOptions options;
+            JsonlRequestLog request_log(log_path.string());
+            ImageModule module(service, options, request_log);
+
+            std::thread worker([&] {
+                try { (void)service.generate(sample_request(), 7000); }
+                catch (const std::exception&) {}
+            });
+            for (int tick = 0; tick < 5000 && !reporting.load(std::memory_order_acquire); ++tick) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            // The ticker beats a sink this case owns: while the handler sits inside the draw these bytes
+            // are the stream's only traffic, and they are the lane's progress comment.
+            std::mutex writes_mutex;
+            std::vector<std::string> writes;
+            httplib::DataSink sink;
+            sink.write = [&](const char* data, std::size_t size) {
+                const std::lock_guard lock(writes_mutex);
+                writes.emplace_back(data, size);
+                return true;
+            };
+            sink.is_writable = [] { return true; };
+            std::atomic<bool> cancelled{false};
+            SseTransport transport(sink, cancelled, std::chrono::milliseconds(2));
+
+            TickerRun out;
+            {
+                const HeartbeatTicker ticker(
+                    transport, [&module] { return chat_image_progress_note(&module); },
+                    [&module] { return chat_image_watch_progress(&module); }, stall_bound);
+                const auto deadline = std::chrono::steady_clock::now() + patience;
+                while (std::chrono::steady_clock::now() < deadline) {
+                    if (job_progress != nullptr &&
+                        job_progress->stalled.load(std::memory_order_relaxed)) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                out.flagged_by_ticker = job_progress != nullptr &&
+                                       job_progress->stalled.load(std::memory_order_relaxed);
+                out.note = chat_image_progress_note(&module);
+                const std::lock_guard lock(writes_mutex);
+                out.beats      = writes.size();
+                out.first_beat = writes.empty() ? std::string() : writes.front();
+            }  // ~HeartbeatTicker stops and joins the ticker, before the sink it writes goes away
+            released.store(true, std::memory_order_release);
+            worker.join();
+            out.step_gate_refused = step_gate_refused.load(std::memory_order_acquire);
+            const auto record = store.get("img-7000-1");
+            out.job_failed    = record != nullptr && record->state == ImageJobState::Failed &&
+                             record->error["message"].get<std::string>().find("stalled") !=
+                                 std::string::npos;
+            return out;
+        };
+
+        std::error_code ignored;
+        const auto log_for = [&](const char* name) {
+            const std::filesystem::path path = std::filesystem::temp_directory_path() / name;
+            std::filesystem::remove(path, ignored);
+            return path;
+        };
+
+        const auto armed = drive(Wedge::Armed, std::chrono::milliseconds(20), std::chrono::seconds(2),
+                                 log_for("infernix_t17f1_watchdog_armed.jsonl"));
+        check(armed.flagged_by_ticker && armed.step_gate_refused && armed.job_failed,
+              "the serving watchdog's ticker flagged the draw that stopped reporting, the pipeline refused "
+              "it at its next step, and it ended Failed on the stall message");
+        check(armed.beats >= 1 && armed.first_beat == armed.note && armed.note == ": image 10%\n\n",
+              "the ticker wrote the lane's own progress comment while the handler sat inside the draw: it "
+              "is the stream's traffic, and it replaces the standard beat instead of joining it");
+
+        const auto cold = drive(Wedge::NeverArmed, std::chrono::milliseconds(20),
+                                std::chrono::milliseconds(300),
+                                log_for("infernix_t17f1_watchdog_cold.jsonl"));
+        check(!cold.flagged_by_ticker,
+              "the watchdog measured nothing of the job that never opened its stall window: a draw that "
+              "has not reached its DiT loop is a weight upload, not a wedge (job_progress.h's `armed` "
+              "gate)");
+
+        const auto slow = drive(Wedge::Advancing, std::chrono::milliseconds(50),
+                                std::chrono::milliseconds(400),
+                                log_for("infernix_t17f1_watchdog_slow.jsonl"));
+        check(!slow.flagged_by_ticker && slow.beats >= 1,
+              "the watchdog left the draw that kept reporting alone and kept the stream alive: it "
+              "measures a stopped clock, not a slow one, and a flagged job is a job the pipeline throws "
+              "at");
+
+        for (const char* name :
+             {"infernix_t17f1_watchdog_armed.jsonl", "infernix_t17f1_watchdog_cold.jsonl",
+              "infernix_t17f1_watchdog_slow.jsonl"}) {
+            std::filesystem::remove(std::filesystem::temp_directory_path() / name, ignored);
+        }
     }
 
     // Generated-image retention. The sweep is the only thing that ever removes a picture, so what it

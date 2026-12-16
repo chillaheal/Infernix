@@ -826,6 +826,19 @@ fork's shape of everything else in those files is not the lane's business.
       the dead `attach_images` (measured: the count is identical with and without it). If the counted 37
       lines move, re-derive them from this row before trusting a build - the checker prints every one of
       them, and the measurement command is in "How the hunk counts here were measured".
+      matning (Task 17F1, 2026-12-16): radens `lines: 37` var sjalvcertifierad och var usel for
+      port-tradet: grinden matsade 35 pa den filen, sa pastanden om att "the checker measured 37"
+      stallde inte mot nagot objekt. Talet ar nu 37 och det ar matt pa det grinden raknar,
+      arbetstradets fil (1048 rader), med tools/check_image_seams.py split_anchors(),
+      our_file_text() och seam_check(), och `hunks: 11` ar klusterreglen i
+      tools/measure_lane_hunks.py (gap hogst 6 icke-lane-rader) pa samma rader. De tva rader som
+      lyfte 35 till 37 ar /health-legen, som ar landad i denna uppgiften:
+      src/serve/http_server.cpp:615-628 ar fragans block, med kommentaren "measured on 2026-11-01
+      22:30" ord for ord fran var ref, och anropet append_image_health_fields(*this, body) pa :627
+      (include:n av serve/image_chat_hook.h finns pa :8). Beviset ar inte ett direkt anrop pa
+      modulen, som de tidigare testerna i tests/image/test_image_module.cpp, utan en GET pa en riktig
+      loopback-socket i test_the_health_fields_on_the_wire i den filen, med en verklig bild parkerad
+      i lane:et sa att in_flight ar 1 pa vaden. De tre ankaren ar narvarande.
 
 ### src/serve/http_server.h
     our path: src/serve/http_server.h
@@ -918,17 +931,21 @@ fork's shape of everything else in those files is not the lane's business.
     category: seam
     anchors: serve/image_chat_hook.h, ImageModule* const image = image_;, inject_chat_image_tool, chat_image_round_needed, run_chat_image_rounds, chat_image_missing_url_suffix, chat_image_progress_note, chat_image_watch_progress
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 18
-    hunks: 8
+    lines: 19
+    hunks: 9
     does: The TOOL_INJECTION seam on the Chat Completions route. **Re-derived by Task 5: `make_chat_image_hook`
       is deleted from the anchors (0 hits in `src/`, gone with Task 4), as is the `ChatImageDoors` handover this
       row described and the `images_` / `run_image_job` reads it said the file keeps - the handler now reads
-      `image_` once, as `ImageModule* const image = image_;` (`:61`), and every lane answer is a door call taking
-      that pointer (`:4` is the include).** The file keeps only its own request, its own `service_` and its own
-      re-prepare/re-run callbacks. The measured 8 clusters are the seam's call sites, all of them one line each:
-      the tool injection (`inject_chat_image_tool`, `:68`), the aggregate round (`chat_image_round_needed`
-      `:121`, `run_chat_image_rounds` `:122`, `chat_image_missing_url_suffix` `:136`) and the streaming round
-      (`:327`, `:335`, `:337`, `:339`, `:350`), where `chat_image_progress_note` and `chat_image_watch_progress`
+      `image_` once, as `ImageModule* const image = image_;` (`:64`, its comment at `:58` and `:61`), and every
+      lane answer is a door call taking
+      that pointer (`:5` is the include).** The file keeps only its own request, its own `service_` and its own
+      re-prepare/re-run callbacks. The measured 9 clusters are the seam's call sites: the tool injection
+      (`inject_chat_image_tool`, `:71`), the aggregate round (`chat_image_round_needed` `:125`,
+      `run_chat_image_rounds` `:126`, `chat_image_missing_url_suffix` `:140`), the streaming capture list
+      (`image` at `:203`, the round's own comment at `:232`) and the streaming round
+      (`chat_image_round_needed` `:277`, the lane's `HeartbeatTicker` at `:284` with its two doors
+      `chat_image_progress_note` `:286` and `chat_image_watch_progress` `:287`, `run_chat_image_rounds` `:290`
+      and `chat_image_missing_url_suffix` `:301`), where `chat_image_progress_note` and `chat_image_watch_progress`
       are the two doors handed to the lane's `HeartbeatTicker`. Everything the lane decides - that
       the `generate_image` tool is offered, when a round is owed, what the drawn picture's URL suffix
       says, what the SSE silence carries while a draw runs, and what a chat draw is filed under in the
@@ -947,6 +964,20 @@ fork's shape of everything else in those files is not the lane's business.
       fail-closed stall check permanently false: the job would hold the interlude's VRAM forever with
       nobody observing it. `serve/image_job_progress.h` and `src/models/qwen_image/image_pipeline.cu`
       are what make the second argument mean something.
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil, som ar
+      det grinden raknar. Med radens egna residue-token, matt med tools/check_image_seams.py
+      split_anchors(), our_file_text() och seam_check(), bar 19 rader nagon av de 8 tokenen och de
+      klustras till 9 hunken efterregeln i tools/measure_lane_hunks.py; traffarna ar rad 5, 58, 61,
+      64, 71, 125, 126, 127, 140, 203, 232, 277, 282, 286, 287, 288, 290, 291 och 301 i filens nu 341
+      rader, sa radnumren ovan ar matta idag och inte fran en 299-raders fil. De atta ankaren ar alla
+      narvarande. Den andra dorren, chat_image_watch_progress, ar landad i denna uppgiften:
+      port-tradet hade hela aggregate-grenen men ingen streaming-gren alls, sa radens egen varning
+      om den permanent falska stillstandskontrollen var sann for denna filen, och den ar inte det
+      langre - tjogaren konstrueras pa :284 och mter lane-framsteget under bilden. Den enda
+      producent som satter ImageJobProgress::stalled ar src/serve/http_transport.cpp:302 (matt med
+      grep over src/, plugins/ och include/), och beviset for att den bites ar traden
+      tests/test_image_generation_service.cpp, vars test faller nar stillstandsgrenen i
+      HeartbeatTicker::run() tas bort.
 
 ### src/serve/openai_responses_http.cpp
     our path: src/serve/openai_responses_http.cpp
@@ -958,8 +989,9 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 10
     does: The same TOOL_INJECTION seam on the Responses route, with the handler's own word
       "openai_responses" as `route_label`. **Re-derived by Task 5: `make_chat_image_hook` is deleted from the
-      anchors (0 hits, gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:388`)
-      after the include at `:4`, and the measured count is 29, not 28.** This file additionally asks `chat_image_replay_needed(image)`
+      anchors (0 hits, gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:402`)
+      after the include at `:5`, and the measured count is 29, re-measured by Task 17F1 on the
+      working-tree file, which is the object the gate counts.** This file additionally asks `chat_image_replay_needed(image)`
       in the two places it decides whether the conversation has to stay whole for the rounds that would
       re-render it (the hosted-tool-search copy and the `messages.clear()`), which is the only reason the
       lane is named outside the round blocks. NOT the lane, and not to be touched: `redact_input_image_urls`,
@@ -969,6 +1001,18 @@ fork's shape of everything else in those files is not the lane's business.
       note AND `chat_image_watch_progress(image)` as the stall watchdog's `watch` - see the Chat
       Completions row for what dropping the second argument silently costs, and
       `src/serve/http_transport.{h,cpp}` for why the ticker lives there.
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil (845
+      rader), som ar det grinden raknar, och meningen ovan var osann i port-tradet fram till denna
+      uppgiften: streaming-grenen av bilden-samtalet fanns inte alls, varken
+      chat_image_round_needed pa stream-grenen, run_chat_image_rounds, chat_image_missing_url_suffix,
+      tjogaren eller dess tva dorren, och chat_image_replay_needed hade noll anropare. Allt det ar
+      landat nu, och det ar matt: rad 402 (lanets ena las), 408 (inject_chat_image_tool), 485 och 493
+      (chat_image_replay_needed, verktygs-sok-grenen och clear():en), 501 och 502 (aggregate-grenen),
+      670, 678, 680, 682, 684 och 749 (streaming-grenen med HeartbeatTicker och dess dorren). Med
+      radens egna residue-token, matt med tools/check_image_seams.py split_anchors(),
+      our_file_text() och seam_check(), bar 29 rader nagon av de 8 tokenen, klustrade till 10 hunken
+      efterregeln i tools/measure_lane_hunks.py, sa `lines: 29` och `hunks: 10` ar det grinden mater
+      och de atta ankaren ar alla narvarande.
 
 ### src/serve/anthropic_messages_http.cpp
     our path: src/serve/anthropic_messages_http.cpp
@@ -980,14 +1024,29 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 9
     does: The same TOOL_INJECTION seam on the Messages route, with "anthropic_messages" as
       `route_label`. **Re-derived by Task 5: `make_chat_image_hook` is deleted from the anchors (0 hits,
-      gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:203`) after the include
-      at `:5`, and the measured count is 21, not 18.** Where the old code said "the hidden image call of the round before is no longer
+      gone with Task 4); the handler reads `ImageModule* const image = image_;` (`:191`) after the include
+      at `:6`, and the measured count is 21, re-measured by Task 17F1 on the working-tree file, which is
+      the object the gate counts.** Where the old code said "the hidden image call of the round before is no longer
       part of this one", the handler keeps its own call bookkeeping and the reason now reads in
       `src/serve/image_chat_hook.cpp`; the handler's remaining comment says only what the handler owns.
       Like its siblings, each round block also constructs the lane's `HeartbeatTicker` with the progress
       note AND `chat_image_watch_progress(image)` as the stall watchdog's `watch` - see the Chat
       Completions row for what dropping the second argument silently costs, and
       `src/serve/http_transport.{h,cpp}` for why the ticker lives there.
+      matning (Task 17F1, 2026-12-16): raden for var omritad for att mata arbetstradets fil (487
+      rader), som ar det grinden raknar, och meningen ovan var osann i port-tradet fram till denna
+      uppgiften: streaming-grenen av bilden-samtalet fanns inte, varken chat_image_round_needed dar,
+      run_chat_image_rounds, chat_image_missing_url_suffix, tjogaren eller dess tva dorren, och
+      segmentets sammanlagda resultat uppdaterades inte efter bildronden. Allt det ar landat nu, och
+      det ar matt: rad 6 (include:n), 191 (lanets ena las), 201 (inject_chat_image_tool), 277 och 278
+      (aggregate-grenen), 380 och 381 (streaming-fangsten av image, picture_url_base och
+      picture_correlation), 425, 433, 435, 437, 439 och 451 (streaming-grenen med HeartbeatTicker,
+      dess dorren, round-loopen och suffixet), 464 och 477 (record_stream_generation och
+      write_stream_terminal, vilka bar bortkopplingsboken). Med radens egna residue-token, matt med
+      tools/check_image_seams.py split_anchors(), our_file_text() och seam_check(), bar 21 rader
+      nagon av de 8 tokenen, klustrade till 9 hunken efterregeln i
+      tools/measure_lane_hunks.py, sa `lines: 21` och `hunks: 9` ar det grinden mater och de sju
+      ankaren ar alla narvarande.
 
 ### src/serve/openai_chat_response.cpp
     our path: src/serve/openai_chat_response.cpp

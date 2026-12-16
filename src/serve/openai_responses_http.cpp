@@ -476,10 +476,21 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     };
     ResponseRounds rounds;
     // Only a hosted tool search continues the conversation; otherwise its copy is not needed.
-    if (request.prompt.tool_search && request.prompt.tool_search->server) {
-        rounds.continuation = std::move(resolved.generation);
+    const bool tool_search_continues =
+        request.prompt.tool_search && request.prompt.tool_search->server;
+    if (tool_search_continues) {
+        // A picture round re-renders this conversation, so the hosted search's continuation takes a
+        // copy and leaves the turns where the round can reach them; with no lane to draw with, the
+        // move is all that is needed.
+        if (chat_image_replay_needed(image)) {
+            rounds.continuation = resolved.generation;
+        } else {
+            rounds.continuation = std::move(resolved.generation);
+        }
     }
-    resolved.generation.messages.clear();
+    // The prompt is submitted, so its text is dead weight -- unless a picture round has to re-render
+    // this conversation, which needs the turns back.
+    if (!chat_image_replay_needed(image)) { resolved.generation.messages.clear(); }
 
     if (!request.stream) {
         const std::function<bool()> cancelled = [&req] { return client_disconnected(req); };
@@ -593,7 +604,10 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     }
 
     try {
-        auto stream                      = std::make_shared<StreamingResponse>();
+        // The provider runs after this handler returns, so the request its rounds extend has to
+        // outlive the handler. Moving it here is free: the aggregate path returned already.
+        auto generation = std::make_shared<GenerationRequest>(std::move(resolved.generation));
+        auto stream     = std::make_shared<StreamingResponse>();
         stream->prepared                 = std::move(prepared);
         stream->rounds                   = std::move(rounds);
         stream->storage.input_turns      = std::move(request.prompt.input_turns);
@@ -608,7 +622,8 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, id, lifecycle, search_request,
+            [this, stream, id, lifecycle, generation, image, picture_url_base, picture_correlation,
+             make_observation, search_request,
              continuation_preparer](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
                     sink.done();
@@ -652,6 +667,35 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
                                              [&] { return stream->encoder->round(round); });
                         },
                         [&](std::size_t index) { return stream->encoder->hosted_search_id(index); });
+                    if (chat_image_round_needed(image, stream->rounds.final_outcome)) {
+                        // The lane says what the silence while a picture is drawn carries on the wire.
+                        // A picture round streams nothing of its own: its deltas would open a second
+                        // reasoning/text item inside the response item already started, and its text
+                        // reaches the client as the answer's tail.
+                        // The ticker is also the stall watchdog's only observer: only this thread can see
+                        // that the job stopped reporting, and only the lane knows when that means a wedge
+                        // (serve/image_job_progress.h, armed by the family's device step).
+                        HeartbeatTicker ticker(
+                            transport,
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
+                            });
+                        auto pictures = run_chat_image_rounds(
+                            image, *generation, std::move(stream->rounds.final_outcome),
+                            [&] {
+                                stream->prepared = service_->prepare(
+                                    *generation, GenerationConsumerMode::Streaming,
+                                    make_observation(), [&] { return transport.poll(); });
+                                StreamSink quiet;
+                                quiet.is_cancelled = [&] { return transport.poll(); };
+                                return service_->run(stream->prepared, &quiet);
+                            },
+                            picture_url_base, "openai_responses", picture_correlation);
+                        stream->rounds.final_outcome       = std::move(pictures.answer);
+                        stream->rounds.final_outcome.text += chat_image_missing_url_suffix(
+                            image, stream->rounds.final_outcome.text, pictures);
+                    }
                 } catch (...) {
                     return end_failed_stream_generation(*lifecycle, responses_error, server_error, send_failed);
                 }

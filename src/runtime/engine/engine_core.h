@@ -507,6 +507,23 @@ public:
         std::lock_guard lock(queue_mutex_);
         // A Degraded interlude is terminal: the restoration could not be confirmed, so the device state is
         // unproven and nothing may be admitted. The serving layer answers it with the engine_unavailable 503.
+        //
+        // What this line actually does, and the rule it breaks: it reads the Program's degraded state while
+        // queue_mutex_ is held, which is the ordering the submit-door leg forbids for the very same check
+        // ("Read before queue_mutex_ is taken", admission_door_held_by_interlude below). The reading is not
+        // free: qwen4's ProgramImpl::interlude_degraded() takes the Program's execution lock. A /health,
+        // /metrics or /v1/models keepalive that arrives during an image interlude -- when the image thread
+        // holds that lock across the quiesce, the yield and the restore -- blocks here, and it blocks with
+        // the Engine's admission queue locked, so every submit, expiry sweep and worker round behind it
+        // waits on the same mutex. The 2 ms door poll beside it carries no such hazard:
+        // service_interlude_door()'s queue_cv_.wait_for predicate reads submit_door_open(), which is a
+        // relaxed atomic load of llm_submit_open_ and takes no Program lock at all, so the requirement's
+        // subject is the degraded check alone. Known issue, stated and left as the code is: the fix is
+        // owner's work (read the flag before taking queue_mutex_, as the door leg does, and settle the
+        // answer after), not a comment's. No path was found that takes queue_mutex_ while holding the
+        // Program's execution lock, and this audit covers the door/preempt/quiesce surface named here --
+        // not every holder of that lock -- so the cost above is measured as a serialization, not as a
+        // demonstrated deadlock.
         if constexpr (kProgramInterlude) {
             if (instance_.program->interlude_degraded()) { return false; }
         }

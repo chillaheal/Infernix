@@ -50,7 +50,8 @@ struct ImageCapabilities {
 // This is a documented Infernix extension, not an OpenAI or Anthropic object; clients are free to
 // ignore it.
 //
-// The document's image half is `image`, and the image lane is its only author: this function adds the two
+// The document's image half is the two top-level keys `image_generation` and `image_edit`, and the image
+// lane is its only author: this function adds the two
 // blocks and the two endpoint names when a lane produced them and adds nothing at all when none did, which
 // is the plain server's document. It reads no limit and names no family: every number the image blocks
 // carry is a field of the selected family's contract, published by the lane that draws by it
