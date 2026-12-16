@@ -207,6 +207,15 @@ private:
     ImageModule module_;
 };
 
+// The lane's /health fields as the socket's reader received them, through the routes the server registers
+// itself. The two lane-shape cases below used to call ImageModule::append_health_fields directly, which is
+// the lane's own door and not the server's: the fields reach a client only via
+// append_image_health_fields (src/serve/image_chat_hook.cpp:91), called from the /health handler
+// (src/serve/http_server.cpp:627), and a handler that stopped asking its attached lane left a direct call
+// green with the fields gone from the answer a supervisor reads. Defined below, where WireServer is.
+void check_health_fields_on_the_wire(ImageModule& module, const ServeOptions& options,
+                                     const std::string& label, bool expect_fields);
+
 // The lane's own answer for a process with NO pipeline: the routes exist and refuse, the document says
 // there is no image model, /health promises no busy fields, and no chat request is offered a tool.
 void test_the_lane_without_a_pipeline() {
@@ -223,10 +232,9 @@ void test_the_lane_without_a_pipeline() {
     failures += check(!module.wants_image_round(image_call_outcome(R"({"prompt":"a"})")),
                       "an answer made of the server's own image calls owes no round to a lane that has no pipeline");
 
-    Json body  = {{"status", "ok"}};
-    module.append_health_fields(body);
-    failures += check(!body.contains("image_jobs"),
-                      "/health promises no picture queue this process does not have");
+    check_health_fields_on_the_wire(module, options,
+                                    "/health promises no picture queue this process does not have",
+                                    /*expect_fields=*/false);
 
     const ImageCapabilities capabilities = module.capabilities_block();
     failures += check(capabilities.lane_present && capabilities.model_id.empty() &&
@@ -311,12 +319,10 @@ void test_the_lane_with_a_pipeline() {
     failures += check(module.wants_image_round(image_call_outcome(R"({"prompt":"a"})")),
                       "an answer made of nothing but the server's own image calls is one");
 
-    Json body = {{"status", "ok"}};
-    module.append_health_fields(body);
-    failures += check(body.contains("image_jobs") &&
-                          body.at("image_jobs").at("in_flight") == 0 &&
-                          body.at("image_jobs").at("oldest_age_seconds") == 0,
-                      "/health carries the two busy fields a supervisor needs to tell a draw from a hang");
+    check_health_fields_on_the_wire(
+        module, options,
+        "/health carries the two busy fields a supervisor needs to tell a draw from a hang",
+        /*expect_fields=*/true);
 
     failures += check(module.progress_note().empty() && module.watch_progress() == nullptr,
                       "with no job in flight the stream has nothing to say and the watchdog nothing to measure");
@@ -652,11 +658,32 @@ private:
     return answer;
 }
 
-// The busy fields on the wire. The two checks above call the lane's door directly, which is the lane's
-// contract and not the server's: a /health handler that never asks its attached lane leaves them green with
-// the fields gone from the response a supervisor reads -- exactly what the port shipped when the tag's
-// six-line handler survived and the fork's did not. These cases are the keepalive itself: a GET on a real
-// socket, through the routes the server registers, over the three states the field has.
+void check_health_fields_on_the_wire(ImageModule& module, const ServeOptions& options,
+                                     const std::string& label, bool expect_fields) {
+    // The lane is attached before start(), the order src/serve/image_module.cpp's own startup uses, so no
+    // handler thread reads the attachment while it is being made.
+    WireServer server(options);
+    server.attach_lane(module);
+    server.start();
+    const WireServer::HealthAnswer answer = server.health();
+    const bool answered = answer.status == 200 && !answer.body.is_discarded() &&
+                          answer.body.contains("status") && answer.body.at("status") == "ok";
+    const bool fields = !answer.body.is_discarded() && answer.body.contains("image_jobs");
+    failures += check(answered && fields == expect_fields,
+                      label + " (status " + std::to_string(answer.status) + ", image_jobs present " +
+                          (fields ? "yes" : "no") + ")");
+    if (!expect_fields || !answered) { return; }
+    failures += check(answer.body.at("image_jobs").at("in_flight") == 0 &&
+                          answer.body.at("image_jobs").at("oldest_age_seconds") == 0,
+                      label + ", at zero while nothing draws");
+}
+
+// The busy fields on the wire. The two lane-shape cases above used to call the lane's door directly, which
+// is the lane's contract and not the server's: a /health handler that never asks its attached lane leaves
+// them green with the fields gone from the response a supervisor reads -- exactly what the port shipped
+// when the tag's six-line handler survived and the fork's did not. They now go through
+// check_health_fields_on_the_wire, the same path as these cases. These cases are the keepalive itself: a
+// GET on a real socket, through the routes the server registers, over the three states the field has.
 void test_the_health_fields_on_the_wire() {
     ScopedLog log("infernix_task17f1_health_wire.jsonl");
     const ServeOptions options = lane_options(/*configured=*/true);
