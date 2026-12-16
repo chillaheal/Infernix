@@ -67,7 +67,13 @@ contract-target 7` (588 + 295 + 12 + 7 = 902), and the four BROKEN rows are
 counters) are this tree one manifest edit earlier: there the `CMakeLists.txt` lane gate read `9 line(s)
 carry a lane token, manifest says 4`, and HEAD today carries `lines: 3` in that row, so it reads `8 ...
 manifest says 3` again. Counters move with the tree, which is exactly why a delivered-state pin names its
-log and is a dated fact and not a constant. Every movement against the baseline above is attributed, and
+log and is a dated fact and not a constant. The same command re-run once this pin had landed, at HEAD
+`619404c52` (`t17f4-gate-pin2-3manifest.log`), prints the same 53,829 lines and the same summary with the
+same four BROKEN rows, so this manifest's own edit moved no counter. That is the expected result and the
+reason it is safe to edit this file at all: the row that tracks it in manifest 3 is
+`category: ours-only` with `reason: ANKARTOM` and a `sha256:` pin, and the gate compares that pin with
+the blob at `--ours` (`ref_blob_sha256(repo_root, ours_sha, p)`, `tools/check_image_seams.py:2036`), not
+with the working-tree file. Every movement against the baseline above is attributed, and
 none of them is an opening. This task's: `MISSING fork-owns 298 -> 295`, and the `docs/serving.md` row
 red -> `PASS fork-owns docs/serving.md hunks=74 anchors=4` (its anchors `true_cfg_scale`, `b64_json` and
 `image_vram_insufficient` were red because the port's serving document carried no image surface at all,
