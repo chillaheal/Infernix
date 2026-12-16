@@ -77,6 +77,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Which of the two pre-flight controls actually ran. -SkipSeamCheck turns BOTH of them off at once
+# (the manifest gate at step 1 and the copy-set staleness check at step 2), so the run must never
+# report a control it did not measure: every skipped control is named at the moment it is skipped
+# and again on the PORT_RESULT line. A run that skipped a control ends INCOMPLETE, never OK.
+$ControlsRan = @()
+$ControlsSkipped = @()
+
 function Invoke-Tool {
     param([string]$File, [string[]]$Arguments)
     $previous = $ErrorActionPreference
@@ -96,6 +103,21 @@ function Invoke-Git {
 function Fail([string]$Message) {
     Write-Host "PORT_ABORT: $Message"
     exit 2
+}
+
+# The PORT_RESULT line is a claim, so it may only say what this run measured. OK means: both
+# pre-flight controls ran and no row was left NEEDS_MANUAL. A row that needs a person is the
+# expected delivered state of a port (docs/maintainer/upstream-port.md step 3 tells the operator to
+# hand-port exactly those rows), so it does not fail the driver's exit code - it says NEEDS_MANUAL
+# on the verdict line, and the operator's own resolution is what closes it. A skipped control is
+# named, never absorbed into an OK.
+function Port-Verdict {
+    param([string[]]$Pending = @())
+    $parts = @()
+    if ($Pending.Count) { $parts += "NEEDS_MANUAL ($($Pending.Count))" }
+    if ($ControlsSkipped.Count) { $parts += "INCOMPLETE (controls skipped: $($ControlsSkipped -join ', '))" }
+    if ($parts.Count) { return ($parts -join ' + ') }
+    return 'OK'
 }
 
 $Repo = (Invoke-Git -Repo '.' -Arguments @('rev-parse', '--show-toplevel'))
@@ -136,6 +158,12 @@ if (-not $SkipSeamCheck) {
     $check.Lines | ForEach-Object { Write-Host $_ }
     if ($check.Code -eq 1) { Fail 'a must-port anchor is missing or a seam is broken - fix the manifest row first, do not start a port from here' }
     if ($check.Code -ne 0) { Fail "the seam checker exited $($check.Code) (manifest unusable or refs unresolved)" }
+    $ControlsRan += 'seam gate'
+} else {
+    Write-Host 'PORT_CONTROL_SKIPPED: the seam gate (tools/check_image_seams.py) did NOT run - the'
+    Write-Host '                    manifest was not checked, so nothing here certifies that a must-port'
+    Write-Host '                    anchor is present or that a seam is intact (-SkipSeamCheck).'
+    $ControlsSkipped += 'seam gate'
 }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $emit = Invoke-Tool -File $Python -Arguments ($PythonFlags + @('tools/check_image_seams.py',
@@ -163,6 +191,13 @@ if (-not $SkipSeamCheck) {
     $cs = Invoke-Tool -File $Python -Arguments $csArgs
     $cs.Lines | ForEach-Object { Write-Host $_ }
     if ($cs.Code -ne 0) { Fail 'the ours-only copy set is stale or a listed file is gone -- rerun tools/image_lane_copy_set.py --write-json before porting' }
+    $ControlsRan += 'copy-set staleness'
+} else {
+    Write-Host 'PORT_CONTROL_SKIPPED: the copy-set staleness check (tools/image_lane_copy_set.py'
+    Write-Host '                    --check) did NOT run - a lane file added since the last regeneration is'
+    Write-Host '                    NOT caught, and the copy loop below copies the list as it stands'
+    Write-Host '                    (-SkipSeamCheck skips BOTH pre-flight controls, not just the gate).'
+    $ControlsSkipped += 'copy-set staleness'
 }
 $copySetPath = Join-Path $Repo ($CopySet -replace '/', '\')
 if (-not (Test-Path -LiteralPath $copySetPath)) { Fail "missing $CopySet -- generate it with tools/image_lane_copy_set.py --write-json" }
@@ -203,7 +238,8 @@ $ordered = $plan | Where-Object { $_.category -ne 'ours-only' } | Sort-Object { 
 if ($DryRun) {
     foreach ($row in $ordered) { Write-Host "DRYRUN patch $($row.upstream_path) ($($row.category), $($row.hunks) hunks)" }
     Write-Host ''
-    Write-Host 'PORT_RESULT: OK (dry run - no patch was applied)'
+    Write-Host ('PORT_RESULT: ' + (Port-Verdict))
+    Write-Host '  (dry run - no patch was applied)'
     exit 0
 }
 if (-not $CopiesOnly) {
@@ -290,6 +326,16 @@ if ($Build) {
 }
 
 Write-Host ''
-Write-Host 'PORT_RESULT: OK'
+Write-Host ('PORT_RESULT: ' + (Port-Verdict -Pending $needsManual))
+if ($needsManual.Count) {
+    Write-Host "  $($needsManual.Count) row(s) were left NEEDS_MANUAL: the port is NOT complete, and this run"
+    Write-Host '     says nothing about them - each one is hand-ported against its manifest row, family by'
+    Write-Host '     family, with the build as the gate after each family.'
+}
+if ($ControlsSkipped.Count) {
+    Write-Host "  skipped control(s): $($ControlsSkipped -join ', '). This run certifies NOTHING about what"
+    Write-Host '     they would have measured: the manifest is unchecked and the copy set is not stale-checked.'
+}
+if ($ControlsRan.Count) { Write-Host "  controls that ran: $($ControlsRan -join ', ')" }
 if (-not $Apply) { Write-Host '  (patches were written, not applied - re-run with -Apply, then resolve every NEEDS_MANUAL file by hand)' }
 exit 0
