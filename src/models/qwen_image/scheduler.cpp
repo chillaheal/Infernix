@@ -1,6 +1,8 @@
 #include "models/qwen_image/scheduler.h"
 
 #include <cmath>
+#include <stdexcept>
+#include <string>
 
 namespace infernix::models::qwen_image {
 
@@ -15,6 +17,18 @@ double calculate_shift(const SchedulerConstants& c, std::size_t image_seq_len) n
 }
 
 Schedule build_schedule(const SchedulerConstants& c, std::size_t steps, double mu) {
+    // PRECONDITION: steps >= 2. Both ends of that floor are arithmetic, not taste -- the input sigmas
+    // below are linspace(1.0, 1/steps, steps) computed over (steps - 1), and the stretch reads
+    // shifted[steps - 1] -- so steps == 1 divides 0 by 0 and emits NaN sigmas, and steps == 0 reads one
+    // element before the vector. The served route is gated twice before it gets here
+    // (src/serve/openai_images.cpp's step-count check and the family's own minimum_steps in
+    // plugins/image/families/qwen_image_2_1.cpp, whose comment states this same floor), and every other
+    // caller of this host module is refused by name here rather than drawing a NaN schedule.
+    if (steps < 2) {
+        throw std::invalid_argument("image schedule: steps must be at least 2, got " +
+                                    std::to_string(steps) + ": the input sigmas are linspace(1.0, 1/steps,"
+                                    " steps) over (steps - 1) and the stretch reads shifted[steps - 1]");
+    }
     // Input sigmas = linspace(1.0, 1/steps, steps); the value is computed in double and cast to the
     // float32 pipeline boundary (set_timesteps runs in float32).
     std::vector<float> sig_in(steps);

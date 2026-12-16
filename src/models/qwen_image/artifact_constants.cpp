@@ -500,9 +500,20 @@ std::expected<SchedulerConstants, std::string> read_scheduler_config(const nlohm
         return std::unexpected(
             out_of_supported_range("num_train_timesteps", config.at("num_train_timesteps"), "a positive count"));
     }
-    if (!(out.shift_terminal >= 0.0 && out.shift_terminal < 1.0)) {
+    // The range is stated on the DIVISOR's float32 value, not on the double. The schedule's stretch
+    // divides by `1.0F - static_cast<float>(shift_terminal)` (scheduler.cpp), and every double in
+    // [1 - 2^-25, 1) rounds to exactly 1.0F, so the divisor is 0.0F: scale = one_minus_last / 0.0F = inf
+    // and every sigma comes back 1.0F -- the draw is the initial-noise picture, with nothing refusing
+    // it. A double range check admits all of them, which is what stood here.
+    const float one_minus_shift_terminal = 1.0F - static_cast<float>(out.shift_terminal);
+    if (!(out.shift_terminal >= 0.0 && out.shift_terminal < 1.0) ||
+        !(one_minus_shift_terminal > 0.0F)) {
         return std::unexpected(out_of_supported_range("shift_terminal", config.at("shift_terminal"),
-                                            "a value in [0, 1): the stretch divides by 1 - shift_terminal"));
+                                            "a value in [0, 1) whose 1 - shift_terminal is above zero in "
+                                            "float32: the stretch divides by 1 - shift_terminal, a value "
+                                            "that rounds to 1.0F leaves that divisor 0.0F, every sigma "
+                                            "then comes out 1.0F and the draw is the initial-noise "
+                                            "picture, so the artifact is refused rather than drawn"));
     }
 
     // The two shifts and the timestep count are bounded, not merely checked for finiteness (which
@@ -512,22 +523,34 @@ std::expected<SchedulerConstants, std::string> read_scheduler_config(const nlohm
     // build_schedule then runs std::exp(mu) on it and multiplies the sigmas by num_train_timesteps. An
     // artifact whose declared window is too narrow to carry the shift it also declares -- the mistyped
     // "base_image_seq_len": 256, "max_image_seq_len": 257 a hand-edited metadata file produces, or a
-    // "base_shift"/"max_shift" beyond log(DBL_MAX) ~= 709.78 -- makes mu enormous: exp() returns inf, the
-    // float32 cast of it feeds emu / (emu + inv), and EVERY sigma and timestep comes out NaN. The job is
+    // "base_shift"/"max_shift" beyond log(FLT_MAX) ~= 88.72 -- makes mu enormous: the float32 cast of
+    // exp(mu) -- the schedule's own emu -- is inf, that feeds emu / (emu + inv), and EVERY sigma and
+    // timestep comes out NaN. The double exp() itself stays finite to 709.78, which is exactly why the
+    // bound is the float32 one: a mu between 88.72 and 709.78 passes every double check and draws garbage.
+    // The job is
     // then DRAWN as garbage rather than refused, with no operator-visible reason -- and before this branch
     // those two numbers were compiled constants, so the hole is the artifact's, not the arithmetic's. The
     // file already refuses every other unrepresentable declaration this way (kVaeLargestPlausibleValue
     // bounds every VAE integer, and the divisor checks above are "refused by name rather than computed
     // with"); the same rule and the same wording apply here, by name, before a single allocation.
     //
-    // Why these two numbers: exp() overflows double to inf above log(DBL_MAX) = 709.78, so mu must stay
-    // under it for exp(mu) to be finite at all; at the other end the float32 cast of exp(mu) flushes to
-    // 0 below about -87.3, and the first input sigma is exactly 1.0, so emu / (emu + (1/sigma - 1)) would
-    // divide 0 by 0 and produce NaN there too. Both constants sit inside those bounds with room, and they
-    // are far above any shift any checkpoint declares (the shipped document declares 0.5 and 0.9), so an
-    // honest document never meets them -- a refusal here is a mis-authored metadata file, and the message
-    // is the reason the operator can read.
-    constexpr double kLargestFiniteMu = 700.0;
+    // Why these two numbers: BOTH ends are set against the CONSUMER, which is float32, not against what
+    // double can compute. The schedule takes `const float emu = static_cast<float>(std::exp(mu))`
+    // (scheduler.cpp), so the bound that matters is where that cast stops being a usable number:
+    //   * above log(FLT_MAX) = 88.72 the double exp(mu) is still finite -- it runs to 1.8e308 -- and the
+    //     float32 cast of it is +inf, so emu / (emu + inv) is inf/inf = NaN for EVERY sigma. Bounding the
+    //     high end at log(DBL_MAX) = 709.78, as this constant used to, admitted that whole band: a
+    //     document with "base_image_seq_len": 1, "max_image_seq_len": 2, "base_shift": 0.0 and
+    //     "max_shift": 0.03418136 puts mu at 139.98 on a 1024x1024 canvas, exp(mu) at 5.7e60 (finite
+    //     double, so every check that looks at the double passes) and (float) of it at inf -- the drawn
+    //     picture of NaN garbage this guard's own message promises to refuse.
+    //   * below about -87.3 the cast flushes to 0, and the first input sigma is exactly 1.0, so
+    //     emu / (emu + (1/sigma - 1)) divides 0 by 0 and produces NaN there too.
+    // 80.0 and -80.0 sit inside both float32 bounds with 8.7 units of room on each side (exp(80) is
+    // 5.5e34, well under FLT_MAX), and they are far above any shift any checkpoint declares (the shipped
+    // document declares 0.5 and 0.9), so an honest document never meets them -- a refusal here is a
+    // mis-authored metadata file, and the message is the reason the operator can read.
+    constexpr double kLargestFiniteMu = 80.0;
     constexpr double kSmallestFiniteMu = -80.0;
     for (const std::string_view key : {"base_shift", "max_shift"}) {
         const double declared = key == "base_shift" ? out.base_shift : out.max_shift;
@@ -538,8 +561,10 @@ std::expected<SchedulerConstants, std::string> read_scheduler_config(const nlohm
                 out_of_supported_range(key, config.at(key),
                                        "a shift at least " + std::to_string(kSmallestFiniteMu) +
                                            " and at most " + std::to_string(kLargestFiniteMu) +
-                                           ", which is the range std::exp stays finite in and the float32 "
-                                           "cast of it never flushes to zero: outside it every sigma and "
+                                           ", the range whose exp stays a usable float32: above it the "
+                                           "float32 cast of std::exp(mu) overflows to +inf and the shift "
+                                           "divides inf by inf, below it that cast flushes to 0 and the "
+                                           "first sigma divides 0 by 0, and either way every sigma and "
                                            "timestep of the schedule would be NaN and the picture would be "
                                            "drawn rather than refused"));
         }
@@ -572,8 +597,9 @@ std::expected<SchedulerConstants, std::string> read_scheduler_config(const nlohm
                 std::to_string(out.max_shift) + " put the schedule's mu at " + std::to_string(mu) +
                 " for a " + std::to_string(tokens) + "-token sequence, outside the range [" +
                 std::to_string(kSmallestFiniteMu) + ", " + std::to_string(kLargestFiniteMu) +
-                "] the schedule can compute: exp(mu) would overflow to inf (or flush to 0 at the other "
-                "end), every sigma and timestep would come out NaN, and the picture would be drawn as "
+                "] the schedule can compute: the float32 cast of exp(mu) would overflow to +inf (or flush "
+                "to 0 at the other end), every sigma and timestep would come out NaN, and the picture "
+                "would be drawn as "
                 "garbage instead of refused. A window this narrow cannot cover the token counts this "
                 "lane builds -- the two declared token counts and the two declared shifts are one line, "
                 "and all four have to agree on it.");

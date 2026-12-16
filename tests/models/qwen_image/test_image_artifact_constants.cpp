@@ -265,6 +265,32 @@ void gate_mode_flags() {
         nlohmann::json n = base;
         n["shift_terminal"] = -0.01;
         expect_refuses(n, "a negative shift_terminal is refused", {"shift_terminal"});
+        // The float32 end of the same range. The stretch divides by
+        // 1.0F - static_cast<float>(shift_terminal) (scheduler.cpp), and every double in
+        // [1 - 2^-25, 1) rounds to exactly 1.0F, which makes that divisor 0.0F: scale = x/0 = inf and
+        // every sigma comes back 1.0F, so the draw IS the initial-noise picture and nothing refused it.
+        // A double range check admits all of them, which is what the gate used to be.
+        for (const double near_one : {0.99999999, 0.999999999, 1.0 - 1e-9}) {
+            nlohmann::json f = base;
+            f["shift_terminal"] = near_one;
+            expect_refuses(f, "a shift_terminal whose float32 1 - shift_terminal is 0.0F is refused",
+                           {"shift_terminal", "1 - shift_terminal"});
+        }
+        // The other side of the same line: 0.9999 is 2.4e-4 from 1.0 in double and 1.00013e-4 in float32,
+        // a divisor the schedule can divide by, and the schedule it produces is finite end to end. The
+        // shipped document declares 0.02, so this is the boundary, not the certified row.
+        nlohmann::json ok = base;
+        ok["shift_terminal"] = 0.9999;
+        const auto accepted = qi::read_scheduler_config(ok);
+        bool sigmas_finite = accepted.has_value();
+        if (accepted.has_value()) {
+            const qi::Schedule schedule = qi::build_schedule(*accepted, 10, 0.5);
+            for (const float sigma : schedule.sigmas) { sigmas_finite = sigmas_finite && std::isfinite(sigma); }
+        }
+        check_detail(sigmas_finite,
+                     "a shift_terminal whose float32 divisor is above zero binds, and its schedule is "
+                     "finite",
+                     accepted.has_value() ? "accepted, all sigmas finite" : accepted.error());
     }
     // A document that is not an object at all.
     expect_refuses(nlohmann::json::array(), "a non-object scheduler document is refused", {"scheduler"});
@@ -473,13 +499,46 @@ void gate_schedule_is_computable() {
     // key that is out of range, and the message printing the bound it actually enforces (both ends, since
     // the predicate is inclusive -- a value exactly at an end is admitted, see below).
     for (const char* key : {"base_shift", "max_shift"}) {
-        for (const double bad : {709.0, 1.0e6, -90.0, -1.0e6}) {
+        // 88.72 is log(FLT_MAX): the bound is the float32 one, because the schedule's own emu is
+        // static_cast<float>(std::exp(mu)). 120.0 is inside what DOUBLE can compute (log(DBL_MAX) is
+        // 709.78) and outside what the schedule can use, which is the band the old 700.0 admitted.
+        for (const double bad : {88.72, 120.0, 709.0, 1.0e6, -90.0, -1.0e6}) {
             nlohmann::json j = base;
             j[key] = bad;
             expect_refuses(j,
                            std::string(key) + " outside the range the schedule can compute is refused",
-                           {key, "700.0", "-80.0"});
+                           {key, "80.0", "-80.0"});
         }
+    }
+    // THE FLOAT32 BAND THE OLD BOUND LEFT OPEN, in the document that measures it: mu is linear in the
+    // token count, so a shift this small is legal at one token, draws an ordinary 1024x1024 canvas --
+    // 4096 latent tokens, mu = 139.98, exp(mu) = 5.7e60, a finite double the (float) cast turns into
+    // +inf -- and was admitted by a window bounded against log(DBL_MAX) = 709.78. Every sigma of such a
+    // schedule is NaN, and the guard's own words promise that shape is refused, not drawn.
+    {
+        nlohmann::json j = base;
+        j["base_image_seq_len"] = 1;
+        j["max_image_seq_len"]  = 2;
+        j["base_shift"]         = 0.0;
+        j["max_shift"]          = 0.03418136;  // mu(20480) = 700.0 on the nose, mu(4096) = 139.98
+        expect_refuses(j, "a window whose mu is finite in double and inf in float32 is refused",
+                       {"base_image_seq_len", "max_image_seq_len", "base_shift", "max_shift", "mu"});
+        // The arithmetic the refusal is about, stated once so the bound is not taken on trust: at
+        // 4096 tokens the double exp() is finite and its float32 cast is not.
+        const qi::SchedulerConstants reviewer{
+            .base_image_seq_len  = 1,
+            .base_shift          = 0.0,
+            .max_image_seq_len   = 2,
+            .max_shift           = 0.03418136,
+            .num_train_timesteps = 1000,
+            .shift_terminal      = 0.02};
+        const double mu = qi::calculate_shift(reviewer, 4096);
+        check_detail(mu > 88.72 && mu < 709.78 && std::isfinite(std::exp(mu)) &&
+                         !std::isfinite(static_cast<float>(std::exp(mu))),
+                     "the refused document is the float32 overflow, not the double one",
+                     "mu = " + std::to_string(mu) + ", exp(mu) finite in double = " +
+                         std::to_string(std::isfinite(std::exp(mu))) + ", its float32 cast finite = " +
+                         std::to_string(std::isfinite(static_cast<float>(std::exp(mu)))));
     }
     // num_train_timesteps: the sigmas are multiplied by it in float32, so an absurd declaration reaches
     // inf. Bound by name, the way every VAE integer in this file is.
@@ -501,7 +560,7 @@ void gate_schedule_is_computable() {
                          shipped.error());
         }
     }
-    for (const double legal : {-80.0, 700.0}) {
+    for (const double legal : {-80.0, 80.0}) {
         nlohmann::json j = base;
         j["base_shift"] = legal;
         j["max_shift"]  = legal;
@@ -523,18 +582,61 @@ void gate_schedule_is_computable() {
     // still be refused, and one that is legal at the ceiling must not be refused for a count it never
     // sees. ops::kImageJointMaxTokens (20480) is that ceiling, so this is the 20480 end of it.
     {
-        // m = (700 - 0) / (4096 - 1), so mu = 0 exactly at one token (legal) and ~3501 at the joint
-        // ceiling: the two declared shifts are themselves inside what the reader admits, and the small
-        // canvas is fine -- only the largest sequence the product can build blows past exp()'s bound.
+        // m = (16 - 0) / (4096 - 1), so mu = 0 exactly at one token (legal) and 80.0156 at the joint
+        // ceiling: the two declared shifts are themselves well inside what the reader admits (the bound
+        // is 80.0, the float32 one), and every smaller canvas is fine -- only the largest sequence the
+        // product can build crosses past log(FLT_MAX), where the schedule's (float)exp(mu) is inf.
         nlohmann::json j = base;
         j["base_image_seq_len"] = 1;
         j["max_image_seq_len"]  = 4096;
         j["base_shift"]         = 0.0;
-        j["max_shift"]          = 700.0;
+        j["max_shift"]          = 16.0;
         expect_refuses(j, "a window legal at a small canvas but not at the joint ceiling is refused",
                        {"base_image_seq_len", "max_image_seq_len", "base_shift", "max_shift", "mu",
                         "20480"});
     }
+}
+
+// ---- the schedule's own precondition on the step count ----
+// build_schedule's linspace divides by (steps - 1) and its stretch reads shifted[steps - 1], so steps == 1
+// emits NaN sigmas and steps == 0 reads before the vector. The served route gates the client's steps twice
+// before it gets here (src/serve/openai_images.cpp, and the family's minimum_steps in
+// plugins/image/families/qwen_image_2_1.cpp), which is why the hole was invisible: nothing in the tree ever
+// handed the host module a short schedule. ImageJob::schedule hands the caller's `steps` straight through,
+// so the refusal belongs to the module, and these are its two ends.
+void gate_schedule_steps_precondition() {
+    const auto constants = qi::read_scheduler_config(supported_config());
+    if (!constants.has_value()) {
+        check_detail(false, "the steps precondition has constants to build a schedule from",
+                     constants.error());
+        return;
+    }
+    for (const std::size_t steps : {std::size_t{0}, std::size_t{1}}) {
+        const std::string label = "build_schedule refuses steps == " + std::to_string(steps) +
+                                  " (the linspace divides by steps - 1, the stretch reads shifted[steps - 1])";
+        bool refused = false;
+        std::string  text;
+        try {
+            const qi::Schedule s = qi::build_schedule(*constants, steps, 0.5);
+            text = "accepted, sigmas " + std::to_string(s.sigmas.size());
+        } catch (const std::invalid_argument& error) {
+            refused = true;
+            text    = error.what();
+        } catch (const std::exception& error) {
+            text = std::string("wrong exception: ") + error.what();
+        }
+        check_detail(refused, label, text);
+    }
+    // The admitted side of the line, so the gate is a bound and not a ban: the precondition's floor builds,
+    // at the length the contract states, finite end to end.
+    const qi::Schedule floor_schedule = qi::build_schedule(*constants, 2, 0.5);
+    bool finite = floor_schedule.sigmas.size() == 3 && floor_schedule.timesteps.size() == 2 &&
+                  floor_schedule.sigmas.back() == 0.0F;
+    for (const float sigma : floor_schedule.sigmas) { finite = finite && std::isfinite(sigma); }
+    for (const float step : floor_schedule.timesteps) { finite = finite && std::isfinite(step); }
+    check_detail(finite, "steps == 2, the precondition's floor, builds a finite 3-sigma schedule",
+                 "sigmas " + std::to_string(floor_schedule.sigmas.size()) + ", timesteps " +
+                     std::to_string(floor_schedule.timesteps.size()));
 }
 
 // ---- the live artifact through the production reader (fails closed when the artifact is absent) ----
@@ -650,6 +752,7 @@ int main() {
     gate_strict_typing();
     gate_mode_flags();
     gate_schedule_is_computable();
+    gate_schedule_steps_precondition();
     gate_rope_axes();
     gate_real_artifact();
     if (g_failures != 0) {
