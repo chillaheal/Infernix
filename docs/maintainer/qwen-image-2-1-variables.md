@@ -218,7 +218,10 @@ engine must additionally build:
    (unit modulus, text height/width-axis identity, shared image frame, two closed-form spots, determinism)
    across non-square, tall and `text_len=0` geometries (`infernix_image_rope_prod_test`). The joint
    **`img_mask`** is likewise now a verified production host module: `qwen_image::build_img_mask`
-   (`src/models/qwen_image/img_mask.{h,cpp}`) reproduces `dump_pipeline.py:124` — `cat(image_pad_mask_base,
+   (`src/models/qwen_image/img_mask.{h,cpp}`) reproduces the reference pipeline's own mask rule (the line pin this sentence carried, `dump_pipeline.py:124`,
+   names the dumper this document's opening withdraws: no such file exists in any ref of the donor, of this port,
+   or in the donor's working tree, so the rule is stated from the reference pipeline it mirrors and the evidence
+   is the bitwise `infernix_image_img_mask_test` named at the end of the sentence) — `cat(image_pad_mask_base,
    ones(target_slots))` with `target_slots = (Hl·Wl)/4` the 2×2-packed target count; because the base is the
    text encoder's `image_pad` mask (all-zero, width `text_len`, for text-only; carrying the N condition
    images' slots otherwise), one rule covers text-only **and** N condition images. Verified bitwise against
