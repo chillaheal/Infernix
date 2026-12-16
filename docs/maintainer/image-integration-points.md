@@ -34,6 +34,20 @@ there with their T-motsvarighet) and 2 in manifest 3's (`docs/maintainer/image-i
 docs/maintainer/image-lane.copy-set.json` in place of `--no-copy-set` - is exit 0 with **206** copy-set
 files, `18 kravda av inventariet, alla narvarande` on manifest 2's side and `13` on manifest 3's.
 
+Those are the 2026-12-14 detached-OurRef run's numbers and they stay the record of THAT run. They
+are not the delivered state, and a reader who runs the sanctioned command in the port tree gets a
+different set, so it is pinned here too (measured 2026-12-16, `cwd = <port tree>` at HEAD
+`82810d1e4`, the runbook form with `--ours b42fd2a07d...` and `--no-copy-set`, log
+`.agent/upstream-check/t17f4-gate-baseline-3manifest.log`, 53,756 lines, exit 1, `VERDICT: FAIL`):
+manifest 1 **66 rows** / `checked 108 anchors`, manifest 2 **1395 rows** / `checked 4798 anchors`,
+manifest 3 **458 rows** / `checked 667 anchors`, and the counters `MISSING fork-leg 588`,
+`MISSING fork-owns 298`, `MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`,
+`PASS 978`, `SKIP 4`, `inventory : ordinary=206 exempt=248 total expected=208 verified=206
+missing=0 unexpected=0`. The only self-count of this manifest that the tree supports is 66 rows:
+the 1393/4786 above belong to manifest 2 as it stood on 2026-12-14, and 1395/4798 to the file as it
+stands now. Judge a run at line level against the log named for ITS command form, never by
+comparing a port-tree run to a detached-OurRef pin.
+
 Baseline control (the run the review used, reproduced 2026-12-14): take this manifest from the fork's
 ref instead of the working tree - `git -C <donor> show
 b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67:docs/maintainer/image-integration-points.md >
@@ -59,10 +73,26 @@ Companion detail, measurements and cost model (both are the basis for the number
 
 Fixed reference points, restated so nobody re-derives them:
 
-- Our tree and upstream share **no merge-base** (`git merge-base HEAD windows-2026.12.11` -> none;
-  measured 2026-12-14, and the same at the old pin `f9c2e42c`). There is
-  no rebase and no merge; the only port primitive is `git diff <ref> -- <file>` plus
-  `git apply --3way` against blobs that both live in this one object DB.
+- **The fork ref `R` and the tag share no merge-base; the port tree and the tag are ANCESTORS.**
+  The two facts are about different pairs, and the pair decides the command. Measured
+  2026-12-16 in this tree, with its output copied verbatim:
+  - `git -C <port tree> merge-base b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67 windows-2026.12.11`
+    prints NOTHING and exits **1** - our fork ref and the tag have no common ancestor. The tag
+    carries 3319 commits, R carries 491, and `git rev-list`/`git diff` between them counts
+    everything on both sides, so an R-vs-tag diff cannot say which line is the lane's work
+    (that is why classification runs against F = `a93eee5608a35e4e0b14cfccceee3146f402259e` and
+    these manifests, and why there is no rebase and no merge of upstream into the fork). The
+    same command at the old pin `f9c2e42c` printed nothing too, so the fact did not rot with the
+    base.
+  - `git -C <port tree> merge-base HEAD windows-2026.12.11` prints
+    `3c059182da80d2079b2fcb172880497d454b3c36` and exits **0** - the port branch was CUT FROM the
+    tag, so the tag is an ancestor of this tree's HEAD and `3c059182da80` is the merge base.
+    `git -C <port tree> merge-base --is-ancestor windows-2026.12.11 HEAD` confirms it (exit 0).
+    Read this pair as "what upstream moved since the port was cut", never as a shared history
+    with R: it is the tag's own commit, the base of this tree.
+  The port primitive is therefore `git diff <ref> -- <file>` plus `git apply --3way` against blobs
+  that both live in this one object DB, with `<ref>` a fork ref, the tag, or the fork point - and
+  never a merge base between R and the tag, because none exists.
 - Upstream has **zero image-generation code**. `run_image_interlude`, `openai_images`,
   `attn_dit_joint`, `vae_decoder`, `/v1/images`, `/v1/capabilities`, `make_capabilities_json`,
   `handle_image_artifact`, `ImageJobLogRecord`, `infernix_media_encode` and `--image-artifact` all
@@ -1682,12 +1712,14 @@ fork's shape of everything else in those files is not the lane's business.
 
 ## Tokenizer
 
-### src/models/qwen3_5/frontend/tokenizer.cpp
-    our path: src/models/qwen3_5/frontend/tokenizer.cpp
+### src/text/tokenizer.cpp
+    our path: src/text/tokenizer.cpp
     upstream path: src/text/tokenizer.cpp
     category: must-port
     hunks: 0
     anchors: validate_pipeline, kInklingSplitPattern
+    residue: kQwenSplitPatternVL
+    lines: 3
     does: The lane's half of the Qwen tokenizer's pre-tokenizer gate. The image text tower encodes the
       rendered prompt with the Qwen3-VL processor's OWN `tokenizer.json` (the directory
       `--image-text-processor-path` points at, and `INFERNIX_QWENVL_PROCESSOR` for the host suites), and
@@ -1713,6 +1745,20 @@ fork's shape of everything else in those files is not the lane's business.
       make lazily for a draw), where the route's own failure mapping reports it. The host suite is what
       catches it: `infernix_image_tower_tokenize_test` and `infernix_image_edit_template_test` both
       construct the real tokenizer from the processor directory and take a non-zero exit when it throws.
+      RE-POINTED by Task 17F4 (2026-12-16, all numbers measured with `git show <ref>:<path> | wc -l`
+      and `grep -c` from the port tree): the row's `our path:` named
+      `src/models/qwen3_5/frontend/tokenizer.cpp`, a path this tree does not carry (HEAD 0 lines =
+      absent, R 1025, the tag 0), so the row's target-side half could only print
+      `SKIP target-side src/models/qwen3_5/frontend/tokenizer.cpp filen finns inte i mal-tradet`
+      and the row certified NOTHING about the port - a `PASS must-port ... anchors=2` with a skipped
+      target side is a ref-side-only pass. The leg is in `src/text/tokenizer.cpp` (HEAD 1207 lines,
+      absent at R, the tag 1190), exactly where the paragraph above says the file moved. Measured in
+      that file with the gate's own token semantics: both anchors are there (`validate_pipeline` on
+      4 lines, `kInklingSplitPattern` on 3), and the lane's own token `kQwenSplitPatternVL` is on 3
+      lines while the tag has 0 - so the row carries `residue: kQwenSplitPatternVL` with `lines: 3`,
+      which is what makes the row measure the landed leg: a port that deletes the gate goes red on
+      the lane gate (0 against 3), and the two anchors keep the ref-side pin. The `### ` heading
+      moved with `our path:` (the two must agree, and the gate says so); the row count is unchanged.
 
 ## Application entry
 
