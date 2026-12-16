@@ -484,7 +484,10 @@ infernix_add_op_test(infernix_image_rope_prod_test
 # portrait row (30 text / 4056-token ref / 12 trailer / 4096 target: block ids, packed scatter rows,
 # target mask on the last block only, frame advance max(h,w) after each block, centred grids), two
 # adjacent images staying TWO blocks with TWO frame advances, and the x4 invariant throwing
-# std::invalid_argument (the host-side refusal the M7 ledger relies on). Host-only, no GPU, no env.
+# std::invalid_argument (the host-side refusal the M7 ledger relies on). Host-only, no GPU. The rope
+# comparison against the reference's own numbers needs the CPU oracle dump (INFERNIX_EDIT_ROPE_ORACLE,
+# else tests/fixtures/qwen_image/edit_rope_oracle, which this tree does not ship); without it the entry
+# prints the reason and skips (77), so the structural gates are the part this entry certifies here.
 infernix_add_op_test(infernix_image_joint_layout_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_joint_layout.cpp"
   LIBRARIES infernix_qwen_image)

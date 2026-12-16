@@ -18,10 +18,13 @@
 //   (D) INVARIANTS: slots x4 != block tokens, empty img_shapes, frames != 1, and a mask with no target
 //       slots all throw std::invalid_argument (the M7 ledger's host-side refusal).
 //
-// Host-only, no GPU. (E) always runs: it reads the CPU oracle directory from INFERNIX_EDIT_ROPE_ORACLE,
-// which NAMES the directory, and with the variable unset it looks for the fixture in its committed
-// location; an oracle in neither place FAILS the suite with the reason, because a gate that compared
-// nothing cannot leave the entry green. The four structural gates above need no environment at all.
+// Host-only, no GPU. (E) reads the CPU oracle directory named by INFERNIX_EDIT_ROPE_ORACLE and, with
+// the variable unset, looks for the fixture in its committed location. Finding no oracle anywhere is a
+// missing prerequisite, not a failed gate: the reason is printed and the entry exits 77 (Skipped), the
+// convention of the sibling oracle suites, because the tree ships no tests/fixtures/qwen_image
+// directory and the dumper ships in neither tree. Skipped is not Passed -- the reason is on the record,
+// and a failing structural gate outranks it with exit 1. The four structural gates above need no
+// environment at all and always run.
 
 #include "models/qwen_image/joint_layout.h"
 #include "models/qwen_image/rope.h"
@@ -55,6 +58,7 @@ const infernix::models::qwen_image::DitRopeAxes kShippedAxes{{kFrameAxis, kHeigh
 constexpr std::size_t kRowFloats = kFrameAxis + kHeightAxis + kWidthAxis;  // 128 floats = 64 (cos, sin) pairs
 
 bool g_ok = true;
+bool g_skip = false;  // a gate's prerequisite was absent: the entry exits 77, it does not read green
 void check(const std::string& name, bool ok, const std::string& detail) {
     std::printf("  %-34s %s  %s\n", name.c_str(), ok ? "OK" : "FAIL", detail.c_str());
     if (!ok) g_ok = false;
@@ -307,8 +311,8 @@ constexpr const char* kFixtureDir              = "tests/fixtures/qwen_image/edit
 constexpr const char* kFixtureDirFromBuildTree = "../../tests/fixtures/qwen_image/edit_rope_oracle";
 
 // Env INFERNIX_EDIT_ROPE_ORACLE names the oracle directory. Unset, the gate looks for the fixture in
-// its committed location; finding no oracle anywhere is a missing prerequisite, and it FAILS with the
-// reason (a gate that never compared anything is not a gate, and the entry must not read green).
+// its committed location; finding no oracle anywhere prints the reason and sets g_skip, which makes
+// main return 77 -- the entry reads Skipped, never Passed, and the structural gates still ran.
 void gate_against_reference() {
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -334,10 +338,17 @@ void gate_against_reference() {
         }
     }
     if (dir.empty()) {
-        check("reference oracle present", false,
-              "no reference oracle: INFERNIX_EDIT_ROPE_ORACLE is unset and neither " + std::string(kFixtureDir) +
-                  " nor " + kFixtureDirFromBuildTree + " holds rope_cos.txt; the six whitespace files come from "
-                  "image-edit/dump_edit_rope_oracle.py");
+        // The dumper (image-edit/dump_edit_rope_oracle.py) ships in neither tree and the tree carries
+        // no tests/fixtures/qwen_image directory, so a missing oracle is an absent prerequisite, not a
+        // failed gate. It prints the reason and the entry exits 77 (Skipped) -- the convention the
+        // sibling oracle suites use (test_image_block.cpp:253-254). Skipped is not Passed: the reason
+        // stays on the record, and a structural gate that fails outranks it with exit 1.
+        std::printf("  %-34s %s  %s\n", "reference oracle present", "SKIP",
+                    ("not compared: INFERNIX_EDIT_ROPE_ORACLE is unset and neither " + std::string(kFixtureDir) +
+                     " nor " + kFixtureDirFromBuildTree + " holds rope_cos.txt; the six whitespace files come from "
+                     "image-edit/dump_edit_rope_oracle.py")
+                        .c_str());
+        g_skip = true;
         return;
     }
     auto load = [&](const std::string& name, std::vector<double>& out) {
@@ -472,6 +483,10 @@ int main() {
     gate_against_reference();
     gate_token_count();
     if (!g_ok) { std::printf("IMAGE_JOINT_LAYOUT_TEST: FAIL\n"); return 1; }
+    if (g_skip) {
+        std::printf("IMAGE_JOINT_LAYOUT_TEST: SKIP (77) -- the structural gates ran, the rope comparison did not\n");
+        return 77;
+    }
     std::printf("IMAGE_JOINT_LAYOUT_TEST: PASS (joint index map: text-only rope bit-identical to "
                 "build_joint_rope, interleaved portrait blocks/scatter/target mask/frame advance, "
                 "adjacent images stay separate, x4 invariant throws)\n");
