@@ -36,7 +36,8 @@ files, `18 kravda av inventariet, alla narvarande` on manifest 2's side and `13`
 Measured on today's tree (2026-12-16, same three manifests, `--offline`, `--ours b42fd2a07d...`, the
 copy-set arm ON): the run is **exit 1**, not 0 - the copy-set control itself is green (`copy set : 206
 file(s), 13 kravda av inventariet, alla narvarande`, and `0 kravda` on the other side, log
-`.agent/upstream-check/t17f4-gate-final-copyset.log`, 53,775 lines), and the exit comes from the 902
+`.agent/upstream-check/t17f4-gate-pin-copyset.log`, 53,825 lines, the pinned run at HEAD `3375768ec`),
+and the exit comes from the 902
 delivered anchor reds below. Expect exit 0 from the copy-set arm only as its own verdict, never from
 this run.
 
@@ -49,26 +50,37 @@ manifest 1 **66 rows** / `checked 108 anchors`, manifest 2 **1395 rows** / `chec
 manifest 3 **458 rows** / `checked 667 anchors`, and the counters `MISSING fork-leg 588`,
 `MISSING fork-owns 298`, `MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`,
 `PASS 978`, `SKIP 4`, `inventory : ordinary=206 exempt=248 total expected=208 verified=206
-missing=0 unexpected=0`. That is the record of the state THIS task started from; the same command on
-the tree as it now stands (2026-12-16, after the tool fixes, the tokenizer re-point below and the
-`docs/serving.md` image section) prints, in
-`.agent/upstream-check/t17f4-gate-final-3manifest.log` (53,779 lines, exit 1, `VERDICT: FAIL`, same
-rows/anchors 66/108, 1395/4798, 458/667): `MISSING fork-leg 588`, `MISSING fork-owns 295`,
-`MISSING fork-adds 12`, `MISSING contract-target 7`, `BROKEN 3`, `PASS 978`, `SKIP 3`, `PASS exempt 61`;
-the strict copy-set variant of the same command, same tree, is exit 1 with 53,775 log lines and the same
-counters (`t17f4-gate-final-copyset.log`). `PASS 978` equals the baseline's 978 by net, and the net is
-three movements: +1 (the `docs/serving.md` row below), -1 (a parallel agent's uncommitted lane text in
-`CMakeLists.txt`, which took that row from PASS to the red lane gate `8 line(s) carry a lane token,
-manifest says 3` - not this task's edit, not closed here, and the reason a delivered-state pin is a
-dated fact and not a constant), and 0 from the tokenizer re-point (the old path's PASS and the new
-path's PASS cancel). The three movements are each attributed, and none of them is an opening:
-`MISSING fork-owns 298 -> 295` and `PASS 978 -> 979` are the `docs/serving.md` row, whose anchors
-`true_cfg_scale`, `b64_json` and `image_vram_insufficient` were red because the port's serving document
-carried no image surface at all, and which now prints `PASS fork-owns docs/serving.md hunks=74
-anchors=4` because `docs/serving.md` gained the `## Images` section that states that surface from the
-code; `SKIP 4 -> 3` is the tokenizer row moved off `src/models/qwen3_5/frontend/tokenizer.cpp` (a path
-this tree does not have) onto `src/text/tokenizer.cpp`, which removes its target-side SKIP and keeps one
-PASS. Nothing moved in `fork-leg`, `fork-adds`, `contract-target` or `BROKEN`. The only two rows this
+missing=0 unexpected=0`. That is the record of the state THIS task started from. The delivered state is
+pinned from one run pair taken 2026-12-16 at HEAD `3375768ec` with the working tree as it stood, after
+this task's tool fixes, the tokenizer re-point below and the `docs/serving.md` image section:
+`.agent/upstream-check/t17f4-gate-pin-3manifest.log`, 53,829 lines, exit 1, three `VERDICT: FAIL` (one
+per manifest), rows/anchors 458/667, 1395/4798, 66/108, summary `902 saknas`, `4 trasiga`, `PASS 977
+(varav 61 friskrivna)`, `3 undantagna`; the strict arm of the same command, `--copy-set
+docs/maintainer/image-lane.copy-set.json` in place of `--no-copy-set`, on the same tree is
+`t17f4-gate-pin-copyset.log`, 53,825 lines, exit 1, the identical summary, plus `copy set : 206 file(s),
+13 kravda av inventariet, alla narvarande` on manifest 3's side and `0 kravda` on manifest 2's. By
+category the reds are `MISSING fork-leg 588`, `MISSING fork-owns 295`, `MISSING fork-adds 12`, `MISSING
+contract-target 7` (588 + 295 + 12 + 7 = 902), and the four BROKEN rows are
+`seam src/serve/openai_responses_response.cpp calls=2`, `seam src/serve/serve_options.cpp calls=7`,
+`seam CMakeLists.txt calls=2`, `seam src/ops/CMakeLists.txt calls=5`. Two runs from earlier the same day
+(`t17f4-gate-final-3manifest.log`, `t17f4-gate-final-copyset.log`, 53,829 and 53,825 lines, the same
+counters) are this tree one manifest edit earlier: there the `CMakeLists.txt` lane gate read `9 line(s)
+carry a lane token, manifest says 4`, and HEAD today carries `lines: 3` in that row, so it reads `8 ...
+manifest says 3` again. Counters move with the tree, which is exactly why a delivered-state pin names its
+log and is a dated fact and not a constant. Every movement against the baseline above is attributed, and
+none of them is an opening. This task's: `MISSING fork-owns 298 -> 295`, and the `docs/serving.md` row
+red -> `PASS fork-owns docs/serving.md hunks=74 anchors=4` (its anchors `true_cfg_scale`, `b64_json` and
+`image_vram_insufficient` were red because the port's serving document carried no image surface at all,
+and `docs/serving.md` gained the `## Images` section that states that surface from the code);
+`SKIP 4 -> 3` is the tokenizer row moved off `src/models/qwen3_5/frontend/tokenizer.cpp` (a path this
+tree does not have) onto `src/text/tokenizer.cpp`, which removes its target-side SKIP and keeps one PASS;
+`fork-leg`, `fork-adds` and `contract-target` did not move. The rest of the delta is the tree moving
+under this task: `PASS 978 -> 977` is `fork-owns CMakeLists.txt`, whose lane gate is the red
+`8 line(s) carry a lane token, manifest says 3` above, opened when the image lane's registration commit
+`3375768ec` put lane text in that file; and `BROKEN 3 -> 4` is the new `seam
+src/serve/serve_options.cpp calls=7`, from a parallel agent's UNCOMMITTED edit to that file (+19/-5
+lines in the working tree at pin time). Neither of those two is this task's edit and neither is closed
+here; both are named so that a reader of this pin sees them. The only two rows this
 task re-measured on the lane gate are `docs/serving.md` (`lines: 63 -> 37`, the 63 was the fork's own
 document) and `tools/README.md` (`lines: 20 -> 21`, this task's new tooling section is the 21st line);
 both rows' `omprov` paragraphs in manifest 2 carry the measurement. The only self-count of this manifest that the tree supports is 66 rows:

@@ -40,15 +40,19 @@ manifests are audited as one run:
 
 | Manifest | File | File size | Rows the gate audits | Anchors |
 |---|---|---|---|---|
-| 1 | `docs/maintainer/image-integration-points.md` | 2235 lines | 66 (26 must-port, 18 ours-only, 17 seam, 5 port-if-missing) | 108 |
+| 1 | `docs/maintainer/image-integration-points.md` | 2263 lines | 66 (26 must-port, 18 ours-only, 17 seam, 5 port-if-missing) | 108 |
 | 2 | `docs/maintainer/fork-legs-in-upstream-files.md` | 19961 lines | 1395 (788 fork-leg, 575 fork-owns, 32 fork-adds) | 4798 |
 | 3 | `docs/maintainer/fork-only-files.md` | 5271 lines | 458 (206 ordinary family rows + 248 file exemptions + 2 anchor exemptions + 2 feature contracts) | 667 |
 
 All nine figures above are measured 2026-12-16 in this tree: the three file sizes are `len()` of the
 file's lines, the row and anchor columns are the gate's own `rows :` / `checked N anchors` lines in
-`.agent/upstream-check/t17f4-gate-final-3manifest.log` (the sanctioned command below, exit 1, 53,779
-log lines; the strict copy-set variant of the same command is exit 1 with 53,775 lines,
-`t17f4-gate-final-copyset.log`), and manifest 3's composition is counted per section heading in the file (206 + 248 + 2 + 2).
+`.agent/upstream-check/t17f4-gate-pin-3manifest.log` (the sanctioned command below, exit 1, HEAD
+`3375768ec`, 53,829 log lines; the strict copy-set arm of the same command on the same tree is exit 1
+with 53,825 lines, `t17f4-gate-pin-copyset.log`), and manifest 3's composition is counted per section
+heading in the file (206 + 248 + 2 + 2). The three sizes are the file as the gate read it in that run
+(`git show HEAD:<path>` at HEAD `3375768ec`); manifest 1 stands at 2275 lines in the working tree at the
+time of writing, its delivered-state pin block being the difference, which is the drift the closing
+sentence of this paragraph warns about.
 The figures this table carried before (2065 / 19782 / 5260 lines, 1394 rows, 4789 anchors) were a
 2026-12-14/15 vintage: manifest 2 has grown by one row, and the row counts, anchors and sizes move with
 every manifest edit, so a table like this one is only ever true on the day it is measured.
