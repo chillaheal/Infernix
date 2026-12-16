@@ -6,9 +6,13 @@ holds its local-memory stores and loads (SASS STL, LDL). Resource usage alone mi
 reported STACK:0 LOCAL:0 for a bf16 grouped-attention kernel whose SASS held 34 STL and 32 LDL, 30
 of each inside its key-tile loop (candidates IP-03).
 `check` compares each kernel's STACK and LOCAL bytes and its STL and LDL counts with the allow-list
-(a kernel missing from it must have none); `update` rewrites the allow-list from the binary, after a
-reviewed change. Kernels are keyed by their mangled names, so a renamed or re-templated kernel is a
-new entry. Names of internal linkage (anonymous namespaces, file statics) carry a per-file id that
+(a kernel missing from it must have none); `update` raises the allow-list from the binary, after a
+reviewed change. `update` preserves every reviewed entry: measured counters join the reviewed
+ceiling, a reviewed ceiling is never lowered by a build that measures less, and a reviewed entry the
+binary does not name at all makes `update` refuse (nonzero exit, the names printed) and write
+nothing -- a binary is one target's kernels, never the whole list, so silently rewriting from it
+would delete every entry it does not carry. Kernels are keyed by their mangled names, so a renamed
+or re-templated kernel is a new entry. Names of internal linkage (anonymous namespaces, file statics) carry a per-file id that
 changes with the file and the headers it includes; keys replace it with the file's name.
 
 Each host ABI has its own reviewed list, `cuda_stack_allowlist.json` on Windows and
@@ -223,6 +227,32 @@ def check(kernels: dict[str, dict[str, int]], allowed: dict[str, dict[str, int]]
     return failures
 
 
+def merge_allowlist(kernels: dict[str, dict[str, int]],
+                    allowed: dict[str, dict[str, int]]) -> tuple[dict[str, dict[str, int]], list[str]]:
+    """The reviewed list plus this binary's measured use: an `update` never silently drops.
+
+    The list is the reviewed ceiling, and the binary is only one partial view of it: a library
+    holds the kernels of one target, so a plain rewrite from `kernels` deletes every reviewed
+    entry this binary does not carry, exit 0, with nothing printed about the loss. So:
+      * every reviewed entry that this binary measures keeps its ceiling, and the measured
+        counters join it -- where the build measures LESS than the review recorded, the recorded
+        value stands. `update` raises a ceiling, it never lowers one;
+      * a reviewed entry this binary does not name at all is a VANISHED entry, and vanishing is a
+        decision a reviewer makes, not a side effect of which file was handed over: the caller
+        refuses it and writes nothing.
+    """
+    vanished = sorted(name for name in allowed if name not in kernels)
+    listed: dict[str, dict[str, int]] = {}
+    for name, used in kernels.items():
+        ceiling = dict(used)
+        for key, limit in (allowed.get(name) or {}).items():
+            if limit > ceiling.get(key, 0):
+                ceiling[key] = limit
+        if any(ceiling.get(key, 0) for key in KEYS):
+            listed[name] = ceiling
+    return listed, vanished
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("check", "update"))
@@ -231,12 +261,21 @@ def main() -> int:
     parser.add_argument("--cuobjdump", default=shutil.which("cuobjdump") or "cuobjdump")
     args = parser.parse_args()
     kernels = kernel_usage(args.binary, args.cuobjdump)
-    if args.command == "update":
-        listed = {name: used for name, used in sorted(kernels.items()) if any(used.get(key, 0) for key in KEYS)}
-        args.allowlist.write_text(format_allowlist(listed), encoding="utf-8")
-        print(f"{len(listed)} of {len(kernels)} kernels use stack or local memory; wrote {args.allowlist}")
-        return 0
     allowed = json.loads(args.allowlist.read_text(encoding="utf-8"))
+    if args.command == "update":
+        listed, vanished = merge_allowlist(kernels, allowed)
+        if vanished:
+            for name in vanished:
+                print(f"{name}: REVIEWED entry names no kernel of this binary", file=sys.stderr)
+            print(f"{len(vanished)} of {len(allowed)} reviewed kernels are absent from this "
+                  f"binary: {args.allowlist} was NOT written. Point `update` at the binary that "
+                  "carries them (the whole server for a full list), or delete the entries by hand "
+                  "after review.", file=sys.stderr)
+            return 1
+        args.allowlist.write_text(format_allowlist(listed), encoding="utf-8")
+        print(f"{len(listed)} of {len(kernels)} kernels use stack or local memory; wrote "
+              f"{args.allowlist} ({len(allowed)} reviewed entries preserved)")
+        return 0
     failures = check(kernels, allowed)
     for failure in failures:
         print(failure, file=sys.stderr)
