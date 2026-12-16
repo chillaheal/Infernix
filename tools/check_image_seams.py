@@ -1785,7 +1785,11 @@ def generated_target_present(repo_root, build_dir, target):
         for fn in files:
             if fn.endswith(suffixes):
                 seen += 1
-                if fn.split(".")[0].lower() == target.lower():
+                # Strip ONE extension, not the text before the first dot: a project file named
+                # `a.b.vcxproj` is target `a.b`, and the old split(".")[0] let it stand for target
+                # `a`. Measured in this build tree on 2026-12-16: 322 target stems, none containing
+                # a dot, so this tightening removes no legitimate match - it removes a latent one.
+                if fn.rsplit(".", 1)[0].lower() == target.lower():
                     return True, True
             elif fn.endswith(".txt") and "autogen" not in root:
                 # Exact, not a substring: `infernix_serve_options_test.txt` is not metadata of
@@ -1794,9 +1798,12 @@ def generated_target_present(repo_root, build_dir, target):
                 # the change: the substring arm matched nothing here (the two `required target:`
                 # rows are satisfied by src/serve/infernix_serve.vcxproj, the exact arm), so
                 # tightening it costs no legitimate target - a substring hit was only ever a
-                # false positive, on a name that CONTAINS the target.
+                # false positive, on a name that CONTAINS the target. The `.json` alternative
+                # this arm also carried is gone: measured 2026-12-16, no file in the build tree
+                # is named after a target with a .json extension (0 of 322 target stems), so it
+                # could never return - a dead branch, not a second control.
                 low = fn.lower()
-                if low in ("%s.json" % target.lower(), "%s.txt" % target.lower()):
+                if low == "%s.txt" % target.lower():
                     return True, True
         if seen > 20000:
             break
