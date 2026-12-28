@@ -942,8 +942,15 @@ std::size_t gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int
         return column_invariant(policy) ? 0 : detail::mxfp8_gdn_input_workspace_capacity_bytes(max_tokens);
     }
     if (parent_qtype == QType::Q8_G32_FP16 && parent_rows == 16384 && input_rows == 2560) {
-        // The exact routes and the column-by-column one need none.
-        return 0;
+        // The exact routes and the column-by-column one need none; the FP16-accumulation route needs its
+        // encoded activation, and the Q8 arm of this wrapper's dispatch serves this very shape (rows
+        // 16384, K 2560). The arena must hold the larger of it and q8-dual-int8's encoded activations, as
+        // the [12288,2048] arm below: the routes share it, not the query.
+        return column_invariant(policy)
+                   ? 0
+                   : std::max(detail::q8_dual_int8_workspace_bytes(parent_rows, input_rows, input_rows, max_tokens,
+                                                                   routes),
+                              detail::q8_f16acc_workspace_capacity_bytes(parent_rows, input_rows, max_tokens));
     }
     if (parent_qtype == QType::Q8_G32_FP16 && parent_rows == 12288 && input_rows == 2048) {
         (void)detail::q8_gdn_input_resolve_plan(

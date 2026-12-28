@@ -8800,13 +8800,14 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     file: src/ops/wrapper/gdn_input_proj.cpp
     category: fork-leg
     hunks: 35
-    lines: 4
+    lines: 5
     residue: q8_f16acc_workspace_capacity_bytes, ops/linear/q8/q8_f16acc.h, q8_gdn_input_f16acc, q8_f16acc_admits
     anchors: q8_f16acc_workspace_capacity_bytes, ops/linear/q8/q8_f16acc.h, q8_gdn_input_f16acc, q8_f16acc_admits
     does: bada sidorna rorde filen efter F: var gren 361 added / 89 deleted, basen 572 added / 132 deleted (raw mot F: inversions 853 och excess 807 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
       bevis F->ours: raw numstat 361 added / 89 deleted, -w numstat 361 / 89; raw-line inversions 853, extra kopior 340, var-only-rader mot F 53
       bevis F->tag: raw numstat 572 added / 132 deleted, -w numstat 571 / 131; raw-line inversions 807, extra kopior 540
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 1329 rader, var-only-rader (rader som inte finns i bas-blobben) 53, klustrade i 35 hunken; lines: 4 ar antalet rader i var blobb som bar nagon av de 4 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 4 av 53 = 8%; 49 av vaara-only-raderna bar inget av residue-tokenen.
+      matning 2026-12-16 (port-tradet, efter Q8-djupdyket): 5 rader i filen bar nagon av de 4 residue-tokenen, inte 4. Grunden ar inte en lane-legen utan en produktfix: Q8-grenen for [16384,2560] i gdn_input_proj_workspace_capacity_bytes returnerade 0 medan dispatchen tar FP16-ackumuleringsvagen for den formen, sa fixen la till ett anrop av kapacitetsfunktionen for den vagen (en rad med residue-token). Matt 2026-12-16 13:30 med grinden (den klagade pa just 6 mot 4 for den da nuvarande texten) och med rakning i filen: 5. Donatorns blobb ar oforandrad: 4.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 89 lines, F->tag added 572 lines)
 
     file: src/ops/wrapper/linear_add.cpp
