@@ -592,7 +592,7 @@ set_tests_properties(infernix_image_edit_behavior_test
 # touches the card and the run lands in the one offline window.
 infernix_add_test(infernix_image_stream_device_real_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_image_stream_device_real.cpp"
-  LIBRARIES infernix_qwen_image_runtime infernix_model_runtime infernix_engine)
+  LIBRARIES infernix_qwen_image_runtime infernix_model_runtime infernix_engine GPU)
 
 # The block host cache's own account (host-pin plan Task 1): the lane reports pinned, pageable and
 # required bytes per object, because a pageable source forces cudaMemcpyAsync through a driver-side
