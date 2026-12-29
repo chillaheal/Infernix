@@ -40,11 +40,14 @@ import sys
 EXCLUSIONS = {
     "src/models/qwen3_5/frontend/tokenizer.h":
         "fork-side path; upstream tip owns the tokenizer at src/text/tokenizer.h",
-    "src/runtime/expert_offload/expert_profile.h":
-        "fork-side expert profiling, not reached by any lane source",
-    "tests/convert/test_expert_profile.py":
-        "python test for the fork-side expert profiler, no lane target uses it",
 }
+# The two expert_profile exclusions here were retired on 2026-12-29 (base windows-2026.12.29), with the
+# leg's port: `src/runtime/expert_offload/sources.cmake` now compiles expert_profile.cpp into
+# infernix_expert_offload_cache, tools/convert/qwen4.py imports tools.artifact.expert_profile for
+# --expert-profile, and tests/convert/test_expert_profile.py (10 tests, all passing) is the leg's own
+# suite. Their old reason - "not reached by any lane source" - measured the base, where the leg was
+# carried as files on disk with no caller; it no longer describes the tree, so the next port carries
+# the leg with the rest of the lane.
 
 SOURCE_EXT = (".cpp", ".cu", ".c", ".cc", ".h", ".hpp", ".cuh")
 COMPILE_EXT = (".cpp", ".cu", ".c", ".cc")

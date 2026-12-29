@@ -3,9 +3,7 @@
   "upstream": "41feea0418d67dd6e6e9ae6c910bc43ec78fa2e3",
   "note": "Every path here exists in this tree and not at <upstream>: the port copies it. Regenerate with --write-json after adding or reaching a lane file; tools/check_image_seams.py fails the tree when this file goes stale.",
   "exclusions": {
-    "src/models/qwen3_5/frontend/tokenizer.h": "fork-side path; upstream tip owns the tokenizer at src/text/tokenizer.h",
-    "src/runtime/expert_offload/expert_profile.h": "fork-side expert profiling, not reached by any lane source",
-    "tests/convert/test_expert_profile.py": "python test for the fork-side expert profiler, no lane target uses it"
+    "src/models/qwen3_5/frontend/tokenizer.h": "fork-side path; upstream tip owns the tokenizer at src/text/tokenizer.h"
   },
   "files": [
     "bench/image/benchmarks.cmake",
@@ -102,6 +100,7 @@
     "tests/convert/fixtures/qwen_image_scheduler_config.json",
     "tests/convert/fixtures/qwen_image_vae_config.json",
     "tests/convert/quantization/test_mxfp8.py",
+    "tests/convert/test_expert_profile.py",
     "tests/convert/test_qwen_image_scheduler.py",
     "tests/image/fake_family.h",
     "tests/image/test_image_family_selection.cpp",
