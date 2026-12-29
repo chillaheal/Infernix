@@ -1178,6 +1178,71 @@ const VISION: FormSection = {
   ],
 };
 
+// The image lane's five serve options (src/serve/image_serve_options.cpp, whose --help block is the
+// wording here). The launcher keeps these per model like every other launch parameter: the server
+// refuses to start a picture route it was never given an artifact for, so the form has to be able to
+// say which artifact, which family, which processor, which rewriter and how long the pictures live.
+// They are supported for every model: src/launcher/option_support.cpp names no rule for them, and a
+// flag with no rule is supported (its rule lists, like kNeedsVision, are the sets of options that do
+// NOT apply to every model), so nothing here gates by model type.
+const IMAGE: FormSection = {
+  id: "image",
+  title: "Image generation",
+  description:
+    "The picture lane: the artifact POST /v1/images/generations draws with, and the route's own settings (docs/serving.md)",
+  icon: ImageIcon,
+  controls: [
+    {
+      kind: "text",
+      flag: "--image-artifact",
+      label: "Image artifact",
+      help: "The .infernix image artifact the synchronous POST /v1/images/generations draws with (none by default: without it the route answers 503 image_generation_not_configured).",
+      usage: "Set it to serve pictures. It is a separate container from the chat model's, and the two are loaded by one server.",
+      placeholder: "none (the route answers 503)",
+      mono: true,
+      path: "file",
+      wide: true,
+    },
+    {
+      kind: "text",
+      flag: "--image-family",
+      label: "Picture family",
+      help: "The picture family that artifact is: qwen-image-2-1. No default and no guess (unset until set): it is required with the artifact above, and any other name is a startup error.",
+      usage: "Name the family the artifact was converted for. The family is what fixes the canvas grid, the step and guidance ranges and the joint-sequence ceiling the route enforces and publishes.",
+      placeholder: "qwen-image-2-1",
+    },
+    {
+      kind: "text",
+      flag: "--image-text-processor",
+      label: "Prompt processor folder",
+      help: "The HF Qwen3-VL processor directory (tokenizer.json, tokenizer_config.json, chat_template.jinja) that turns the raw prompt into the tower conditioning. Required with the artifact above: there is no default, and an artifact that cannot be opened or a processor without a tokenizer is a startup error that names the reason.",
+      usage: "Point it at the processor beside the reference checkpoint the artifact was converted from, so the prompt the DiT is conditioned on is the one the reference pipeline renders.",
+      placeholder: "none (required with the artifact)",
+      mono: true,
+      path: "folder",
+      wide: true,
+    },
+    {
+      kind: "text",
+      flag: "--image-prompt-enhancer-url",
+      label: "Prompt rewriter (host:port)",
+      help: "The loopback address of the Qwen/Qwen-Image-2.1-PE-I2I worker (tools/prompt_enhancer/pe_worker.py) that rewrites an edit instruction before the DiT sees it (none by default: with nothing set the lane does no rewriting).",
+      usage: "Set it to have edit instructions rewritten (prompt_enhance: auto applies it where it helps and says which happened in the response). Leave it unset and the lane draws the instruction as written.",
+      placeholder: "none (no rewriting)",
+    },
+    {
+      kind: "number",
+      flag: "--image-retention-days",
+      label: "Keep pictures (days)",
+      help: "Days a generated picture stays on disk, which is how long its /v1/images/<id> URL answers; after that the file is swept and the URL is 404 (default 14; 0 keeps every picture forever).",
+      usage: "Raise it for a wall of pictures you want back later, 0 to keep everything; lower it to sweep the disk sooner.",
+      placeholder: "14 (default)",
+      min: 0,
+      step: 1,
+    },
+  ],
+};
+
 const ROUTES: FormSection = {
   id: "routes",
   title: "Numerical routes and speed",
@@ -1527,6 +1592,7 @@ export const FORM_SECTIONS: readonly FormSection[] = [
   CLIENTS,
   SAMPLING,
   VISION,
+  IMAGE,
   ROUTES,
   LORA,
   DYNAMIC_LORA,

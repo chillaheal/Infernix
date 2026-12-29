@@ -53,6 +53,7 @@
     "--media-cache-mib": {"min": 0, "default": 1024},
     "--media-live-mib": {"min": 1, "default": 2048},
     "--media-preprocess-threads": {"min": 0, "max": 64},
+    "--image-retention-days": {"min": 0, "default": 14},
     "--expert-tail-skip": {"min": 0, "max": 9},
     "--loop-passes": {"min": 1, "max": 8, "default": 3},
     "--loop-default-passes": {"min": 1, "max": 8},

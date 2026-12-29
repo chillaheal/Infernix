@@ -177,9 +177,51 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--plan"},
 };
 
+#ifdef INFERNIX_IMAGE
+// The image lane's five options, copied from its own table in serve/image_serve_options.cpp with
+// the arity that table carries: each takes a value and none repeats. That table is the parse
+// authority and stays what the lane's parser reads; this copy is only what the accessor needs, so
+// the table agrees with the help block serve_usage_text splices in below.
+//
+// Spelled `ServeOptionArity{...}`, not `product::ConfigOption{...}`, on purpose. The two are the
+// SAME type (the alias above), so this is not a behaviour change -- it is the one spelling the
+// launcher-coverage gate can see: tests/test_launcher_option_coverage.py:29 scrapes this file for
+// `ServeOptionArity{"--flag"...}` text, and written with the expanded name these five options were
+// invisible to it. The gate therefore certified "every option infernix-serve accepts has a control
+// in the launcher's Configure form" over a table that silently omitted the whole image lane, and the
+// launcher form had no control for any of them. Both halves are fixed: these rows, and the five
+// controls in apps/launcher/web/src/pages/configure/options.ts.
+constexpr std::array kImageServeOptionArities{
+    ServeOptionArity{"--image-artifact"},
+    ServeOptionArity{"--image-family"},
+    ServeOptionArity{"--image-text-processor"},
+    ServeOptionArity{"--image-prompt-enhancer-url"},
+    ServeOptionArity{"--image-retention-days"},
+};
+
+// The upstream table with the lane's five appended: one contiguous span for the accessor, which
+// reports the whole of what this build's --help advertises and its parser accepts.
+constexpr std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()>
+merge_serve_option_arities() {
+    std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()> merged{};
+    std::size_t index = 0;
+    for (const ServeOptionArity& option : kServeOptionArities) { merged[index++] = option; }
+    for (const ServeOptionArity& option : kImageServeOptionArities) { merged[index++] = option; }
+    return merged;
+}
+
+constexpr auto kServeOptionAritiesWithImage = merge_serve_option_arities();
+#endif
+
 } // namespace
 
-std::span<const product::ConfigOption> serve_option_arities() noexcept { return kServeOptionArities; }
+std::span<const product::ConfigOption> serve_option_arities() noexcept {
+#ifdef INFERNIX_IMAGE
+    return kServeOptionAritiesWithImage; // the lane's --image-* options are advertised by --help
+#else
+    return kServeOptionArities; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
+}
 
 namespace {
 
@@ -187,7 +229,12 @@ const ServeOptionArity* find_option(std::string_view name) noexcept {
     const auto found =
         std::find_if(kServeOptionArities.begin(), kServeOptionArities.end(),
                      [&](const ServeOptionArity& option) { return option.name == name; });
-    return found == kServeOptionArities.end() ? nullptr : &*found;
+    if (found != kServeOptionArities.end()) { return &*found; }
+#ifdef INFERNIX_IMAGE
+    return image_option_arity(name); // the image lane's own options: serve/image_serve_options.h
+#else
+    return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
 }
 
 // infernix-serve's --config: top-level keys and the [serve] table; [cli] is infernix's.
@@ -1117,6 +1164,11 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
             return arguments[i].c_str();
         };
         if (find_option(arg) == nullptr) { throw std::invalid_argument("unknown argument: " + arg); }
+#ifdef INFERNIX_IMAGE
+        // The image lane owns its four options, value checks and diagnostics alike:
+        // serve/image_serve_options.h. Nothing else is accepted before it, as before.
+        if (parse_image_option(arg, options, require_value, parse_nonnegative_int)) { continue; }
+#endif
         // Options parsed outside the chain below: MSVC refuses an if/else-if chain nested more than 128 deep (C1061).
         if (arg == "--dynamic-lora" || arg == "--ablation-gate") {
             auto& path = arg == "--dynamic-lora" ? conditional.adapter : conditional.gate;
@@ -1981,6 +2033,11 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
         throw std::invalid_argument("--reasoning-effort cannot be combined with --no-thinking");
     }
     if (no_thinking) { options.enable_thinking = false; }
+#ifdef INFERNIX_IMAGE
+    // The lane's own pairing rule, answered by serve/image_serve_options.cpp: an image artifact with
+    // no family named is a startup error, never a server that answers 503 to every picture request.
+    validate_image_options(options);
+#endif
     return options;
 }
 

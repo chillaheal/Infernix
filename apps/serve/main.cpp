@@ -4,6 +4,7 @@
 #include "product/logging/logging.h"
 #include "product/logging/engine_diagnostics.h"
 #include "product/logging/startup_log.h"
+#include "serve/image_startup.h"
 #include "serve/operational_log.h"
 #include "serve/generation_service.h"
 #include "serve/http_server.h"
@@ -431,6 +432,15 @@ int main(int argc, char** argv) {
         operational_log.warmup_complete(
             std::chrono::duration<double>(Clock::now() - warmup_started).count());
         server.attach(service);
+
+        // The image lane owns its own startup, its providers and its shutdown order:
+        // serve/image_startup.h. Kept alive until after listen() returns, as before.
+#ifdef INFERNIX_IMAGE
+        auto image_lane = infernix::serve::start_image_lane(server, service, options, logger);
+#else
+        (void)logger; // INFERNIX_IMAGE=OFF: the plain server starts no image lane
+#endif
+
         const ServingScope serving_scope(stop_control, server);
         infernix::serve::LauncherHandoff handoff;
         if (options.api_key.empty() &&
