@@ -1182,7 +1182,13 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 6
     anchors: add_chat_image_attempts, chat_image_tool_hidden
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 8
+    lines: 6
+
+does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med grindens egen
+      primitiv (samma rakning som seam_check gor i arbetstradet): 6 rader bar en residutoken, raden
+      sade 8 mot 12.11-basen. Bada ankaren finns kvar i filen (add_chat_image_attempts,
+      chat_image_tool_hidden), sa det ar inte nagon leg som forsvann: de tva rader som borta ar
+      upprakningslinjer for lanens text i denna filen, matta med samma kommando.
     does: The renderer half of the TOOL_INJECTION seam on Chat Completions: the field's name, its
       null rule and the hidden-call rule all live in `src/serve/image_chat_hook.cpp`. Note the shape
       change a replay must keep: the file-local `chunk()` and `usage_chunk()` helpers take
@@ -1211,7 +1217,11 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 4
     anchors: add_chat_image_attempts, chat_image_tool_hidden
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 4
+    lines: 5
+
+does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med grindens egen
+      rakning i arbetstradet: 5 rader bar en residutoken, raden sade 4 mot 12.11-basen. Bada ankaren
+      finns kvar i filen.
     does: The same renderer seam on the Responses protocol: `built.body` (a plain `nlohmann::json`)
       gets the field through the lane, and the streamed call's hidden flag comes from
       `chat_image_tool_hidden(delta.name)`. Upstream's `OpenAIResponse` shape is where it re-attaches.
@@ -1229,7 +1239,11 @@ fork's shape of everything else in those files is not the lane's business.
     hunks: 5
     anchors: add_chat_image_attempts, chat_image_tool_hidden
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 5
+    lines: 4
+
+does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med grindens egen
+      rakning i arbetstradet: 4 rader bar en residutoken, raden sade 5 mot 12.11-basen. Bada ankaren
+      finns kvar i filen.
     does: The same renderer seam on the Messages route. This is the one protocol whose body and
       terminal event are built with the file-local `OrderedJson` (`nlohmann::ordered_json`), so it
       reaches the lane through the `ordered_json` overload of `add_chat_image_attempts` while the other
@@ -1446,24 +1460,22 @@ fork's shape of everything else in those files is not the lane's business.
       probe_image_yield. Purely additive into upstream's class, but it must fit upstream's
       current shape, which now dispatches over four variant cores.
 
-### include/infernix/types.h
-    our path: include/infernix/types.h
-    upstream path: include/infernix/types.h
-    category: must-port
-    hunks: 1
-    anchors: EngineOptions
-    does: LANDED (was WP-D). ImageYieldProbe and ImageInterludeContext, including
-      expert_pool_frozen_by_lease, NO LONGER live here: they moved to the lane-owned
-      `include/infernix/image/yield_types.h`; this header declares NEITHER type and does NOT include that
-      header. The chat residency state no longer sits in the highest-churn public header, which is the
-      whole point of the facade. Re-anchor onto upstream's `EngineOptions`: on THIS file the landing is a
-      pure deletion of the two structs - no include is added here. The
-      `#include "infernix/image/yield_types.h"` re-adds land in the FOUR consumers that name the two
-      types: `include/infernix/engine.h`, `src/models/qwen4_exp/program/program.h`,
-      `src/runtime/engine/engine_core.h` and `src/runtime/engine/causal_score_core.h`. If those four
-      includes are lost, the lease API (which names the two types) stops compiling.
-      Favorable upstream change already banked: GenerationRequest/GenerationOutcome/ChatTool
-      left this header for src/serve/, so our diff here is smaller than the draft assumed.
+**Rad struken for bas windows-2026.12.29 (2026-12-29): `include/infernix/types.h`.** Raden var en
+`category: must-port`-rad med `anchors: EngineOptions` och `hunks: 1`, och den agde en hel
+`### `-rubrik; den ar nu bortagen har, och dokumenterad i stycket `## Kanda luckor och strukna rader
+pa bas windows-2026.12.29` langre ner. Matt for strykningen: `git diff --numstat windows-2026.12.29
+3945b5437 -- include/infernix/types.h` ar tom - lane ror inte filen alls pa denna basen - och ankaret
+`EngineOptions` forekommer i 0 rader i den filen hos uppstroms (`git grep -c --fixed-strings
+EngineOptions windows-2026.12.29 -- include/infernix/types.h`) och i 0 rader hos oss. Uppstroms delade
+publika types.h, och strukten som lade under den bor nu i `include/infernix/types/options.h`
+(`EngineOptions` 2 rader hos uppstroms, 2 hos oss) och `include/infernix/types/choices.h` (1 och 1),
+bada matta med git grep -c per fil; i `include/infernix/engine.h` ar token 5 och 5, sa den raden ar
+oforandrad; var clamp-leg i den forsta filen agas av manifest 2 och av featurekontraktet clamp, inte av den
+forsta filen agas av manifest 2 och av featurekontraktet clamp, inte av denna manifest, och den andra
+ar en lane-egen fil med sin familjerad i manifest 3. De fyra konsumenternas `#include
+"infernix/image/yield_types.h"` som raden kraver (engine.h, program.h, engine_core.h,
+causal_score_core.h) ar kvar att folja via sina egna rader, och `include/infernix/engine.h` ovan ar
+oforandrad och gron med `EngineOptions` som ankare (det finns i den filen pa bada sidor).
 
 ## Engine runtime and the VRAM lease (the hard seams)
 
@@ -1471,9 +1483,22 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/runtime/engine/engine.cpp
     upstream path: src/runtime/engine/engine.cpp
     category: must-port
-    hunks: 4
-    anchors: GenerationCore, construct_qwen4, std::visit
-    does: **Anchor stale at the tag, fixed as a row (the code is fine).** `construct_qwen4_exp` is the
+    hunks: 5
+    anchors: std::visit, EngineCore, CausalScoreCore
+    does: **Re-deriverad for bas windows-2026.12.29 (2026-12-29).** De tva tidigare ankaren
+      `GenerationCore` och `construct_qwen4` ar borta fran bada sidor: de forekommer i 0 rader i
+      `git grep -c --fixed-strings <token> windows-2026.12.29 -- src/runtime/engine/engine.cpp` och i
+      0 rader i var kopia av filen (matt med grep -c i arbetstradet), och `construct_qwen4` finns
+      bara i `src/runtime/engine/engine_plan.h`, `instance_common.h`, `model_families.cpp`,
+      `option_table.cpp`, `artifact_scan.cpp` och en designfil pa den nya basen (matt med git grep -l
+      windows-2026.12.29) - upstream flyttade konstruktorsdispatchen ur engine.cpp. Raden har darfor
+      nu tre ankare som existerar pa bade sidor, matta som (ref, trade): `std::visit` 7/10,
+      `EngineCore` 2/3, `CausalScoreCore` 1/2, och de tva sista ar de varianter lease-vagen visitar.
+      `hunks:` omratt mot den nya basen med
+      `py -3.13 -I -X utf8 tools/measure_lane_hunks.py windows-2026.12.29 src/runtime/engine/engine.cpp`:
+      **5 hunks, 23 lane-carrying lines** (19 av dem ar lane-rader i grindens egen raktning); raden
+      sade 4 forut, mot 12.11-basen.
+      **Anchor stale at the tag, fixed as a row (the code is fine).** `construct_qwen4_exp` is the
       fork's own name for the instance constructor and has **0 files** at `windows-2026.12.11`
       (`git grep -l --fixed-strings -e construct_qwen4_exp windows-2026.12.11` -> none): upstream renamed the
       family when it took the directory from `qwen4_exp` to `qwen4`, and its constructor is
@@ -1554,9 +1579,20 @@ fork's shape of everything else in those files is not the lane's business.
     our path: src/models/qwen4/program/program_impl.h
     upstream path: src/models/qwen4/program/program_impl.h
     category: must-port
-    hunks: 17
-    anchors: residency_, vram_mutex_, kv_vmm_
-    does: **Row fixed 2026-12-14 against the tag, by the row's own action plan ("renamed -> update the
+    hunks: 19
+    anchors: residency_, ExpertResidency, kv_elastic_
+    does: **Ankare omratta for bas windows-2026.12.29 (2026-12-29).** De tva ankaren
+      `vram_mutex_` och `kv_vmm_` bar uppstroms inte langre i denna filen: 0 rader i
+      `git grep -c --fixed-strings vram_mutex_ windows-2026.12.29 -- src/models/qwen4/program/program_impl.h`
+      och 0 for `kv_vmm_` (matt; `git grep -l vram_mutex_ windows-2026.12.29` skriver ingenting
+      alls, sa upstream bytte namn pa det, och `kv_vmm_` finns bara i en eval-corpus-fil pa
+      den basen). De tva token som filen har, `residency_` (ref 25, trade 35), `ExpertResidency`
+      (ref 12, trade 12) och `kv_elastic_` (ref 6, trade 14) ar matta pa bada sidor och ar det
+      tillstand lease-vagen laser, sa raden ankars pa dem. `hunks:` omratt med
+      `py -3.13 -I -X utf8 tools/measure_lane_hunks.py windows-2026.12.29 src/models/qwen4/program/program_impl.h`:
+      **19 hunks, 83 lane-carrying lines** (65 i grindens raktning); raden sade 17/68 mot 12.11-basen.
+      Originaltexten for raden, matt mot den basen, star nedan.
+      **Row fixed 2026-12-14 against the tag, by the row's own action plan ("renamed -> update the
       `anchors:`/path in this manifest", step 2 below). Upstream renamed the directory
       `src/models/qwen4_exp/` to `src/models/qwen4/` between the fork point `a93eee5608a35e4e0b14cfccceee3146f402259e`
       and `windows-2026.12.11`, so `upstream path:` carries the tag's name and `our path:` keeps the fork's.
@@ -1783,8 +1819,16 @@ fork's shape of everything else in those files is not the lane's business.
     upstream path: src/media/decode/png_decode.h
     category: must-port
     hunks: 2
-    anchors: decode_png, is_png
-    does: Declares the lane's RGBA reader: `struct RgbaImage` (width, height, 4 bytes per pixel) and
+    anchors: decode_png, keep_alpha
+    does: **Ankare omratt for bas windows-2026.12.29 (2026-12-29).** `is_png` bar filen inte
+      alls, pa nagon sida: 0 rader i `git grep -c --fixed-strings is_png windows-2026.12.29 --
+      src/media/decode/png_decode.h` och 0 forekomster i var kopia (matt med grep -c i
+      arbetstradet); upstreams PNG-lasare har ingen sadan funktion pa denna basen. Raden ankars i
+      stallet pa `keep_alpha`, den parameter lane-lasaren bygder over (ref 2, trade 2), vid sidan av
+      `decode_png` (ref 1, trade 4). `hunks:` omratt mot den nya basen med
+      `py -3.13 -I -X utf8 tools/measure_lane_hunks.py windows-2026.12.29 src/media/decode/png_decode.h`:
+      **2 hunks, 10 lane-carrying lines** (3 i grindens raktning) - oforandrat antal hunks.
+      Declares the lane's RGBA reader: `struct RgbaImage` (width, height, 4 bytes per pixel) and
       `decode_png_rgba(span, max_decoded_pixels)`, which `src/serve/reference_image.cpp` calls for every
       PNG reference picture. Alpha is a real fourth channel here, never composited, because the
       image-VAE reference path consumes it directly - unlike upstream's `decode_png`, which drops it.
@@ -1896,7 +1940,18 @@ gave, corrected to the measured positions.
     hunks: 1
     anchors: option(INFERNIX_IMAGE "Build the image lane" ON), INFERNIX_BUILD_APPS
     residue: image, Image, INFERNIX_IMAGE, plugins
-    lines: 4
+    lines: 11
+
+does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med grindens egen
+      rakning i arbetstradet: 11 rader bar en residutoken, raden sade 4 mot 12.11-basen. De 11 ar
+      lane-raderna kring `option(INFERNIX_IMAGE ...)` (kommentarraderna som sager vad valet stanger
+      av, `:33`,`:34`,`:38`,`:39`,`:40`,`:53`,`:54`) plus uppstroms egen text som bar tokenen `image`
+      och numera raknas med: raderna `:6` (kommentaren om kernelimage och opsbilden), `:9`
+      (`set_source_files_properties` pa `launcher/kernel_images.cu`), `:56` och `:57` ("embedded PTX
+      text and line tables were 1.5 GiB of the 2.1 GiB Ops image"). Grinden skriver ut varje traff
+      med fil och radnummer i sin egen rapport, sa rakningen ar followingsbar i loggen och kan matas
+      om med samma primitiv. Bada ankaren finns kvar. En minskning under 11 utan att nagon av dessa
+      rader forsvann vore en verklig legforlust, inte ett antal.
     does: The **PLUGIN_FLAG knot**, first half: the lane's one build option, declared in the root file beside
       upstream's own app flag. WP4, verbatim: "`option(INFERNIX_IMAGE \"Build the image lane\" ON)` i
       rot-`CMakeLists.txt` (bredvid `INFERNIX_BUILD_APPS` pa rad 18), och `add_subdirectory(plugins/image)`
@@ -1963,7 +2018,15 @@ gave, corrected to the measured positions.
     hunks: 1
     anchors: add_library(infernix_image_ops STATIC), include("${CMAKE_CURRENT_LIST_DIR}/attn_dit_joint/sources.cmake"), include("${CMAKE_CURRENT_LIST_DIR}/dit_adaln/sources.cmake"), include("${CMAKE_CURRENT_LIST_DIR}/rope_c64/sources.cmake"), include("${CMAKE_CURRENT_LIST_DIR}/vae_decoder/sources.cmake")
     residue: image, Image, INFERNIX_IMAGE, attn_dit_joint, dit_adaln, rope_c64, vae_decoder, infernix_image_ops
-    lines: 12
+    lines: 14
+
+does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med grindens egen
+      rakning i arbetstradet: 14 rader bar en residutoken, raden sade 12 mot 12.11-basen. Tillingen ar
+      uppstroms text, inte lane-text: de tva rader som kom till ar kommentaren om kernelimage och
+      `set_source_files_properties`-raden for `launcher/kernel_images.cu` (grinden skriver ut dem med
+      fil och radnummer, `:6` och `:9`, i sin LANE_GATE-lista), vilka bar tokenen `image`. Alla fem
+      ankaren finns kvar i filen. En minskning under 14 utan att nagon av dessa rader forsvann vore
+      en verklig legforlust.
     does: The **LANE_TARGETS knot**, ops half: the DiT/VAE ops live in their own target, not in upstream's
       `infernix_ops`. WP4, verbatim: "De tre opsen (`src/ops/CMakeLists.txt:17,19,42`) flyttar till ett eget
       target; ingen utanfor bildvagen använder dem (verifierat)." As landed there are **four** ops, not three
@@ -2299,6 +2362,69 @@ Hostile-by-design upstream changes a porter must plan against, not re-anchor aro
 experts-in-RAM keep policy (`a3f78ef8`, `18388f5b`) and the NVML-capped free-VRAM contract
 (`b821d961`, `VramSnapshot::device_free` capped at `physical_free`). Both are in the assessment
 document with commit evidence.
+
+## Kanda luckor och strukna rader pa bas windows-2026.12.29 (matt 2026-12-29)
+
+Korningen av grinden mot bas `windows-2026.12.29` och var bas `3945b5437` lamnar fem seam-rader
+`BROKEN seam` dar ankaret ar borta ur filen, och en rad ar struken (include/infernix/types.h, se
+notisen under `## Public API and protocol headers`). De ar klassificerade har, med sin matning, och
+ingen av dem far fa en rad att ga igenom genom sanka tal: en borta-ankare i en seam-rad ar en verklig
+forlust i leveransen, inte ett dokumentationsfel, och grinden finns just for att den ska synas.
+
+  1. apps/serve/main.cpp, de tva MAIN_WIRING-raderna (rad 697 och rad 1862 i denna filen). Matt:
+     filen har noll rader som bar nagon residutoken (statt 5), och bada ankaren `start_image_lane`
+     och `serve/image_startup.h` ar borta ur filen (matt med grindens egen seam_check och med
+     `grep -c -i image apps/serve/main.cpp` = 0). Funktionen ar definierad i
+     `src/serve/image_startup.cpp:22` och deklarerad i `src/serve/image_startup.h:78`, men ingen
+     anropar den: `git grep -l --fixed-strings start_image_lane 3945b5437` skriver bara de tva
+     filerna, dokumentationen, copy-set-JSON och verktyget. Kommentaren i
+     `src/serve/CMakeLists.txt:66` pastar fortfarande "apps/serve/main.cpp's start_image_lane call".
+     Foljd: servern startar aldrig bildbanan, och den levererade traden ar i det dokumenterade
+     no-pipeline-laget (route:n besvarar sin 503) aven med en konverterad bildartifact. Atgard:
+     aterstall den ena typade callen och dess include, enligt radens egen text, och kor om grinden;
+     sank inte `lines:` till 0.
+
+  2. src/serve/openai_responses_http.cpp (rad 1109). Matt: 6 av 9 ankare ar borta ur filen
+     (`chat_image_round_needed`, `chat_image_replay_needed`, `run_chat_image_rounds`,
+     `chat_image_missing_url_suffix`, `chat_image_progress_note`, `chat_image_watch_progress`) och
+     residuralet ar 13 rader, inte 29. De tre kvarvarande ankaren ar filens include av
+     `serve/image_chat_hook.h`, raden med `ImageModule* const image = image_;` och
+     `inject_chat_image_tool`. Token som saknas finns fortfarande i
+     `src/serve/anthropic_messages_http.cpp`, `image_chat_hook.cpp`, `image_chat_hook.h` och
+     `image_chat_hook_null.cpp` (matt med git grep -l pa 3945b5437), sa hook:ens API ar kvar - det ar
+     Responses-route:n som inte langre ringer det. Atgard: aterstall de sex anropen i
+     responses-handlereren; raden ska sta som den star.
+
+  3. src/serve/serve_options.cpp (rad 1257). Matt: 4 av 7 ankare ar borta ur filen
+     (`image_option_arity(name)`, `parse_image_option(arg`, `parse_nonnegative_int)`,
+     `validate_image_options(options)`) och residuralet ar 3 rader, inte 23; bara
+     `image_help_text()` och de tva langa formerna av parse- och validate-anropen som skriver ut
+     sig exakt som ankaret finns kvar. De tre funktionerna existerar bara i lane-filerna
+     `src/serve/image_serve_options.{h,cpp}` pa denna basen (matt med git grep -l pa 3945b5437), sa
+     CLI-flaggan for bilder gar nu forbi utan att nagon kontrollerar eller tolkar den. Atgard:
+     aterstall kopplingen i parse-loopen och i valideringen, enligt radens text om de fyra
+     flaggorna; raden ska sta som den star.
+
+  4. tests/ops/tests.cmake (rad 2179). Matt: ankaret `image_lane.tests.cmake` ar borta ur filen och
+     residuralet ar 0 rader, inte 2; filen har inga image-rader alls (grep -c -i image = 0). Filen
+     `tests/ops/image_lane.tests.cmake` finns och ar en lane-fil med sin familjerad i manifest 3, men
+     ingen inkluderar den langre, sa DiT/VAE-opsen testas inte i den levererade konfigurationen och
+     deras target ar inte byggd av CMake. Atgard: aterstall include-raden, som raden beskriver.
+
+  5. include/infernix/types.h: raden ar struken for denna basen, med matningen i notisen under
+     `## Public API and protocol headers` (lane ror inte filen: numstat tom, ankaret 0 rader pa bada
+     sidor, strukten flyttad till `include/infernix/types/options.h` och `choices.h`).
+
+Rader dar bara `lines:` hade drift, och darfor ar omratta (grona pa nagot anmat), matta med
+grindens egen seam_check i arbetstradet: src/serve/openai_chat_response.cpp 8->6,
+src/serve/openai_responses_response.cpp 4->5, src/serve/anthropic_messages_response.cpp 5->4,
+CMakeLists.txt 4->11 och src/ops/CMakeLists.txt 12->14 (de tva sista for att uppstroms egen text nu
+bar tokenen `image`). Rader dar ankare och `hunks:` bytte plats for att uppstroms flyttade innanhall:
+src/runtime/engine/engine.cpp (GenerationCore och construct_qwen4 bort, nya ankare std::visit,
+EngineCore, CausalScoreCore, 5 hunks / 23 lines), src/models/qwen4/program/program_impl.h
+(vram_mutex_ och kv_vmm_ bort fran uppstroms, nya ankare residency_, ExpertResidency, kv_elastic_,
+19 hunks / 83 lines) och src/media/decode/png_decode.h (is_png bort fran bada sidor, nya ankare
+decode_png, keep_alpha, 2 hunks / 10 lines).
 
 ## What to do if a must-port anchor is missing after an upstream merge
 
