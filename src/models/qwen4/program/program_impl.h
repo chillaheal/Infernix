@@ -2,6 +2,11 @@
 
 #include "models/qwen4/program/program.h"
 
+// The narrow device-lease seam (WP-B): the yield/quiesce/rollback algorithm in
+// src/runtime/expert_offload/device_lease.cpp and the ImageDeviceLease interface this class implements.
+// It also brings infernix/image/yield_types.h (ImageYieldProbe / ImageInterludeContext).
+#include "infernix/image/device_lease.h"
+
 #include "core/arena.h"
 #include "core/cuda_vmm.h"
 #include "core/cyclic_kv_cache.h"
@@ -81,6 +86,8 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cerrno>
@@ -1331,6 +1338,7 @@ public:
     // update first (program.cpp; DeferredRound), after releasing a gated commit (CommitGate), as settling may wait for
     // the device. Planning and accessors do neither.
     void settle_deferred() {
+        LlmEntryScope entry{*this}; // one of the five entries Program::maintain() runs (see drain_llm_frontier)
         abandon_commit_gate();
         settle_round();
     }
@@ -1368,6 +1376,523 @@ private:
     }
 
 public:
+    // ---- image interlude: the LLM<->image VRAM coexistence machine -----------------------------------
+    // The image pipeline runs kernels in THIS CUDA context on the shared device. Before it may hold leased
+    // VRAM the LLM must reach a safe point: stop accepting new GPU submissions, drain work already enqueued
+    // on every LLM stream, and drop every captured CUDA graph (its recorded device pointers go stale once the
+    // pools move; the next replay() recaptures lazily). All this state belongs to the one Program -- there is
+    // no shared lease registry, because Programs share no mutable state or device allocation. The submit door
+    // is an atomic so the per-round hot path is a single relaxed load; the mutex guards the state machine and
+    // the in-flight count only.
+    // Degraded is reached only when an interlude's restoration could not be confirmed: the submit door
+    // stays closed (admission never silently reopens on unconfirmed device state) and the process is
+    // the recovery unit. There is no transition out; begin_quiesce's Running-only rule enforces it.
+    enum class ExecutionState : std::uint8_t { Running, Quiescing, Quiesced, Leased, Degraded };
+
+    // The token a yield hands back. The alias keeps program.cpp naming detail::ProgramImpl::ImageYieldLease.
+    using ImageYieldLease = infernix::image::ImageYieldLeaseToken;
+
+    [[nodiscard]] bool submit_open() const noexcept { return llm_submit_open_.load(std::memory_order_relaxed); }
+
+    [[nodiscard]] bool interlude_degraded() noexcept {
+        std::lock_guard<std::mutex> lock(execution_mu_);
+        return execution_state_ == ExecutionState::Degraded;
+    }
+
+    // Worker-side image-interlude preemption handshake. The Program (image HTTP thread) sets
+    // interlude_preempt_epoch_ to the current execution epoch and asks the Engine worker to pause every
+    // Prefill lane until the residency ring is back; the worker acks interlude_quiesced_epoch_ once an
+    // image yield would no longer freeze the expert pool. Both counters advance only with execution_epoch_
+    // (bumped in begin_quiesce), so a stale ack can never satisfy a newer quiesce.
+    void request_interlude_preempt(std::uint64_t epoch) noexcept {
+        interlude_preempt_epoch_.store(epoch, std::memory_order_release);
+    }
+    [[nodiscard]] std::uint64_t interlude_preempt_epoch() const noexcept {
+        return interlude_preempt_epoch_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool interlude_preempt_outstanding() const noexcept {
+        const auto want = interlude_preempt_epoch_.load(std::memory_order_acquire);
+        return want != 0 && interlude_quiesced_epoch_.load(std::memory_order_acquire) < want;
+    }
+    // The worker calls this (NEVER holding the Program's execution_mu_) once preemption has returned the
+    // residency ring, so yield_for_image will not freeze the expert pool.
+    void signal_interlude_quiesced(std::uint64_t epoch) noexcept {
+        interlude_quiesced_epoch_.store(epoch, std::memory_order_release);
+        execution_cv_.notify_all();
+    }
+    // Whether yield_for_image right now would actually free expert frames. resize() frees NOTHING while
+    // any frame is on loan (it early-returns while loaned_frames()!=0), and the only LLM loan is the
+    // prefill's stream_lease_; a live walk will re-lease on its next step. So a yield is productive only
+    // once the walk is abandoned AND its stream lease returned -- a merely-partial lease (some frames
+    // lendable) still blocks the whole free, so lendable()!=0 is NOT a sufficient signal. Read only from a
+    // quiesced window (the door is closed and only the worker executes the LLM): the worker under its
+    // execution lock, or the Program after the ack.
+    [[nodiscard]] bool interlude_yieldable() noexcept {
+        return residency_->frames() == 0 || (!stream_lease_.valid() && !walk_.active);
+    }
+
+    // Counts one live LLM execution entry (see drain_llm_frontier). The Engine loop's door check makes
+    // a body starting after the close impossible beyond the one already past its check; entry-side
+    // no-ops are therefore NOT taken -- a body whose door raced open runs its real, bounded work, and
+    // the drain counts it.
+    struct LlmEntryScope {
+        explicit LlmEntryScope(ProgramImpl& impl) : impl_(impl) {
+            ++impl_.llm_entries_started_;
+            ++impl_.llm_in_flight_;
+        }
+        ~LlmEntryScope() { --impl_.llm_in_flight_; }
+        ProgramImpl& impl_;
+    };
+
+    // Close the submission door and enter Quiescing. Legal only from Running.
+    void begin_quiesce() {
+        std::lock_guard<std::mutex> lock(execution_mu_);
+        if (execution_state_ != ExecutionState::Running) {
+            throw std::logic_error("Qwen4: image interlude quiesce from a non-running state");
+        }
+        execution_state_ = ExecutionState::Quiescing;
+        llm_submit_open_.store(false, std::memory_order_release);
+        ++execution_epoch_;
+    }
+
+    // Drain every stream the LLM may have enqueued work on, then prove the LLM stopped submitting.
+    // A worker that passed the Engine loop's door check before the close can still run ONE execution
+    // body whose submissions postdate the door: LlmEntryScope counts those entries, so a drain pass is
+    // stable only when (a) no entry is in flight, (b) every stream event recorded after the entries
+    // retired has completed, and (c) no new entry started while the events settled. The door's engine
+    // side then starts at most one more body, after which no entry can begin -- so this converges.
+    // The device synchronize inside yield_for_image remains the physical-free catch-all.
+    // `deadline_ms` bounds the wait (0 waits forever); false means the frontier did not drain in time
+    // and NOTHING has been moved yet, so the caller unwinds the quiesce and the LLM resumes healthy.
+    // The streams are this family's whole LLM frontier: the compute stream, the overlap streams the
+    // forward stages on (the side stream, the beside-embedding stream, the shared-expert and the
+    // split-call streams, all of which postdate the fork's Qwen4Exp Program), and the expert stream.
+    [[nodiscard]] bool drain_llm_frontier(std::uint64_t deadline_ms) {
+        const auto deadline = deadline_ms == 0
+                                  ? std::chrono::steady_clock::time_point::max()
+                                  : std::chrono::steady_clock::now() + std::chrono::milliseconds(deadline_ms);
+        cudaEvent_t ev[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+        for (cudaEvent_t& e : ev) { CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming)); }
+        const bool has_expert_stream = expert_stream_ != nullptr;
+        bool drained   = false;
+        bool timed_out = false;
+        cudaError_t hard_error = cudaSuccess;
+        while (!drained && !timed_out) {
+            while (llm_in_flight_.load(std::memory_order_acquire) != 0 &&
+                   std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (llm_in_flight_.load(std::memory_order_acquire) != 0) { timed_out = true; break; }
+            const auto entries_before = llm_entries_started_.load(std::memory_order_acquire);
+            CUDA_CHECK(cudaEventRecord(ev[0], device_.stream));
+            CUDA_CHECK(cudaEventRecord(ev[1], overlap_.stream));
+            CUDA_CHECK(cudaEventRecord(ev[2], overlap_.embed_stream));
+            CUDA_CHECK(cudaEventRecord(ev[3], overlap_.shared_stream));
+            CUDA_CHECK(cudaEventRecord(ev[4], overlap_.split_stream));
+            if (has_expert_stream) { CUDA_CHECK(cudaEventRecord(ev[5], expert_stream_->stream())); }
+            bool settled = true;
+            for (cudaEvent_t e : ev) {
+                if (e == nullptr) { continue; }
+                while (true) {
+                    const cudaError_t status = cudaEventQuery(e);
+                    if (status == cudaSuccess) { break; }
+                    if (status != cudaErrorNotReady) { hard_error = status; settled = false; timed_out = false; break; }
+                    if (std::chrono::steady_clock::now() >= deadline) { settled = false; timed_out = true; break; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (!settled) { break; }
+            }
+            drained = settled && llm_entries_started_.load(std::memory_order_acquire) == entries_before &&
+                      llm_in_flight_.load(std::memory_order_acquire) == 0;
+        }
+        for (cudaEvent_t& e : ev) { if (e != nullptr) { cudaEventDestroy(e); } }
+        CUDA_CHECK(hard_error); // a real stream fault propagates; a deadline miss is a clean false
+        return drained;
+    }
+
+    // Drop every captured graph this family forms: the decode, verification, commit, MTP draft/sampled/
+    // gated/catch, tree and screened round graphs. reset() frees the cudaGraph_t / cudaGraphExec_t, so the
+    // next replay() of that shape recaptures against the post-restore device layout. Every collection is
+    // dropped, not only the ones a round always forms: a captured graph records device pointers, and those
+    // go stale for all of them once the pools move.
+    void invalidate_decode_graphs() {
+        auto drop = [](DecodeGraph& g) { g.definition.reset(); g.executable.reset(); };
+        for (auto& g : graphs_)                  { drop(g); }
+        for (auto& g : verify_graphs_)            { drop(g); }
+        for (auto& g : commit_graphs_)            { drop(g); }
+        for (auto& g : mtp_draft_graphs_)         { drop(g); }
+        for (auto& g : mtp_sampled_graphs_)       { drop(g); }
+        for (auto& g : mtp_gated_graphs_)         { drop(g); }
+        for (auto& g : mtp_catch_graphs_)         { drop(g); }
+        for (auto& g : tree_graphs_)              { drop(g); }
+        for (auto& g : screened_graphs_)          { drop(g); }
+        for (auto& g : screened_verify_graphs_)   { drop(g); }
+        for (auto& g : screened_tree_graphs_)     { drop(g); }
+        ++graph_generation_;
+    }
+
+    // Whether every graph executable is inert (test hook: confirms invalidation took).
+    [[nodiscard]] bool graphs_inert() const noexcept {
+        auto inert = [](const DecodeGraph& g) { return !g.executable.ready(); };
+        for (const auto& g : graphs_)                 { if (!inert(g)) { return false; } }
+        for (const auto& g : verify_graphs_)          { if (!inert(g)) { return false; } }
+        for (const auto& g : commit_graphs_)          { if (!inert(g)) { return false; } }
+        for (const auto& g : mtp_draft_graphs_)       { if (!inert(g)) { return false; } }
+        for (const auto& g : mtp_sampled_graphs_)     { if (!inert(g)) { return false; } }
+        for (const auto& g : mtp_gated_graphs_)       { if (!inert(g)) { return false; } }
+        for (const auto& g : mtp_catch_graphs_)       { if (!inert(g)) { return false; } }
+        for (const auto& g : tree_graphs_)            { if (!inert(g)) { return false; } }
+        for (const auto& g : screened_graphs_)        { if (!inert(g)) { return false; } }
+        for (const auto& g : screened_verify_graphs_) { if (!inert(g)) { return false; } }
+        for (const auto& g : screened_tree_graphs_)   { if (!inert(g)) { return false; } }
+        return true;
+    }
+
+    // Quiesce to the safe point WITHOUT yielding VRAM: close the door, drain the frontier within
+    // `drain_deadline_ms` (0 waits forever), invalidate the graphs. False means the frontier missed the
+    // deadline: at that point no graph and no pool has moved, so the quiesce is cleanly unwound (the
+    // door reopens, back to Running) and the caller fails only the image job. The caller pairs a true
+    // return with end_image_quiesce().
+    [[nodiscard]] bool begin_image_quiesce(std::uint64_t drain_deadline_ms = 0) {
+        // The quiesce orchestration (preempt -> ack -> drain -> yieldable -> invalidate graphs) is in
+        // device_lease.cpp; the primitives it calls (begin_quiesce, request_interlude_preempt,
+        // wake_llm_worker, drain_llm_frontier, interlude_yieldable, abort_quiesce_to_running,
+        // invalidate_decode_graphs, set_state) are this class's, reached through DeviceLease.
+        return infernix::image::begin_image_quiesce(device_lease(), drain_deadline_ms);
+    }
+
+    // The door flipped open: nudge the Engine worker out of its interlude door wait (the maintenance
+    // waker notifies the Engine queue). Fired only after execution_mu_ is released -- the waker takes
+    // Engine locks, which must not nest under the Program's execution lock.
+    void wake_llm_worker() {
+        std::function<void()> waker;
+        { const std::lock_guard<std::mutex> lock(vram_mutex_); waker = waker_; }
+        if (waker) { waker(); }
+    }
+
+    // Unwind a Quiescing back to Running. Legal only while nothing has been moved: no graph was
+    // invalidated and no pool was yielded, so captured device pointers are still valid.
+    void abort_quiesce_to_running() {
+        {
+            std::lock_guard<std::mutex> lock(execution_mu_);
+            if (execution_state_ != ExecutionState::Quiescing) {
+                throw std::logic_error("Qwen4: quiesce abort is legal only from the Quiescing state");
+            }
+            execution_state_ = ExecutionState::Running;
+            interlude_preempt_epoch_.store(0, std::memory_order_release);
+            interlude_quiesced_epoch_.store(0, std::memory_order_release);
+            llm_submit_open_.store(true, std::memory_order_release);
+            execution_cv_.notify_all();
+        }
+        wake_llm_worker();
+    }
+
+    // The interlude's restoration could not be confirmed: park the Program with the door closed. This
+    // is terminal -- the process is the recovery unit, and every later interlude entry throws from
+    // begin_quiesce's Running-only rule.
+    void mark_interlude_degraded() {
+        std::lock_guard<std::mutex> lock(execution_mu_);
+        execution_state_ = ExecutionState::Degraded;
+        diagnostic("image interlude restoration failed: the Program is Degraded; the LLM submit door stays "
+                   "closed and the process must be restarted",
+                   DiagnosticLevel::Error);
+    }
+
+    // Reopen the door and return to Running once an interlude's work is complete and its VRAM restored.
+    void end_image_quiesce() {
+        {
+            std::lock_guard<std::mutex> lock(execution_mu_);
+            if (execution_state_ != ExecutionState::Quiesced && execution_state_ != ExecutionState::Leased) {
+                throw std::logic_error("Qwen4: end_image_quiesce is legal only from the Quiesced or Leased interlude state");
+            }
+            ++device_epoch_;
+            execution_state_ = ExecutionState::Running;
+            interlude_preempt_epoch_.store(0, std::memory_order_release);
+            interlude_quiesced_epoch_.store(0, std::memory_order_release);
+            llm_submit_open_.store(true, std::memory_order_release);
+            execution_cv_.notify_all();
+        }
+        wake_llm_worker();
+    }
+
+    // The chat's own fit answer for a real image job, over the live pools. Takes vram_mutex_, so it is NOT
+    // callable from inside an interlude, which already holds it.
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes, std::uint64_t margin_bytes) {
+        // The probe for a real image job: the caller IS the image lane, so it authorises taking the
+        // frames back (EvictPool). The fit then reports the honest frontier, not the KV-only blind no.
+        return infernix::image::probe_fit(device_lease(), target_bytes, margin_bytes,
+                                          infernix::image::ResidencyEviction::EvictPool);
+    }
+
+    // The chat's own yield for a real image job, run after begin_image_quiesce drained the ring: the
+    // caller IS the image lane and authorises taking the frames back (EvictPool), the only value the
+    // facade takes. It works on the pools directly, so it does not re-enter shrink_kv/grow_kv (which take
+    // the same lock).
+    ImageYieldLease yield_for_image(std::uint64_t target_bytes, std::uint64_t margin_bytes) {
+        return infernix::image::yield_for_image(device_lease(), target_bytes, margin_bytes,
+                                                infernix::image::ResidencyEviction::EvictPool);
+    }
+
+    // Returns everything yield_for_image took (the algorithm is in device_lease.cpp; the KV remap and
+    // frame resize run through this class's DeviceLease). Idempotent; safe after a CUDA failure. The
+    // image's own scratch must already be freed by the caller.
+    void release_from_yield(const ImageYieldLease& lease) {
+        infernix::image::release_from_yield(device_lease(), lease);
+    }
+
+    // The live Program, so a coexistence test can drive yield_for_image/release_from_yield on it:
+    // Engine holds no Program accessor and its Program is private. Program registers this after the
+    // ProgramImpl is fully constructed and clears it in its destructor (Program is a friend of
+    // ProgramImpl, so it reaches the private set_active). A lone test registry: no other caller.
+    static bool has_active() noexcept { return active_ != nullptr; }
+    static std::uint64_t yield_testing(std::uint64_t target, std::uint64_t margin, std::uintptr_t* lease_out) {
+        ImageYieldLease lease = active_->yield_for_image(target, margin);
+        if (lease_out) { *lease_out = reinterpret_cast<std::uintptr_t>(new ImageYieldLease(lease)); }
+        return lease.freed_bytes;
+    }
+    static void release_testing(std::uintptr_t lease) {
+        if (lease == 0) { return; }
+        ImageYieldLease* p = reinterpret_cast<ImageYieldLease*>(lease);
+        if (active_ != nullptr) { active_->release_from_yield(*p); } // run the real restore, then drop the token
+        delete p;
+    }
+
+    // Defined in program.cpp beside the fault atomic it consumes: consumes one injected restoration
+    // failure; the faulted release_from_yield throws before touching the pools. 0 armed = always false.
+    [[nodiscard]] static bool take_image_restore_fault() noexcept;
+    // Defined in program.cpp next to the other testing fault atomics: consumes one injected remap
+    // failure; the next map_kv stops one chunk short, as a driver out of physical memory does.
+    [[nodiscard]] static bool take_kv_remap_fault() noexcept;
+
+    // The host pin lease's two numbers, for the coexistence test: what the expert tier has page-locked NOW,
+    // and what it still owes the image lane after a loan was handed back. Both 0 with no Program loaded, so
+    // a test reads them the way it reads has_image_yield_program().
+    static std::uint64_t host_pin_pinned_testing() noexcept {
+        return active_ != nullptr ? active_->host_pin_pinned_bytes() : 0;
+    }
+    static std::uint64_t host_pin_debt_testing() noexcept {
+        return active_ != nullptr ? active_->host_pin_debt_bytes_.load(std::memory_order_acquire) : 0;
+    }
+
+    // Test-registry additions on the same single-owner active_ (mirror has_active/yield_testing/release_testing).
+    static std::uint64_t begin_quiesce_testing() {
+        if (!active_->begin_image_quiesce(/*drain_deadline_ms=*/0)) {
+            throw std::runtime_error("Qwen4: the untimed test quiesce cannot miss its deadline");
+        }
+        return active_->execution_epoch_;
+    }
+    static void end_quiesce_testing() { active_->end_image_quiesce(); }
+    static int state_testing() noexcept { return static_cast<int>(active_->execution_state_); }
+    static std::uint32_t kv_backed_pages_testing() noexcept {
+        return active_->pool_ ? active_->pool_->backed_pages() : 0;
+    }
+    static void kv_hold_testing(std::uint32_t pages) { active_->hold_kv_pages(pages); }
+    static bool graphs_inert_testing() noexcept { return active_->graphs_inert(); }
+    static bool submit_open_testing() noexcept { return active_->submit_open(); }
+
+private:
+    // Test support for the interlude's KV term: takes the elastic pool above its base through the same
+    // grow_kv a long request uses, then marks it busy so nothing hands the pages back before the yield
+    // runs. A request's own lane release shrinks the pool at once, so this is how a certification reaches
+    // the state a still-held long context leaves behind: pages backed, nothing in flight.
+    void hold_kv_pages(std::uint32_t pages) {
+        if (!kv_elastic_ || !pool_ || pages <= pool_->backed_pages()) { return; }
+        // grow_kv takes `need` as the pages that must end up AVAILABLE, and it rounds the backed count up
+        // to a growth unit, so the quote for a backed total of `pages` is that many minus what is already
+        // in use (backed - available), not what is free.
+        const std::uint32_t in_use = pool_->backed_pages() - pool_->available_pages();
+        if (!grow_kv(pages - in_use)) {
+            throw std::runtime_error("Qwen4: the test cannot hold the KV pool at " + std::to_string(pages) +
+                                     " pages (backed " + std::to_string(pool_->backed_pages()) + ", capacity " +
+                                     std::to_string(pool_->capacity_pages()) + ")");
+        }
+        kv_busy();
+    }
+
+public:
+    // ---- device-lease facade implementation ---------------------------------------------------------
+    // The ONE place that reaches residency_/plan_/pool_/kv_vmm_/vram_mutex_/execution state for the yield /
+    // quiesce / rollback algorithm in device_lease.cpp. Each method is a thin wrapper over a private member,
+    // so the algorithm itself never names them; a port re-anchors this list, not the lease body. A nested
+    // class is a member, so it reads the enclosing ProgramImpl's private state directly through impl_.
+    struct DeviceLease final : infernix::image::ImageDeviceLease {
+        explicit DeviceLease(ProgramImpl& owner) : impl_(owner) {}
+
+        static infernix::image::LeaseState to_lease(ExecutionState s) noexcept {
+            switch (s) {
+                case ExecutionState::Running:   return infernix::image::LeaseState::Running;
+                case ExecutionState::Quiescing: return infernix::image::LeaseState::Quiescing;
+                case ExecutionState::Quiesced:  return infernix::image::LeaseState::Quiesced;
+                case ExecutionState::Leased:    return infernix::image::LeaseState::Leased;
+                case ExecutionState::Degraded:  return infernix::image::LeaseState::Degraded;
+            }
+            return infernix::image::LeaseState::Running;
+        }
+
+        [[nodiscard]] std::unique_lock<std::mutex> lock_vram() override {
+            return std::unique_lock<std::mutex>(impl_.vram_mutex_);
+        }
+        [[nodiscard]] std::uint64_t device_free_bytes() override {
+            return impl_.vram_ ? impl_.vram_->query().device_free : 0;
+        }
+        // The probe's device_free AND headroom from a SINGLE vram_->query(), so the fit is one consistent
+        // card reading. device_free is the NVML-capped figure; headroom is the sizing path's reserve.
+        [[nodiscard]] infernix::image::DeviceVramSnapshot device_vram_snapshot() override {
+            const VramSnapshot snapshot = impl_.vram_ ? impl_.vram_->query() : VramSnapshot{};
+            return {static_cast<std::uint64_t>(snapshot.device_free),
+                    display_headroom(snapshot.display, true, impl_.options_.vram_headroom)};
+        }
+        void synchronize_device() override { impl_.device_.synchronize(); }
+
+        // ---- the host-pinned loan (the picture's DiT block cache) ------------------------------
+        // Thin forwarders onto ProgramImpl's own tier doors: the tier is the owner of its chunks, its
+        // floor and its worker, and this is the one place in the lane that reaches it. A Program whose
+        // model keeps its experts resident has no tier_, and every answer below is the interface's
+        // "nothing to lend", so the picture draws exactly as it did before the lease existed.
+        std::uint64_t host_pin_room_bytes() override { return impl_.host_pin_room_bytes(); }
+        std::uint64_t shrink_host_pin(std::uint64_t bytes) override {
+            return impl_.shrink_host_pin(bytes);
+        }
+        [[nodiscard]] bool host_pin_releasing() override { return impl_.host_pin_releasing(); }
+        void begin_host_pin_return(std::uint64_t bytes) override {
+            impl_.begin_host_pin_return(bytes);
+        }
+        std::uint64_t host_pin_pinned_bytes() override { return impl_.host_pin_pinned_bytes(); }
+        std::uint64_t host_pin_lendable_bytes() override { return impl_.host_pin_lendable_bytes(); }
+        std::uint64_t host_pin_unpinned_bytes() override { return impl_.host_pin_unpinned_bytes(); }
+        bool          host_pin_release_in_flight() override { return impl_.host_pin_release_in_flight(); }
+        bool          host_pin_doors_shut() override { return impl_.host_pin_doors_shut(); }
+
+        std::uint64_t pool_bytes() override { return impl_.residency_->pool_bytes(); }
+        std::uint32_t frames() override { return impl_.residency_->frames(); }
+        std::uint64_t frame_bytes() override { return impl_.residency_->frame_bytes(); }
+        std::uint64_t lendable_bytes() override { return impl_.residency_->lendable_bytes(); }
+        [[nodiscard]] bool any_lease_out() override { return impl_.residency_->any_lease_out(); }
+        std::uint32_t resize_frames(std::uint32_t want) override {
+            return impl_.residency_->resize(want, impl_.device_.stream, *impl_.vram_).frames;
+        }
+        void set_pool_now() override {
+            // 12.29 moved the control law's current reading into ElasticFrames, whose public resync()
+            // takes it from the residency under the law's own lock -- the same two reads these lines did,
+            // now properly serialized. The yield republishes through it so the next apply_vram_target
+            // acts on the post-restore pool, not the pre-yield one. A Program whose experts stay resident
+            // has no frames_, and no control law to keep current.
+            if (impl_.frames_) { impl_.frames_->resync(); }
+        }
+
+        // 12.29 took the KV region's VmmRange and its grown flag out of ProgramImpl and into the
+        // family's ElasticKv (`kv_elastic_`), so the lease's KV term is the elastic pool's own answers
+        // now. has_kv reads the same fact it did -- a Program whose KV is not elastically sized has
+        // nothing for the yield to take -- from the object that owns the region.
+        [[nodiscard]] bool has_kv() override { return impl_.kv_elastic_ != nullptr; }
+        [[nodiscard]] bool has_pool() override { return impl_.pool_ != nullptr; }
+        std::uint64_t kv_mapped_bytes() override { return impl_.kv_elastic_ ? impl_.kv_elastic_->mapped_bytes() : 0; }
+        std::uint64_t kv_floor_bytes() override {
+            return impl_.kv_elastic_ ? ProgramImpl::kv_mapped_bytes(impl_.plan_, impl_.plan_.kv_base_pages) : 0;
+        }
+        std::uint32_t kv_base_pages() override { return impl_.plan_.kv_base_pages; }
+        std::uint32_t kv_backed_pages() override { return impl_.pool_ ? impl_.pool_->backed_pages() : 0; }
+        std::uint64_t kv_mapped_bytes_for(std::uint32_t pages) override {
+            return ProgramImpl::kv_mapped_bytes(impl_.plan_, pages);
+        }
+        [[nodiscard]] bool kv_can_back(std::uint32_t pages) override {
+            return impl_.pool_ ? impl_.pool_->can_back(pages) : false;
+        }
+        std::uint32_t kv_grow_pages() override { return runtime::expert_offload::ElasticKv::kGrowPages; }
+        std::uint64_t kv_chunk_bytes() override { return runtime::expert_offload::kKvChunkBytes; }
+        // The chunk walk is ElasticKv's (unmap_above), and so is the grown flag it republishes: 12.29
+        // moved both behind that class. The mapping is map(), the same "map the chunks pages [0, pages)
+        // need, false when the device has none" the lane's map_kv call was.
+        void kv_free_top_to(std::uint32_t pages) override {
+            impl_.pool_->set_backed_pages(pages);
+            impl_.kv_elastic_->unmap_above(pages);
+        }
+        [[nodiscard]] bool kv_restore_to(std::uint32_t pages) override {
+            if (!impl_.pool_ || pages <= impl_.pool_->backed_pages()) { return true; }
+            // The soft-restoration fault the lane injected into its own map_kv: consumed once per restore,
+            // and it makes that map report failure with the top chunk left unmapped, so the backed count
+            // stays below `pages` and the restoration takes its soft (not certain) exit.
+            const bool stop_one_short = ProgramImpl::take_kv_remap_fault();
+            if (impl_.kv_elastic_->map(pages, impl_.device_.stream, stop_one_short)) {
+                impl_.pool_->set_backed_pages(pages);
+            }
+            impl_.kv_elastic_->set_grown(impl_.pool_->backed_pages() > impl_.plan_.kv_base_pages);
+            return impl_.pool_->backed_pages() >= pages;
+        }
+
+        [[nodiscard]] infernix::image::ExecutionSnapshot capture_execution() override {
+            const std::lock_guard<std::mutex> lock(impl_.execution_mu_);
+            return {to_lease(impl_.execution_state_), impl_.execution_epoch_, impl_.device_epoch_,
+                    impl_.graph_generation_};
+        }
+        void require_state(infernix::image::LeaseState want) override {
+            const std::lock_guard<std::mutex> lock(impl_.execution_mu_);
+            if (to_lease(impl_.execution_state_) != want) {
+                throw std::logic_error("Qwen4: image interlude state precondition not met");
+            }
+        }
+        void set_state(infernix::image::LeaseState s) override {
+            const std::lock_guard<std::mutex> lock(impl_.execution_mu_);
+            impl_.execution_state_ = s == infernix::image::LeaseState::Running   ? ExecutionState::Running
+                                   : s == infernix::image::LeaseState::Quiescing ? ExecutionState::Quiescing
+                                   : s == infernix::image::LeaseState::Quiesced  ? ExecutionState::Quiesced
+                                   : s == infernix::image::LeaseState::Leased    ? ExecutionState::Leased
+                                                                                  : ExecutionState::Degraded;
+        }
+        void begin_quiesce() override { impl_.begin_quiesce(); }
+        void abort_quiesce_to_running() override { impl_.abort_quiesce_to_running(); }
+        void mark_interlude_degraded() override { impl_.mark_interlude_degraded(); }
+        void invalidate_graphs() override { impl_.invalidate_decode_graphs(); }
+        void end_image_quiesce_publish() override { impl_.end_image_quiesce(); }
+        [[nodiscard]] bool graphs_inert() override { return impl_.graphs_inert(); }
+
+        [[nodiscard]] bool drain_worker(std::uint64_t deadline_ms) override {
+            return impl_.drain_llm_frontier(deadline_ms);
+        }
+        void wake_worker() override { impl_.wake_llm_worker(); }
+        void request_preempt(std::uint64_t epoch) override { impl_.request_interlude_preempt(epoch); }
+        [[nodiscard]] std::uint64_t quiesced_epoch() const override {
+            return impl_.interlude_quiesced_epoch_.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] bool interlude_yieldable() override { return impl_.interlude_yieldable(); }
+
+        void diagnostic(const std::string& message, DiagnosticLevel level) override {
+            impl_.diagnostic(message, level);
+        }
+        [[nodiscard]] bool take_restore_fault() override { return impl_.take_image_restore_fault(); }
+
+        ProgramImpl& impl_;
+    };
+
+    DeviceLease device_lease_{*this};
+    DeviceLease& device_lease() { return device_lease_; }
+
+    // Quiescence state (declared here; the inline methods above use them through the complete-class context).
+    std::mutex execution_mu_;
+    std::condition_variable execution_cv_;
+    std::mutex interlude_mu_; // single-flight gate: one image interlude at a time; a second caller is refused
+    // Serializes the interlude against the pools it moves. The lane's own lock, not the engine's: the
+    // image HTTP thread is the one actor that resizes the KV region and the expert ring while the Engine
+    // worker is not between calls, and 12.29 retired the upstream mutex of this name when it moved the
+    // region and the frames into ElasticKv and ElasticFrames. DeviceLease::lock_vram() is its only taker.
+    std::mutex vram_mutex_;
+    ExecutionState execution_state_ = ExecutionState::Running;
+    std::atomic<bool> llm_submit_open_{true};
+    std::atomic<std::uint64_t> llm_entries_started_{0}; // cumulative LLM execution entries (drain stability)
+    std::atomic<std::uint32_t> llm_in_flight_{0};       // live LlmEntryScopes
+    std::atomic<std::uint64_t> interlude_preempt_epoch_{0};  // Program asks the worker to preempt to epoch
+    std::atomic<std::uint64_t> interlude_quiesced_epoch_{0}; // worker acks this epoch became yieldable
+    std::uint64_t execution_epoch_  = 0;
+    std::uint64_t device_epoch_     = 0;
+    std::uint64_t graph_generation_ = 0;
+
+private:
+    static ProgramImpl* active_;
+    static void set_active(ProgramImpl* p) noexcept { active_ = p; }
+
+    friend class Program;
+
+public:
     void set_maintenance_waker(std::function<void()> waker) {
         if (ram_) { ram_->set_waker(waker); }
         if (frames_) { frames_->set_waker(waker); }
@@ -1379,6 +1904,7 @@ public:
     }
     // The SSD tier's transfers land while the Engine is idle: applied, and its write-back continued.
     void maintain_storage() {
+        LlmEntryScope entry{*this}; // one of the five entries Program::maintain() runs (see drain_llm_frontier)
         if (prefix_) { prefix_->service_ssd(); }
     }
 
@@ -1393,10 +1919,19 @@ public:
             experts.quiet       = [this] { return quiet_expert_tier() != nullptr; };
             experts.synchronize = [this] { device_.synchronize(); };
             experts.resident    = [frames = residency_->host_table()](std::uint32_t key) { return frames[key] >= 0; };
+            // The host-pin loan's repayment, on the seam 12.29 gives for the tier's own preconditions:
+            // the debt is repaid with the bytes the maintain below linked. Program state, so it travels
+            // as a callback rather than moving the ledger into the runtime.
+            experts.linked      = [this](std::uint64_t bytes) { settle_host_pin_debt(bytes); };
         }
+        // The loan's doors publish on EVERY maintenance, the way the lane's own maintain_ram did: with no
+        // tier at all publish_host_pin_room() is the one that says "nothing to lend, ever", so it must not
+        // ride on the tier_ branch above.
+        experts.published   = [this] { publish_host_pin_room(); };
         ram_ = std::make_unique<paged::HostPressure>(
             paged::HostTierOps::of(prefix_ && prefix_->host_tier() ? prefix_.get() : nullptr), device_.device, reserve_bytes,
             trim_host_tier, options_.diagnostics, std::move(experts));
+        publish_host_pin_room(); // the monitor exists now: the loan's doors can be answered honestly
         if (waker_) { ram_->set_waker(waker_); }
     }
 
@@ -1420,9 +1955,189 @@ public:
         return tier_->round_open() ? nullptr : tier_.get();
     }
 
+    // ---- the image lane's host-pinned loan (the picture's DiT block cache) ---------------------
+    // The lane must page-lock its block cache: a pageable source forces the copy stream's H2D through
+    // a driver-side bounce that cannot overlap the DiT math, and the loop is the job. On Windows the
+    // page-lock budget is the adapter's shared system memory, which this tier claimed at startup, so
+    // the interlude asks it for the shortfall and takes it back after the draw. The policy is
+    // device_lease.cpp's; these are the tier's own doors, and the tier keeps its own floor: shrink()
+    // never goes below Options::min_slots and refuses a round that is open.
+
+    // What the machine can still page-lock for the picture, read the way the lane's own
+    // "host cache | need" line reads it: shared system memory, less what the process has already
+    // page-locked, less the ledger's margin. A number the caller must never infer from the adapter's
+    // "shared" figure alone -- that is the budget, not the remainder.
+    [[nodiscard]] std::uint64_t host_pin_room_bytes() {
+        if (!vram_) { return 0; }
+        const VramSnapshot snapshot = vram_->query();
+        // The lane's own margin, restated here rather than reached across a model boundary
+        // (runtime/expert_offload/memory_plan.h's kPinRoomMarginBytes).
+        constexpr std::uint64_t kMargin = 1ULL << 30;
+        const std::uint64_t used = static_cast<std::uint64_t>(snapshot.nonlocal_usage) + kMargin;
+        return snapshot.shared_system > used ? snapshot.shared_system - used : 0;
+    }
+
+    // Give back pinned chunks, least valuable first, for the picture. The device is synchronized
+    // first because a kernel may still read a slot, and the tier is asked only when it is QUIET (no
+    // round open, no stream holding slots, no promotion waiting to publish) -- the same door the RAM
+    // pressure path uses, for the same reason.
+    std::uint64_t shrink_host_pin(std::uint64_t bytes) {
+        if (!tier_ || !ram_ || bytes == 0) { return 0; }
+        device_.synchronize();
+        HostExpertTier* tier = quiet_expert_tier();
+        if (tier == nullptr) { return 0; }
+        const std::uint64_t gave = tier->shrink(bytes, ram_->worker());
+        // The tier is QUIET here (no round open, the device synchronized), so this is an exact re-read and
+        // not a snapshot: the next picture's gate sees the tier as the loan just left it.
+        publish_host_pin_room();
+        return gave;
+    }
+
+    // The release runs on the tier's memory worker: room that has not landed is not room, and the
+    // lane must not page-lock over a chunk the driver still holds.
+    [[nodiscard]] bool host_pin_releasing() { return tier_ && tier_->releasing(); }
+
+    // The chunks the picture holds are a DEBT, not a re-sizing: the startup target stays the startup
+    // target, and the debt is paid back in chunks (pump_one_growth_chunk), never one cudaHostAlloc of
+    // the whole loan, because page-locking holds the driver (about 0.1 s per GiB) while the round
+    // thread's launches wait.
+    void begin_host_pin_return(std::uint64_t bytes) {
+        // Release, not relaxed: the loan posts this after the tier's state moved, and the readers that gate the
+        // interlude's exit take acquire -- an acquire load pairs with a release store, with relaxed stores on
+        // both sides it would pair with nothing (the 2026-12-29 review's point on this hunk).
+        host_pin_debt_bytes_.fetch_add(bytes, std::memory_order_release);
+    }
+
+    [[nodiscard]] std::uint64_t host_pin_pinned_bytes() const noexcept {
+        return tier_ ? tier_->pinned_bytes() : 0;
+    }
+
+    // The strict gate's three loan readings. They are the PUBLISHED snapshot, never a live tier call: the
+    // gate's probe runs on the request thread while the chat decodes, and the tier's chunks, HostTier's
+    // per-class free lists and victim heaps, and its release list are engine-thread state. A request-thread
+    // walk of them is a use-after-free read (plan_retirement range-iterates vectors the round thread
+    // reallocates, and throws on a slot retired under it). Publishers: `maintain_ram` at its `busy`
+    // computation (the engine thread, every maintenance that runs), `start_ram_resize`, the tier's creation,
+    // and the quiesced loan's shrink and its final repayment. The value ages exactly like the free-room
+    // reading, and the loan reports what it got.
+    [[nodiscard]] std::uint64_t host_pin_lendable_bytes() const noexcept { return host_pin_lendable_.load(); }
+    [[nodiscard]] std::uint64_t host_pin_unpinned_bytes() const noexcept { return host_pin_unpinned_.load(); }
+    [[nodiscard]] bool          host_pin_release_in_flight() const noexcept { return host_pin_release_.load(); }
+    [[nodiscard]] bool          host_pin_doors_shut() const noexcept { return host_pin_doors_shut_.load(); }
+
+    // Const: its own state is the four mutable atomics, and `unique_ptr` hands the tier out to a const
+    // member (the tier's accessors are the engine thread's business, not this class's constness).
+    void publish_host_pin_room() const {
+        if (!tier_) {
+            host_pin_lendable_   = 0;
+            host_pin_unpinned_   = 0;
+            host_pin_release_    = false;
+            host_pin_doors_shut_ = true; // no tier at all: there is nothing to lend, ever
+            return;
+        }
+        // The loan's own doors, read-only (the condition half of `quiet_expert_tier`, whose publishes this
+        // must not run, plus the RAM monitor the release needs its worker from): while any of them is shut,
+        // `shrink_host_pin` hands back NOTHING right now.
+        const bool lends_now = ram_ && residency_ && !in_transaction() && !tier_->round_open() &&
+                               tier_->stream_slots() == 0 && !residency_->loads_pending();
+        // ONE walk of the tier's shrink order for both terms: the pageable records shrink bills its byte
+        // budget on first (no page-lock room), and the pinned chunks above Options::min_slots (which do).
+        // Both are published WHATEVER the doors say. The maintenance that publishes is event-gated
+        // (`maintain_busy` runs only when `maintenance_requested_` is set), so a zero written while a prefill
+        // stream is up would stick for the rest of a quiet chat and refuse healthy pictures with "0 MiB
+        // lendable" on a card holding 40 GiB of chunks -- the original symptom through a new door. The doors
+        // are the fact about NOW, and the gate refuses on the flag, not on a faked-zero estimate.
+        std::uint64_t pinned  = 0;
+        const std::uint64_t records = tier_->shrinkable_split(pinned);
+        host_pin_lendable_   = pinned;
+        host_pin_unpinned_   = records;
+        host_pin_release_    = tier_->releasing();
+        host_pin_doors_shut_ = !lends_now;
+    }
+
+    [[nodiscard]] bool host_pin_restore_pending() const noexcept {
+        return host_pin_debt_bytes_.load(std::memory_order_acquire) != 0 ||
+               (tier_ && tier_->growth_pending());
+    }
+
+    // One piece of the debt, OWNED END TO END. A growth the tier posts is a promise only the tier's
+    // link_growth keeps, and the only other caller of it is maintain_ram -- which the closed submit
+    // door holds away for the whole interlude. A pump that merely posted the growth would therefore
+    // wait on a link that cannot run: the tier stays growth_pending, the restoration never finishes,
+    // and the NEXT picture's shrink throws ("a RAM shrink while a growth is under way"). So this runs
+    // the cycle the monitor would: link what has landed, otherwise take one piece. False when there is
+    // nothing to do, and the caller sleeps a millisecond and retries within its bound.
+    bool pump_one_growth_chunk() {
+        if (!tier_ || !ram_) { return false; }
+        if (tier_->growth_landed()) {
+            // The same door the monitor's link uses: no transaction open, no round open.
+            HostExpertTier* tier = closed_expert_tier();
+            if (tier == nullptr) { return false; }
+            settle_host_pin_debt(tier->link_growth());
+            return true;
+        }
+        // Acquire: the OTHER writer of the debt is the RAM maintenance's settle, on another thread. A stale
+        // zero here skips a piece that is owed; a stale non-zero only asks for a chunk the settle clamps.
+        if (tier_->growth_pending() ||
+            host_pin_debt_bytes_.load(std::memory_order_acquire) == 0) { return false; }
+        // begin_growth returns the REQUEST, not the bytes it page-locked (the header says so), so the
+        // debt is paid only by the link above. Clamp by what the tier can take back at all: past the
+        // startup target there is nothing to allocate, and a piece of zero buys nothing.
+        const std::uint64_t piece =
+            std::min({host_pin_debt_bytes_.load(std::memory_order_acquire),
+                      std::max(runtime::expert_offload::RamControl::kStepBytes,
+                               tier_->largest_chunk_bytes()),
+                      tier_->growable_bytes()});
+        if (piece == 0) { return false; }
+        (void)tier_->begin_growth(piece, ram_->worker());
+        return true;
+    }
+
+    // A growth the RAM monitor links behind an OPEN door (maintain_ram) repays the debt too: the
+    // target is the same one, and leaving the debt alive would have the next picture's pump take back
+    // chunks the tier already has.
+    void settle_host_pin_debt(std::uint64_t linked_bytes) {
+        // TWO WRITERS: the interlude's pump (the settle behind link_growth above) and the RAM maintenance in
+        // maintain_ram. The repayment is therefore a compare-exchange, not a load-modify-store: a lost
+        // subtraction leaves the debt alive, and the next picture's pump then takes back chunks the tier
+        // already has.
+        std::uint64_t owed = host_pin_debt_bytes_.load(std::memory_order_relaxed);
+        while (!host_pin_debt_bytes_.compare_exchange_weak(
+                   owed, linked_bytes < owed ? owed - linked_bytes : 0,
+                   std::memory_order_acq_rel, std::memory_order_relaxed)) {
+        }
+        // Republish only at the END of the repayment, not per piece: this runs behind the closed submit door,
+        // where every extra walk of the tier's shrink order lengthens the chat's blackout, and the pieces
+        // between leave the tier's shrinkable where the next maintenance publishes it anyway.
+        // Acquire after the CAS: this is the thread that just closed the debt, and the publish it triggers walks
+        // the tier -- with a relaxed load here the walk could take the tier's state from before the OTHER
+        // writer's zeroing, and publish a snapshot that is not the one the debt closed on.
+        if (host_pin_debt_bytes_.load(std::memory_order_acquire) == 0) { publish_host_pin_room(); }
+    }
+
+    // The outstanding page-lock repayment, cross-thread like the published readings below: written by the
+    // loan (begin_host_pin_return), by the interlude's pump and by the RAM maintenance (settle_host_pin_debt),
+    // read by host_pin_restore_pending and by the test registry from the request thread. A plain uint64 was a
+    // data race on the same single-owner object the strict gate reads (granskningen 2026-12-29, M12). The
+    // subtraction is a compare-exchange for that reason; the plain reads use acquire so a reader that sees a
+    // settled debt also sees the publishes the settle does.
+    std::atomic<std::uint64_t> host_pin_debt_bytes_{0};
+    // The strict gate's published loan reading (see publish_host_pin_room): written on the engine thread and
+    // on the quiesced interlude's own steps, read on the request thread. Mutable because the publisher is a
+    // const member of the Program -- the tier reads it through its own const accessors only.
+    mutable std::atomic<std::uint64_t> host_pin_lendable_{0};
+    mutable std::atomic<std::uint64_t> host_pin_unpinned_{0};
+    mutable std::atomic<bool>          host_pin_release_{false};
+    // The loan's doors at the last publish: the estimate above stays the tier's real shrinkable, and this bit
+    // is what says "the tier cannot lend RIGHT NOW" (a round open, a stream holding slots, loads pending, a
+    // transaction open, no RAM monitor). Zeroing the estimate instead would let one busy moment starve the
+    // lane until the next maintenance, which is event-gated.
+    mutable std::atomic<bool>          host_pin_doors_shut_{true};
+
     // The RAM tiers' resize (--ram-resize auto), idle (maintain) and between rounds while requests run (maintain_busy:
     // the Engine calls it when the monitor or the worker woke it).
     void maintain_ram(bool idle) {
+        LlmEntryScope entry{*this}; // one of the five entries Program::maintain() runs (see drain_llm_frontier)
         if (ram_) { ram_->maintain(idle); }
     }
 
@@ -1520,6 +2235,7 @@ public:
     runtime::expert_offload::KeptCpuRate kept_cpu_rate_;
     // Between requests: saves when rounds ran since the last save and 10 minutes have passed.
     void maintain_expert_state() noexcept {
+        LlmEntryScope entry{*this}; // one of the five entries Program::maintain() runs (see drain_llm_frontier)
         if (options_.expert_state.empty() || !residency_) { return; }
         if (!expert_state_.due(std::chrono::steady_clock::now(), residency_->stats().routed, kExpertStateInterval)) { return; }
         save_expert_state();

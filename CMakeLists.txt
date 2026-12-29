@@ -33,6 +33,28 @@ endif()
 option(INFERNIX_BUILD_APPS "Build the Infernix CLI, server, launcher, perplexity evaluator and certifier" ON)
 option(BUILD_TESTING "Build Infernix tests" OFF)
 option(INFERNIX_BUILD_BENCHMARKS "Build Infernix benchmarks" OFF)
+# The image lane (the Qwen-Image DiT/VAE ops, the qwen_image model, the /v1/images serve route and the
+# image suites) is a self-contained set of seams over the chat engine. Switching it OFF configures, builds
+# and runs the chat tree with none of them compiled in, so an upstream sync touches only the named seams.
+# What is compiled in, stated as measured (this comment used to claim the device lease was "the qwen4_exp
+# Program's own VRAM machinery", which is not what this tree builds):
+#   * the chat-internal device lease (include/infernix/image/device_lease.h and its runtime facade) IS
+#     compiled in, with INFERNIX_IMAGE OFF as with ON; its host contract test is registered outside the
+#     image gate. It is the runtime's own machinery, not a qwen4_exp artifact.
+#   * src/models/qwen4_exp/ is compiled by NOTHING in this tree. Measured: no CMakeLists.txt or *.cmake
+#     under src/, apps/, tools/ or cmake/ names it, and src/models/CMakeLists.txt registers
+#     qwen3_5/{loading,frontend,execution,program}_sources.cmake and qwen4/program_sources.cmake only.
+#     The donor registers the family at R:src/models/CMakeLists.txt:21
+#     (`include(qwen4_exp/program_sources.cmake)`); the port dropped that line, and the seven files that
+#     remain (config.h, load.h, model.h, execution/forward.{h,cpp}, execution/parameters.{h,cpp}) are
+#     dead sources. Enabling the build is the owner's call and is PARKED (docs/maintainer/upstream-port.md
+#     and the manifest rows named in tests/models/qwen4/tests.cmake's qwen4_exp block); it is not made
+#     here, and no test is registered against those files.
+#   * the seven registered suites in tests/models/qwen4_exp/ therefore do NOT test qwen4_exp: they run on
+#     the compiled qwen4 Program and link infernix_engine / infernix_model_runtime (their own file header
+#     says so). The directory name is historical -- it is where the manifest pins the fork's file.
+# Only the image model, its ops, the serve lane and the image registries are gated by this option.
+option(INFERNIX_IMAGE "Build the image lane" ON)
 # CUDA line information (-lineinfo) lets Nsight Compute attribute kernel time to source lines. It is carried in the
 # kernel images, which the driver reads into host RAM when the module's first kernel launches: embedded PTX text and
 # line tables were 1.5 GiB of the 2.1 GiB Ops image on 2026-11-14 (machine code and its metadata 0.6 GiB). Measured

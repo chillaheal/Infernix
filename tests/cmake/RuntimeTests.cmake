@@ -173,3 +173,15 @@ infernix_add_test(infernix_engine_options_test GPU
   LIBRARIES infernix_engine infernix_core)
 
 set_tests_properties(infernix_engine_options_test PROPERTIES SKIP_RETURN_CODE 77)
+
+# The chat-internal lease: device_lease.cpp against a scripted ImageDeviceLease. Host-only -- no CUDA,
+# no artifact, no live serve -- and built always (the lane is compiled in with INFERNIX_IMAGE OFF).
+infernix_add_test(infernix_image_device_lease_facade_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../runtime/test_image_device_lease_facade.cpp"
+  LIBRARIES infernix_model_runtime infernix_model_loading CPU)
+
+# The host-pin lease: the picture borrows page-locked RAM from the chat model's expert tier for one
+# draw. Host only -- no CUDA, no artifact, no live serve -- and built always.
+infernix_add_test(infernix_image_host_pin_lease_facade_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../runtime/test_image_host_pin_lease_facade.cpp"
+  LIBRARIES infernix_model_runtime infernix_model_loading CPU)

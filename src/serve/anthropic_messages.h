@@ -226,9 +226,19 @@ private:
 
     struct StreamedCall {
         ToolCall call;
-        int index     = 0;
-        bool complete = false;
-        bool closed   = false; // its block has stopped
+        // The Engine's own number for this call, kept so a delta finds the call it belongs to. It is
+        // NOT `index`: the Engine numbers the calls of a turn and restarts that numbering every
+        // continuation round, while `index` is the block's position in the published Message
+        // content. Every call of the turn is in this list -- the generation's result counts the
+        // calls the server hides, and its calls are matched against this list by position -- so a
+        // hidden call sits here with `hidden` set and an `index` no event ever names. The rule that
+        // says which name is the server's own is the lane's:
+        // serve/image_chat_hook.h's chat_image_tool_hidden.
+        std::uint32_t engine_index = 0;
+        int index                  = -1;
+        bool hidden                = false;
+        bool complete              = false;
+        bool closed                = false; // its block has stopped
     };
     // Stops the last call's block, if it is open.
     std::vector<std::string> close_call();

@@ -1,4 +1,5 @@
 #include "serve/serve_options.h"
+#include "serve/image_serve_options.h"
 #include "infernix/option_table.h"
 #include "product/config/config_file.h"
 #include "product/kv_window_options.h"
@@ -945,6 +946,9 @@ std::string serve_usage_text(const char* argv0) {
            "                             trace to FILE (offloaded experts only)\n"
            "  --response-store-max-records N Responses-state record cap (default 1024)\n"
            "  --response-store-max-mib N      Responses-state byte cap in MiB (default 256)\n"
+#ifdef INFERNIX_IMAGE
+           + image_help_text() + // the image lane's options: serve/image_serve_options.h
+#endif
            "  --log-stats-interval-ms N  throughput-log interval in ms\n"
            "                             (default 5000; 0 disables)\n"
            "  --log-colours on|off       colour the console stats lines (default off; on\n"

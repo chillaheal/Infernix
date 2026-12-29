@@ -1,8 +1,10 @@
 #pragma once
 
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext (moved out of types.h, WP-D)
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -224,6 +226,41 @@ public:
     // the process starts a new one. An orderly stop() is not a failure, and neither is a score that
     // failed alone and was recovered from.
     [[nodiscard]] bool has_failed() const;
+
+    // LLM<->image VRAM coexistence: whether the loaded model supports an image interlude (today the
+    // qwen4_exp Program). run_image_interlude suspends generation, yields physical VRAM toward the
+    // image job's `target_bytes` plus a `margin_bytes` kept below the headroom, runs `job` with the
+    // LLM unable to execute (it receives the ImageInterludeContext: the bytes actually freed and
+    // its dedicated CUDA stream, and allocates the image's scratch in the freed region), then
+    // restores the pools and resumes generation. The interlude's stream is destroyed when `job`
+    // returns or throws. `drain_deadline_ms` bounds the wait for the LLM frontier to drain before
+    // anything is moved; on a miss the job fails and the LLM keeps serving (0 waits forever).
+    // Exception-safe: a failed job with confirmed restoration rethrows the job's own exception;
+    // only an uncertain restoration parks the model Degraded (process restart is the recovery
+    // unit). One interlude at a time; a concurrent caller is told another is in flight. Success is
+    // published only after restoration is confirmed. Returns the bytes freed. Throws
+    // std::logic_error when the Engine is moved from or its model supports no interlude.
+    // `host_pin_bytes` is the page-locked host RAM the job needs for its weight cache (the picture's
+    // DiT block cache: a pageable source forces the copy stream's H2D through a driver-side bounce
+    // that cannot overlap compute). The interlude asks the chat model's offloaded expert tier to LEND
+    // that much for the duration of the job -- the tier keeps its floor and gives back its least
+    // valuable chunks first -- and takes it back in chunks before the submit door reopens, so chat
+    // resumes at the capacity it had before the picture. 0 asks for nothing, and a model whose experts
+    // stay resident has nothing to lend: the job then runs exactly as it did before the loan existed.
+    [[nodiscard]] bool supports_image_interlude() const noexcept;
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms = 60000,
+                                      std::uint64_t host_pin_bytes = 0);
+
+    // Whether an image job wanting `target_bytes` (plus `margin_bytes` kept below the headroom) would
+    // fit right now. Runs the same pure plan the interlude applies against the live pools, WITHOUT
+    // quiescing, draining, unmapping or resizing anything: a caller that gets `fits == false` refuses
+    // the request before the submit door closes, so a job that cannot run never stalls the LLM. Legal
+    // while the Engine is serving. Throws std::logic_error when the Engine is moved from or its model
+    // supports no interlude.
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                   std::uint64_t margin_bytes) const;
 
     void reset_memory_peaks() noexcept;
     // Restarts RuntimeStats::execution's maxima (counts and totals keep running), so they describe

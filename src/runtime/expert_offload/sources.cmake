@@ -10,6 +10,7 @@ target_sources(infernix_model_loading PRIVATE
 )
 
 target_sources(infernix_model_runtime PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/device_lease.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/drafter_pool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/elastic_frames.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/elastic_kv.cpp"

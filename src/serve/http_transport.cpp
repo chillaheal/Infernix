@@ -1,5 +1,6 @@
 #include "serve/http_transport.h"
 
+#include "serve/openai_images.h"
 #include "serve/request_validation.h"
 #include "text/json_input.h"
 
@@ -194,6 +195,7 @@ bool SseTransport::mark_cancelled() noexcept {
 }
 
 void SseTransport::write(std::string_view item, Clock::time_point now) {
+    const std::lock_guard<std::mutex> lock(write_mutex_);
     if (cancelled_.load(std::memory_order_acquire) || !sink_.write(item.data(), item.size())) {
         mark_cancelled();
         throw ClientDisconnected();
@@ -202,12 +204,23 @@ void SseTransport::write(std::string_view item, Clock::time_point now) {
 }
 
 void SseTransport::write(const std::vector<std::string>& items, Clock::time_point now) {
-    for (const std::string& item : items) { write(item, now); }
+    // One lock for the whole batch, not one per item: a ticker's beat must not land between two items
+    // of one event, which is the frame the client parses.
+    const std::lock_guard<std::mutex> lock(write_mutex_);
+    if (cancelled_.load(std::memory_order_acquire)) { throw ClientDisconnected(); }
+    for (const std::string& item : items) {
+        if (!sink_.write(item.data(), item.size())) {
+            mark_cancelled();
+            throw ClientDisconnected();
+        }
+        last_write_ = now;
+    }
 }
 
 bool SseTransport::poll(Clock::time_point now) {
     if (cancelled_.load(std::memory_order_acquire)) { return true; }
     if (std::this_thread::get_id() != owner_) { return false; } // the owner may be between two writes, or in one
+    const std::lock_guard<std::mutex> lock(write_mutex_);
     if (sink_.is_writable && !sink_.is_writable()) { return mark_cancelled(); }
     if (now - last_write_ < heartbeat_interval_) { return false; }
     const std::string event = heartbeat_event_ ? heartbeat_event_() : std::string();
@@ -215,6 +228,85 @@ bool SseTransport::poll(Clock::time_point now) {
     if (!sink_.write(heartbeat.data(), heartbeat.size())) { return mark_cancelled(); }
     last_write_ = now;
     return false;
+}
+
+void SseTransport::beat(Clock::time_point now) {
+    if (cancelled_.load(std::memory_order_acquire)) { return; }
+    const std::lock_guard<std::mutex> lock(write_mutex_);
+    // poll()'s quiet-interval half, from the ticker's thread: the protocol's own event when
+    // set_heartbeat() supplied one and the plain SSE comment when it did not. An idle-timer client is
+    // kept alive by an event and not by a comment, and a server-executed picture round is the longest
+    // quiet stretch an accepted stream has, so the ticker beats the same bytes the Engine loop would.
+    if (now - last_write_ < heartbeat_interval_) { return; }
+    const std::string event = heartbeat_event_ ? heartbeat_event_() : std::string();
+    const std::string_view heartbeat = event.empty() ? kHeartbeatComment : std::string_view(event);
+    if (!sink_.write(heartbeat.data(), heartbeat.size())) {
+        mark_cancelled();
+        return;
+    }
+    last_write_ = now;
+}
+
+HeartbeatTicker::HeartbeatTicker(SseTransport& transport, std::function<std::string()> next_comment,
+                                 std::function<std::shared_ptr<ImageJobProgress>()> watch,
+                                 std::chrono::milliseconds stall_bound,
+                                 std::function<SseTransport::Clock::time_point()> now)
+    : transport_(transport), next_comment_(std::move(next_comment)), watch_(std::move(watch)),
+      stall_bound_(stall_bound), now_(std::move(now)), thread_([this] { run(); }) {}
+
+HeartbeatTicker::~HeartbeatTicker() {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    condition_.notify_all();
+    thread_.join();
+}
+
+void HeartbeatTicker::run() {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (condition_.wait_for(lock, transport_.heartbeat_interval(),
+                                    [this] { return stopping_; })) {
+                return;
+            }
+        }
+        // Not poll(): its heartbeat half would write a second comment, and its writability
+        // probe cancels on a transient !is_writable, which must not abort an image round.
+        // Dead peers surface through the write below.
+        if (transport_.is_cancelled()) { return; }
+        if (watch_) {
+            // The stall watchdog: the ticker is the only observer of a job whose pipeline has wedged;
+            // setting `stalled` makes the job throw at its next step boundary (image_pipeline.cu's step
+            // lambda). The measurement starts only when the job arms its own window: the span before the
+            // first DiT step is a job loading weights, and flagging it would kill a draw that was about
+            // to run (include/infernix/image/job_progress.h, the `armed` gate).
+            if (const auto progress = watch_()) {
+                if (progress->armed.load(std::memory_order_relaxed)) {
+                    const auto elapsed_ns =
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(now_().time_since_epoch())
+                            .count() -
+                        progress->last_progress.load(std::memory_order_relaxed);
+                    if (elapsed_ns > stall_bound_.count()) {
+                        progress->stalled.store(true, std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        const std::string comment = next_comment_ ? next_comment_() : std::string();
+        try {
+            // One write per interval: the progress comment replaces the standard beat, it does not
+            // join it. With nothing to say, this is the transport's own quiet-interval beat.
+            if (comment.empty()) {
+                transport_.beat();
+            } else {
+                transport_.write(comment);
+            }
+        } catch (const ClientDisconnected&) {
+            return;
+        }
+    }
 }
 
 int probe_bind_error(const std::string& host, int port) {
@@ -272,6 +364,16 @@ void set_owned_json_content(httplib::Response& response, std::string body,
                             std::shared_ptr<RequestLifetime> lifetime) {
     response.set_content(std::move(body), "application/json");
     response.user_data.set("infernix.request_lifetime", std::move(lifetime));
+}
+
+// The Host header is the address the client actually used, so a renamed, port-forwarded or
+// containerized deployment hands back a URL that resolves from where that client is; only a request
+// with no Host falls back to the bound address. The scheme is the deployment's, which is plain HTTP:
+// this server has no TLS listener.
+std::string artifact_url_base(const httplib::Request& request, const ServeOptions& options) {
+    std::string host(request.get_header_value("Host"));
+    if (host.empty()) { host = options.host + ":" + std::to_string(options.port); }
+    return "http://" + host + std::string(kImageArtifactRoutePrefix);
 }
 
 } // namespace infernix::serve

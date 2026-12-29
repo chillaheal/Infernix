@@ -863,6 +863,10 @@ void OutputSession::validate_generation_capacity(std::uint32_t effective_output_
     }
 }
 
+std::uint32_t OutputSession::thinking_capacity_room_tokens() const noexcept {
+    return impl_ == nullptr ? 0U : thinking_close_tokens(impl_->thinking_control_tokens->size());
+}
+
 runtime::OutputDecision OutputSession::preview_terminal(FinishReason reason) {
     if (impl_ == nullptr) { throw std::logic_error("output session is empty"); }
     if (impl_->state.terminal) { throw std::logic_error("output session is already terminal"); }

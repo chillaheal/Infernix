@@ -5,6 +5,7 @@
 #include "serve/anthropic_messages.h"
 #include "serve/cors_headers.h"
 #include "serve/http_transport.h"
+#include "serve/image_chat_hook.h"
 #include "serve/openai_common.h"
 #include "serve/request_log.h"
 #include "serve/unit_watch.h"
@@ -779,8 +780,17 @@ void HttpServer::register_routes() {
     server_.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
         const bool available = service_ != nullptr && service_->is_available();
         res.status           = available ? 200 : 503;
-        res.set_content(nlohmann::json{{"status", available ? "ok" : "unavailable"}}.dump(),
-                        "application/json");
+        nlohmann::json body  = {{"status", available ? "ok" : "unavailable"}};
+        // The busy signal. A keepalive that only asks "does the chat model answer" cannot tell a
+        // drawing engine from a dead one: a chat request queued behind a two-minute picture waits
+        // through the whole interlude and times out, and killing the serve at that moment destroys a
+        // job that was succeeding -- measured on 2026-11-01 22:30. Only the lane knows whether a
+        // picture is in flight, so it says so here, where a supervisor looks first
+        // (ImageModule::append_health_fields). The fields are omitted entirely when this server has no
+        // lane, and when its lane has no pipeline, rather than promising a zero nobody can distinguish
+        // from an answer.
+        append_image_health_fields(*this, body);
+        res.set_content(body.dump(), "application/json");
     });
     server_.Get(api_route_pattern("/models"),
                 [this](const httplib::Request& req, httplib::Response& res) {
@@ -850,6 +860,15 @@ void HttpServer::register_routes() {
                 [this](const httplib::Request& req, httplib::Response& res) {
                     handle_model(req, res);
                 });
+    // No /v1/images route is registered here. The lane registers its own three -- generations, edits and
+    // the finished picture -- when it attaches, through add_post_route/add_get_route below, in
+    // ImageModule::register_routes. A server that never attached a lane has no picture route at all, which
+    // on an INFERNIX_IMAGE=OFF build is the router's own 404 (there is no lane to answer a 503), and on an
+    // ON build with no --image-artifact is the lane's documented 503.
+    server_.Get(api_route_pattern("/capabilities"),
+                [this](const httplib::Request& req, httplib::Response& res) {
+                    handle_capabilities(req, res);
+                });
     server_.Post(api_route_pattern("/chat/completions"),
                  [this](const httplib::Request& req, httplib::Response& res) {
                      handle_chat_completions(req, res);
@@ -912,14 +931,183 @@ void HttpServer::require_generation() const {
     }
 }
 
+std::string HttpServer::image_model_id() const {
+    // The lane's answer, through the lane's door: the artifact's stem is the image model's name, and a
+    // server with no lane -- and a lane with no pipeline -- advertises no image model at all.
+    return image_model_id_of(*this);
+}
+
 void HttpServer::handle_models(const httplib::Request&, httplib::Response& res) const {
     res.set_content(make_models_list(public_model_id_, unix_time_now(), service_->engine_options().max_context,
-                                     model_metadata_, chat_template_caps_),
+                                     model_metadata_, chat_template_caps_, image_model_id()),
                     "application/json");
 }
 
+void HttpServer::handle_capabilities(const httplib::Request&, httplib::Response& res) const {
+    // The image half is the lane's answer (ImageModule::capabilities_block), published as it wrote it:
+    // every limit in it is a field of the contract the attached family draws by, so a client reading this
+    // document is reading the limits the image parsers enforce. With no lane attached the answer is the
+    // empty one and the document carries no image key at all.
+    res.set_content(make_capabilities_json(options_, public_model_id_, image_capabilities_of(*this)),
+                    "application/json");
+}
+
+std::string make_capabilities_json(const ServeOptions& options, std::string_view chat_model_id,
+                                   const ImageCapabilities& image) {
+    using Json = nlohmann::json;
+    Json payload = {
+        {"object", "infernix.capabilities"},
+        {"chat_model", chat_model_id},
+        {"vision_input", options.enable_vision},
+        // The decide route is the third surface a client with no files can post to, and the document
+        // said nothing about it. It shares no prefix with the image_ and canvas_ codes, so the
+        // coverage probe could not even see it, and the route answers a caller's failure THREE ways
+        // (decide_http.cpp:202-217): a 400 for a malformed question, an error object riding inside
+        // the 200 as that question's answer, and an engine fault raised per question. A client that
+        // read those as one category retries a request it has to rewrite, or trusts a run that never
+        // produced an answer. Every entry below is copied from the call that answers it.
+        {"decide", Json{{"endpoint", "/v1/decide"},
+                        {"alias", "POST /v1/systemone is the same request under the other name: one "
+                                  "handler answers both, so a client written for that API changes only "
+                                  "the URL"},
+                        {"request", Json{
+                            {"model", "optional string, one of the ids /v1/models lists"},
+                            {"state", "required: the evidence every question is answered over, either a "
+                                      "JSON value or an array of content parts. A point or a box needs "
+                                      "exactly one image in it, since both are scaled by its sides. "
+                                      "Omitting it is the one 400 that carries no code at all -- match it "
+                                      "on its param instead"},
+                            {"questions", "required: a non-empty object of question id to question. The "
+                                          "answers come back under those same ids"},
+                            {"question_fields", Json::array({"type", "instructions", "question", "criteria",
+                                                             "options", "digits"})},
+                            {"question_types", Json::array({"noul", "choice", "score", "number", "scalar",
+                                                            "point", "box"})},
+                            {"options", "at most 256 of them, and in practice fewer: a question with more "
+                                        "options than the loaded tokenizer can name as single, distinct "
+                                        "tokens is refused rather than served with two options sharing a "
+                                        "token"},
+                            {"digits", "the field width for number, point and box (default 3, at most 6) "
+                                       "and the ceiling for scalar (default 8, at most 15); outside those "
+                                       "it is the digits_out_of_range 400. point and box are answered in "
+                                       "the submitted picture's own pixels"},
+                            {"thinking", "enable_thinking is refused: a decision is read at the position "
+                                         "the prompt ends, where a thinking prompt would open a reasoning "
+                                         "block instead of an answer"},
+                        }},
+                        {"answers", "an object keyed by each question's id. EVERY question gets an entry, "
+                                    "an answer or an error object, never a missing key, so a caller can "
+                                    "walk the request it sent"},
+                        {"answer", Json{
+                            {"type", "one of question_types, and the object's discriminator"},
+                            {"answer_mass", "on every answer: the declared options' share of the WHOLE "
+                                            "next-token distribution, clamped to 0..1. It is the number a "
+                                            "tolerance is tuned against, and it is NOT the probability of "
+                                            "any one option. A report, not a gate -- nothing in the server "
+                                            "compares it against a threshold, so no value of it is a refusal "
+                                            "and no floor is published for it"},
+                            {"confidence", "choice and score: the top probability, which is the abstention "
+                                           "signal. A low one is a question to restate, not a failure"},
+                            {"uncertainty", "number, scalar, point and box: how wide the digit steps left "
+                                            "the value, in the unit that field is reported in"},
+                        }},
+                        {"error_answer", "a question that failed answers as an object of type error with "
+                                         "code and message, riding INSIDE the 200 as that question's entry. "
+                                         "Its status only becomes the response's when no question in the "
+                                         "request got an answer at all"},
+                        {"usage", Json::array({"input_tokens", "output_tokens", "cached_input_tokens",
+                                               "computed_prefill_tokens"})},
+                        {"refusals", Json{
+                            // Named at questions.<id>, about the request, fixable without the server.
+                            {"bad_request_400", Json{
+                                {"thinking_unsupported", "enable_thinking was set on a decision"},
+                                {"malformed_criteria", "criteria is not what the question's type asks for: "
+                                                       "noul wants an object of true and false, choice an "
+                                                       "object of option to description, score an array of "
+                                                       "levels"},
+                                {"missing_criteria", "a choice came with no criteria, which is where its "
+                                                    "options live"},
+                                {"no_options", "a choice declared no options at all"},
+                                {"unclean_option", "an option has a blank name"},
+                                {"too_few_levels", "a score declared fewer than two levels"},
+                                {"malformed_question", "the question is not an object, or its type is not a "
+                                                      "string"},
+                                {"question_type_unsupported", "the type is a known question kind this "
+                                                             "endpoint does not serve"},
+                                {"unsupported_field", "the question carries a field the route does not "
+                                                     "know; only question_fields are read"},
+                                {"empty_instructions", "instructions is missing or empty; it must be a "
+                                                      "non-empty string, object or array"},
+                                {"criteria_unsupported", "a generated kind (number, scalar, point, box) was "
+                                                        "given criteria, which it never reads"},
+                                {"digits_unsupported", "digits was given to a question that reads one "
+                                                      "position, so nothing can honour it"},
+                                {"digits_out_of_range", "digits is not an integer in the served range"},
+                                {"too_many_options", "more options than this model's labels can name"},
+                                {"too_many_steps", "the question needs more generated steps than are served "
+                                                   "-- its digits or its axes are too wide, not the "
+                                                   "server's fault"},
+                                {"no_questions", "questions is missing, empty, or not an object of id to "
+                                                "question"},
+                                {"spatial_needs_one_image", "a point or box was asked over a state that "
+                                                           "does not carry exactly one image"},
+                            }},
+                            // The request was well formed and the run went off its own token schedule. The
+                            // 200 is the status; these are the answer. Retrying the identical bytes gets
+                            // the same error, so restate the question or narrow its digits.
+                            {"in_answer_200", Json{
+                                {"off_schedule", "the run is longer than its schedule, or a step committed "
+                                                "a token that step does not permit"},
+                                {"run_cut_short", "the engine stopped before the run closed its object or "
+                                                 "reached its cap, so its digits are the front of a number "
+                                                 "and not a number"},
+                                {"too_many_digits", "the run spells more digits than the question allowed"},
+                                {"malformed_scalar", "the digits the run spelled do not read as a number"},
+                                {"image_size_unknown", "the submitted picture's size is unknown, so a point "
+                                                      "or box has nothing to scale against"},
+                            }},
+                            // The engine's own fault, carried per question: the same request is worth
+                            // sending again. cancelled is 499 and belongs to the client hanging up, so it
+                            // is not a retry signal.
+                            {"run_499_or_500", Json{
+                                {"cancelled", "HTTP 499: the client disconnected, or the engine's finish "
+                                              "reason was cancelled. Not a server fault and not a retry "
+                                              "signal"},
+                                {"no_trace", "HTTP 500: the engine returned an incomplete trace for a "
+                                             "generated question"},
+                                {"no_readout", "HTTP 500: the engine returned no readout, or one whose "
+                                               "length does not match the question's options"},
+                                {"tokenizer_unsupported", "HTTP 500: this model's tokenizer spells a label "
+                                                          "as more than one token, and a constrained step "
+                                                          "names single tokens"},
+                                {"internal_error", "HTTP 500: anything unexpected while answering that "
+                                                   "question"},
+                            }},
+                        }}}},
+        {"endpoints", Json{{"chat_completions", "/v1/chat/completions"},
+                           {"responses", "/v1/responses"},
+                           {"messages", "/v1/messages"}}}};
+    // The image half, authored by the lane (plugins/image/serve/image_module.cpp) and poured in as it was
+    // written: the two blocks, always both, and the two endpoint names. A null block is the lane's own way
+    // of reporting a process with no image model, so a client that reads only this document still learns
+    // which routes exist and which answers 503. With no lane in this build -- INFERNIX_IMAGE=OFF -- nothing
+    // is added: no image key, no images endpoint, and no family's limits read into a chat-only document.
+    if (image.lane_present) {
+        payload["image_generation"]        = image.image_generation;
+        payload["image_edit"]              = image.image_edit;
+        payload["endpoints"]["images_generations"] = "/v1/images/generations";
+        payload["endpoints"]["images_edits"]       = "/v1/images/edits";
+    }
+    return payload.dump();
+}
+
+
 void HttpServer::handle_model(const httplib::Request& req, httplib::Response& res) const {
     const std::string id = req.matches.size() > 1 ? req.matches[1].str() : std::string();
+    if (const std::string image_id = image_model_id(); !image_id.empty() && id == image_id) {
+        res.set_content(make_image_model_object(image_id, unix_time_now()), "application/json");
+        return;
+    }
     if (id != public_model_id_) {
         ApiError error;
         error.status  = 404;
@@ -966,6 +1154,26 @@ void HttpServer::attach(GenerationBackend& service) {
     console_stats_->set_ngram_enabled(service.engine_options().speculative.ngram_draft_tokens != 0);
     request_jsonl_.write_server_start(options_, service.engine_options(),
                                       service.sampling_defaults(), public_model_id_, load, memory);
+}
+
+void HttpServer::attach_image_module(ImageModule& module) {
+    if (image_ != nullptr) {
+        throw std::logic_error("HTTP image module is already attached");
+    }
+    // One field, set once. Everything this server says about pictures -- its two routes, the picture
+    // queue on /health, the image model in /v1/models, the blocks on /v1/capabilities, the tool a chat
+    // request is offered -- is that lane's answer, read through serve/image_chat_hook.h, and the
+    // contract they all quote is the one the family it was built over declares. The server keeps no
+    // copy of any of it, so nothing here can drift from what the lane enforces.
+    image_ = &module;
+}
+
+void HttpServer::add_post_route(const std::string& pattern, RouteHandler handler) {
+    server_.Post(pattern, std::move(handler));
+}
+
+void HttpServer::add_get_route(const std::string& pattern, RouteHandler handler) {
+    server_.Get(pattern, std::move(handler));
 }
 
 bool HttpServer::listen() {

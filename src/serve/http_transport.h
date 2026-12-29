@@ -1,6 +1,7 @@
 #pragma once
 
 #include "serve/generation_service.h"
+#include "serve/image_job_progress.h"
 #include "serve/listener_socket.h" // the listener's options
 #include "serve/request_json.h"
 
@@ -8,9 +9,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -63,6 +66,10 @@ public:
                           Clock::duration heartbeat_interval = kHeartbeatInterval,
                           Clock::time_point now              = Clock::now());
 
+    // The transport is shared between the Engine wait loop and a HeartbeatTicker while a
+    // server-executed image round blocks the handler: every sink write and the quiet-interval
+    // clock are serialized under one mutex, so a beat cannot land between two items of one
+    // event and split the frame a client parses.
     void write(std::string_view item, Clock::time_point now = Clock::now());
     void write(const std::vector<std::string>& items, Clock::time_point now = Clock::now());
 
@@ -79,6 +86,17 @@ public:
     // SSE comment. A poll from another thread (a worker that prepares a continuation's images) writes nothing.
     void set_heartbeat(std::function<std::string()> event) { heartbeat_event_ = std::move(event); }
 
+    // The ticker's quiet-interval heartbeat: the comment half of poll() -- set_heartbeat()'s event when
+    // one is set, the SSE comment when it is empty -- without the socket's writability probe (a ticker
+    // running while the Engine loop is idle must not cancel on a transient !is_writable). A failed write
+    // marks the request cancelled, like poll().
+    void beat(Clock::time_point now = Clock::now());
+
+    [[nodiscard]] Clock::duration heartbeat_interval() const noexcept { return heartbeat_interval_; }
+    [[nodiscard]] bool is_cancelled() const noexcept {
+        return cancelled_.load(std::memory_order_acquire);
+    }
+
 private:
     bool mark_cancelled() noexcept;
 
@@ -88,6 +106,44 @@ private:
     Clock::time_point last_write_;
     std::thread::id owner_ = std::this_thread::get_id();
     std::function<std::string()> heartbeat_event_;
+    // Guards every sink_ write and last_write_: the Engine wait loop and a HeartbeatTicker write
+    // this stream from two threads at once while a server-executed image round has the handler.
+    std::mutex write_mutex_;
+};
+
+// Beats `transport` from its own thread while the handler is blocked in a server-executed image
+// round: every interval it writes next_comment()'s text when nonempty (an ": image 42%" progress
+// comment), else the transport's standard quiet-interval beat. Destruction stops and joins the
+// thread. A write failure marks the transport's request cancelled, exactly as poll() does.
+// When `watch` names a job's progress, the ticker is also its stall watchdog: a state whose
+// last_progress stands still past `stall_bound` gets `stalled` set, and the pipeline's next step
+// boundary throws instead of letting a wedged job hold the interlude's VRAM forever.
+class HeartbeatTicker final {
+public:
+    static constexpr std::chrono::seconds kDefaultStallBound{60};
+
+    HeartbeatTicker(SseTransport& transport, std::function<std::string()> next_comment,
+                    std::function<std::shared_ptr<ImageJobProgress>()> watch = {},
+                    std::chrono::milliseconds stall_bound =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(kDefaultStallBound),
+                    std::function<SseTransport::Clock::time_point()> now = SseTransport::Clock::now);
+    ~HeartbeatTicker();
+
+    HeartbeatTicker(const HeartbeatTicker&)            = delete;
+    HeartbeatTicker& operator=(const HeartbeatTicker&) = delete;
+
+private:
+    void run();
+
+    SseTransport& transport_;
+    std::function<std::string()> next_comment_;
+    std::function<std::shared_ptr<ImageJobProgress>()> watch_;
+    std::chrono::nanoseconds stall_bound_;
+    std::function<SseTransport::Clock::time_point()> now_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    bool stopping_ = false;
+    std::thread thread_;
 };
 
 template <class Render>
@@ -101,6 +157,11 @@ void render_and_write(SseTransport& transport, Render&& render) {
 }
 
 RequestJson parse_json_body(const httplib::Request& request);
+
+// The absolute prefix this request's generated-image artifacts are reachable at. Every route that
+// hands out an image URL builds it here, so a chat answer and an images response name the same GET.
+[[nodiscard]] std::string artifact_url_base(const httplib::Request& request,
+                                           const ServeOptions& options);
 [[nodiscard]] bool client_disconnected(const httplib::Request& request);
 
 void prepare_sse_response(httplib::Response& response);

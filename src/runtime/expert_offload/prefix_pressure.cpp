@@ -95,6 +95,8 @@ void HostPressure::maintain(bool idle) {
     if (tier && tier->growth_landed() && experts_.closed()) {
         const std::uint64_t linked = tier->link_growth();
         if (ram_resize_) { ram_resize_->experts += linked; }
+        // A page-lock the picture gave up comes back on this path too (the image lane's host-pin debt).
+        if (experts_.linked) { experts_.linked(linked); }
     }
     if (idle && tier && tier->room_unfilled() && !tier->growth_pending() && experts_.quiet()) {
         (void)tier->fill_room(experts_.resident, kRefillBytes);
@@ -103,6 +105,9 @@ void HostPressure::maintain(bool idle) {
     // A release lasts until the worker has given the memory back, so the next reading counts it.
     const bool busy = resizing();
     monitor_.set_busy(busy);
+    // The image lane's host-pin doors, published at the one point every maintenance passes (the resize
+    // decision below is the monitor's `due()` gate, which a busy chat can skip for a whole run).
+    if (experts_.published) { experts_.published(); }
     if (busy) { return; }
     if (ram_resize_) {
         const RamResize done = *std::exchange(ram_resize_, std::nullopt);

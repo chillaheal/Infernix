@@ -2,6 +2,7 @@
 
 #include "serve/http_stream_driver.h"
 #include "serve/http_transport.h"
+#include "serve/image_chat_hook.h"
 #include "serve/openai_common.h"
 #include "serve/openai_responses.h"
 #include "serve/request_validation.h"
@@ -433,6 +434,18 @@ void HttpServer::handle_responses(const httplib::Request& req, httplib::Response
     }
 
     const std::uint64_t req_id = ++request_seq_;
+    // The image lane, in the one pointer this server keeps of it: the tool, the rounds, the picture door,
+    // the witness a chat draw is filed under and the URL the answer has to quote are one class, attached
+    // once, in plugins/image/serve/image_module.h, reached through serve/image_chat_hook.h one call per
+    // site, each with this request's own artifact prefix, route label and request id. Null is the lane's
+    // answer that this process draws no picture.
+    ImageModule* const image = image_;
+    // The prefix a picture's URL is built from, read off this request's own Host so the address resolves
+    // for the client that asked. Taken once, here, because a streaming provider runs after this handler has
+    // returned and no longer has the request to read it from.
+    const std::string picture_url_base    = artifact_url_base(req, options_);
+    const std::string picture_correlation = std::to_string(req_id);
+    inject_chat_image_tool(image, resolved.generation);
     const RequestLogMetadata metadata{
         .http_request_id                   = res.get_header_value("x-request-id"),
         .response_id                       = id,

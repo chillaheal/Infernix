@@ -3,6 +3,7 @@
 
 #include "serve/completion_timings.h"
 #include "serve/generation_service.h"
+#include "serve/image_chat_hook.h" // the image lane's own field and hidden-call rule
 #include "serve/openai_common.h"
 
 #include <nlohmann/json.hpp>
@@ -190,6 +191,7 @@ std::string make_chat_completion_response(const OpenAIChatResponseIdentity& iden
     payload["timings"] = timings_json(outcome_timings(outcome));
     if (outcome.constraint)
         payload["constraint"] = product::constraint_observation_json(outcome.constraint);
+    add_chat_image_attempts(payload, outcome);
     return payload.dump();
 }
 
@@ -296,23 +298,55 @@ std::string OpenAIChatStream::keep_alive() const {
 }
 
 std::string OpenAIChatStream::tool_call_delta(const infernix::ToolCallDelta& delta) {
-    const bool opens = delta.index == calls_.size();
-    if (!started_ || finished_ || (opens && delta.name.empty()) ||
-        (!opens && (delta.index + 1U != calls_.size() || calls_.back().complete || !delta.name.empty()))) {
+    if (!started_ || finished_) {
         throw std::logic_error("invalid OpenAI Chat tool-call delta state");
     }
-    Json call{{"index", delta.index}};
-    if (opens) {
-        calls_.push_back(StreamedCall{.id = new_openai_chat_tool_call_id(), .name = delta.name});
-        call["id"]       = calls_.back().id;
-        call["type"]     = "function";
-        call["function"] = Json{{"name", delta.name}, {"arguments", delta.arguments}};
-    } else {
-        call["function"] = Json{{"arguments", delta.arguments}};
+    // The call the Engine means, by the number the Engine gave it -- not this list's size, which a
+    // call the server hides never advanced, and which the Engine's own numbering has never followed.
+    std::size_t position = calls_.size();
+    for (std::size_t index = 0; index < calls_.size(); ++index) {
+        if (calls_[index].engine_index == delta.index) { position = index; break; }
     }
-    calls_.back().arguments += delta.arguments;
-    calls_.back().complete = delta.complete;
-    return chunk(identity_, Json{{"tool_calls", Json::array({std::move(call)})}}, nullptr,
+    const bool opens = position == calls_.size();
+    if (opens) {
+        if (delta.name.empty()) { throw std::logic_error("invalid OpenAI Chat tool-call delta state"); }
+        // The Engine numbers a turn's calls from zero without gaps, and every one of them reaches
+        // this encoder. An index past the end would leave this list and the Engine's numbering out of
+        // step, which is the state the terminal match below is written to reject.
+        if (delta.index != calls_.size()) { throw std::logic_error("invalid OpenAI Chat tool-call delta state"); }
+    } else if (calls_[position].complete ||
+               (!delta.name.empty() && delta.name != calls_[position].name)) {
+        // A name belongs to the delta that opens a call. Repeating it changes nothing; changing it
+        // would pour one tool's arguments into another tool's call.
+        throw std::logic_error("invalid OpenAI Chat tool-call delta state");
+    }
+    if (opens) {
+        calls_.push_back(StreamedCall{.engine_index    = delta.index,
+                                      .published_index = 0,
+                                      .hidden          = chat_image_tool_hidden(delta.name),
+                                      .id              = new_openai_chat_tool_call_id(),
+                                      .name            = delta.name});
+        position = calls_.size() - 1U;
+        if (!calls_[position].hidden) { calls_[position].published_index = next_published_index_++; }
+    }
+    // Each call extends its own arguments: the calls of a turn may interleave.
+    StreamedCall& call = calls_[position];
+    call.arguments += delta.arguments;
+    call.complete = delta.complete;
+    if (call.hidden) {
+        // The server runs this call itself, so it is absent from the message the client reads --
+        // while staying in this list, which the turn's result is matched against by position.
+        return {};
+    }
+    Json body{{"index", call.published_index}};
+    if (opens) {
+        body["id"]       = call.id;
+        body["type"]     = "function";
+        body["function"] = Json{{"name", delta.name}, {"arguments", delta.arguments}};
+    } else {
+        body["function"] = Json{{"arguments", delta.arguments}};
+    }
+    return chunk(identity_, Json{{"tool_calls", Json::array({std::move(body)})}}, nullptr,
                  include_usage_, live_timings_json());
 }
 
@@ -323,6 +357,21 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     finished_ = true;
     require_prefix(outcome.reasoning, reasoning_, "reasoning");
     require_prefix(outcome.text, content_, "content");
+    // The other half of the hidden-call rule of tool_call_delta above. A call this process runs for
+    // itself is only part of the answer of the round that streamed it: the picture rounds replace that
+    // round's answer with the prose one (serve/chat_image_tool.cpp), so the message the client reads
+    // carries no call at all and the check below would fail on a call it never published. A hidden call
+    // the result still carries stays, because that round's result really did count it by position.
+    for (std::size_t index = calls_.size(); index-- > 0;) {
+        if (!calls_[index].hidden) { continue; }
+        const std::string& name = calls_[index].name;
+        const bool carried      = std::any_of(outcome.tool_calls.begin(), outcome.tool_calls.end(),
+                                              [&](const infernix::GeneratedToolCall& call) {
+                                                  return call.name == name &&
+                                                         call.arguments_json == calls_[index].arguments;
+                                              });
+        if (!carried) { calls_.erase(calls_.begin() + static_cast<std::ptrdiff_t>(index)); }
+    }
     // Streamed calls are the result's, and at most one more that the turn's end cut.
     if (!calls_.empty()) {
         bool matches = calls_.size() == outcome.tool_calls.size() ||

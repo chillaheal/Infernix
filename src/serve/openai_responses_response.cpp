@@ -2,6 +2,7 @@
 #include "product/constraint_observation.h"
 
 #include "serve/generation_service.h"
+#include "serve/image_chat_hook.h" // the image lane's own field and hidden-call rule
 #include "serve/openai_common.h"
 
 #include <algorithm>
@@ -466,6 +467,9 @@ BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_a
     built.body = std::move(response);
     if (final_outcome.constraint)
         built.body["constraint"] = product::constraint_observation_json(final_outcome.constraint);
+    // Inside the response object, which is where the Responses protocol puts everything about the
+    // response: the streaming terminal event ships this same body, so one write covers both shapes.
+    add_chat_image_attempts(built.body, final_outcome);
     return built;
 }
 
@@ -799,13 +803,23 @@ public:
                       std::make_move_iterator(message.end()));
         const CallKind kind     = streamed_kind(delta.name);
         const std::size_t index = delta.index;
+        const bool hidden       = chat_image_tool_hidden(delta.name);
         ids.function_calls.resize(index + 1U);
         ids.call_ids.resize(index + 1U);
         ids.search_outputs.resize(index + 1U);
         ids.function_calls[index] = new_openai_response_item_id(call_item_prefix(kind));
         ids.call_ids[index] =
             kind == CallKind::HostedSearch ? ids.function_calls[index] : new_openai_response_item_id("call");
-        calls.push_back(StreamedCall{.name = delta.name, .kind = kind, .output_index = next_output_index++});
+        calls.push_back(StreamedCall{.name         = delta.name,
+                                     .kind         = kind,
+                                     .output_index = hidden ? -1 : next_output_index++,
+                                     .engine_index = delta.index,
+                                     .hidden       = hidden});
+        if (hidden) {
+            // The server runs this call itself: it is recorded, it is never an Item, and the Items
+            // around it do not notice it exists.
+            return events;
+        }
         events.push_back(sse(event("response.output_item.added",
                                    Json{{"output_index", calls.back().output_index},
                                         {"item", streamed_item(index, "in_progress", true)}})));
@@ -857,6 +871,22 @@ public:
         std::vector<std::string> events;
         const GenerationOutcome& outcome = *round.outcome;
         const std::size_t count          = outcome.tool_calls.size();
+        // The other half of the hidden-call rule of this file's tool-call delta: a call this process
+        // runs for itself is only part of the answer of the round that streamed it. The picture rounds
+        // replace that round's answer with the prose one (serve/chat_image_tool.cpp), so the Response
+        // the client gets carries no call at all and the match below would fail on a call it never
+        // published an Item for. A hidden call the result still carries stays, because that round's
+        // result really did count it by position.
+        for (std::size_t index = calls.size(); index-- > 0;) {
+            if (!calls[index].hidden) { continue; }
+            const std::string& name = calls[index].name;
+            const bool carried      = std::any_of(outcome.tool_calls.begin(), outcome.tool_calls.end(),
+                                                  [&](const infernix::GeneratedToolCall& call) {
+                                                      return call.name == name &&
+                                                             call.arguments_json == calls[index].arguments;
+                                                  });
+            if (!carried) { calls.erase(calls.begin() + static_cast<std::ptrdiff_t>(index)); }
+        }
         if (!calls.empty()) {
             bool matches = calls.size() == count || (calls.size() == count + 1U && !calls.back().complete);
             for (std::size_t position = 0; matches && position < count; ++position) {
@@ -865,7 +895,7 @@ public:
                           calls[position].kind == call_kind(request, round, position);
             }
             if (!matches) { throw std::logic_error("streamed tool calls do not match terminal output"); }
-            if (calls.size() > count) {
+            if (calls.size() > count && !calls[count].hidden) {
                 const std::size_t cut = count;
                 if (calls[cut].kind == CallKind::Function) {
                     std::vector<std::string> done = complete_function(cut, "incomplete");
@@ -886,6 +916,9 @@ public:
             const CallKind kind                     = call_kind(request, round, position);
             const std::string& item_id              = ids.function_calls[position];
             const bool streamed                     = position < calls.size();
+            // A call the server ran for itself is in `calls` so the match above holds; it is not an
+            // Item, and it never becomes one here.
+            if (streamed && calls[position].hidden) { continue; }
             if (streamed && completes_alone(kind)) { continue; }
             const int output_index = streamed ? calls[position].output_index : next_output_index++;
             if (!streamed) {
@@ -947,9 +980,18 @@ public:
     struct StreamedCall {
         std::string name;
         std::string arguments;
-        CallKind kind    = CallKind::Function;
-        int output_index = 0;
-        bool complete    = false;
+        CallKind kind = CallKind::Function;
+        // The Item's position in the response's output. A hidden call is never an Item, so it takes
+        // no position: the Items around it keep the numbering a client reads.
+        int output_index = -1;
+        // The Engine's number for this call, which is what a delta is matched by and what indexes
+        // `ids`. Every call of the round sits in `calls`, in that order: the round's result counts
+        // the calls the server hides, and its calls are matched against this list by position.
+        // The rule that says which name is the server's own is the lane's:
+        // serve/image_chat_hook.h's chat_image_tool_hidden.
+        std::uint32_t engine_index = 0;
+        bool hidden                = false;
+        bool complete              = false;
     };
 
     struct LateReasoning {
@@ -1077,16 +1119,38 @@ std::vector<std::string> OpenAIResponsesEventStream::content_delta(const std::st
 
 std::vector<std::string> OpenAIResponsesEventStream::tool_call_delta(const infernix::ToolCallDelta& delta) {
     const SequenceRollback rollback(impl_->sequence);
-    Impl& s          = *impl_;
-    const bool opens = delta.index == s.calls.size();
-    if (!s.started || s.finish_built || (opens && delta.name.empty()) ||
-        (!opens && (delta.index + 1U != s.calls.size() || s.calls.back().complete || !delta.name.empty()))) {
+    Impl& s = *impl_;
+    if (!s.started || s.finish_built) {
+        throw std::logic_error("invalid Responses tool-call delta state");
+    }
+    // The call the Engine means, by the number the Engine gave it -- not this list's size, which the
+    // Engine's numbering has never steered, and which a hidden call still advances.
+    std::size_t position = s.calls.size();
+    for (std::size_t index = 0; index < s.calls.size(); ++index) {
+        if (s.calls[index].engine_index == delta.index) { position = index; break; }
+    }
+    const bool opens = position == s.calls.size();
+    if (opens) {
+        if (delta.name.empty()) { throw std::logic_error("invalid Responses tool-call delta state"); }
+        // The Engine numbers a round's calls from zero without gaps, and every one of them reaches
+        // this encoder. An index past the end would leave `calls` and the round's ids out of step.
+        if (delta.index != s.calls.size()) { throw std::logic_error("invalid Responses tool-call delta state"); }
+    } else if (s.calls[position].complete ||
+               (!delta.name.empty() && delta.name != s.calls[position].name)) {
+        // A name belongs to the delta that opens a call. Repeating it changes nothing; changing it
+        // would pour one tool's arguments into another tool's Item.
         throw std::logic_error("invalid Responses tool-call delta state");
     }
     std::vector<std::string> events;
     if (opens) { events = s.open_call(delta); }
-    auto& call = s.calls.back();
+    // Not necessarily the last call opened: the calls of a round may interleave.
+    auto& call = s.calls[position];
     call.arguments += delta.arguments;
+    if (call.hidden) {
+        // Recorded, and silent: the round's result counts it, the client never sees it.
+        if (delta.complete) { call.complete = true; }
+        return events;
+    }
     if (call.kind == CallKind::Function && !delta.arguments.empty()) {
         events.push_back(sse(s.event("response.function_call_arguments.delta",
                                      Json{{"item_id", s.ids.function_calls[delta.index]},

@@ -45,6 +45,13 @@ struct ExpertPressure {
     std::function<bool()> quiet;                 // and no expert copy under way: the tier may shrink or refill
     std::function<void()> synchronize;           // waits for every kernel that may read a slot
     std::function<bool(std::uint32_t)> resident; // the key has a VRAM copy: a refill skips it
+    // The image lane's host-pinned loan, reported back from the one maintenance that owns the tier's
+    // growth work. `linked` takes the bytes this maintain linked, so the Program repays the chunk debt
+    // the picture gave up on the same path the SSD tier grows on; `published` runs at the busy reading,
+    // the single point every maintenance passes. Both are Program state, so they travel as callbacks on
+    // this seam rather than moving the loan's ledger into the runtime. Empty for a family with no image lane.
+    std::function<void(std::uint64_t)> linked;
+    std::function<void()> published;
 };
 
 // Resizes a Program's pinned RAM tiers under OS memory pressure: its
@@ -58,6 +65,11 @@ public:
                  ExpertPressure experts = {});
     void set_waker(std::function<void()> wake) { monitor_.set_waker(std::move(wake)); }
     void maintain(bool idle);
+    // The tier's memory worker, for the Program's own tier work outside maintain(): the image lane's
+    // host-pin loan shrinks and re-grows the SSD expert tier behind the closed submit door, and a
+    // release that has not landed is not room. 12.29 moved the monitor behind this class, so the loan
+    // reaches it here rather than owning a second worker.
+    HostMemoryWorker& worker() { return monitor_.worker(); }
 
 private:
     bool trim_host_tier(HostMemoryWorker& worker);

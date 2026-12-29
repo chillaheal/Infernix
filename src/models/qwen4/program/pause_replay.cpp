@@ -77,6 +77,7 @@ void ProgramImpl::restore_request(Lane& lane, const ResumeStateImpl& r) {
 
 BindingReservation ProgramImpl::bind_replay(const BasePlanImpl& b, std::uint32_t index, ResumeStateImpl& r,
                                             const QuoteImpl& quote) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     Lane& lane = lanes_[index];
     kv_busy();
     refit_chunk_for_binding(0U);
@@ -260,6 +261,7 @@ void ProgramImpl::rebuild_token_counts(const Lane& lane) {
 }
 
 bool ProgramImpl::start_pause(SequenceHandle sequence) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     if (in_transaction() || pending_transaction_ != 0) {
         diagnostic(std::string("Qwen4: pause refused: ") +
                        (in_transaction() ? "a context transaction is open" : "a round awaits its commit"),
@@ -352,6 +354,7 @@ ReplayProgress ProgramImpl::advance_replay(SequenceHandle sequence) {
 }
 
 runtime::ResourceReservation ProgramImpl::reserve_units(std::span<const ExecutionUnit> units, runtime::ReserveMode mode) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     runtime::ResourceReservation out;
     const bool reclaim = mode == runtime::ReserveMode::Reclaim;
     for (const ExecutionUnit& unit : units) {
@@ -407,6 +410,7 @@ runtime::ResourceReservation ProgramImpl::reserve_units(std::span<const Executio
 }
 
 ContextProgress ProgramImpl::poll_context(runtime::CancellationFlagView cancellation) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     if (pause_) {
         ContextProgress out{.kind = ContextOperationKind::Pause};
         out.advanced  = true;
@@ -452,6 +456,7 @@ ContextProgress ProgramImpl::poll_context(runtime::CancellationFlagView cancella
 }
 
 bool ProgramImpl::hybrid_reclaim(runtime::ContextResourceUsage shortage) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     if (shortage.main_kv_pages == 0) { return false; }
     const std::uint32_t before = pool_->available_pages();
     const std::uint32_t target = before + shortage.main_kv_pages;
