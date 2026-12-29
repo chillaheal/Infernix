@@ -1275,7 +1275,7 @@ does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med gr
     hunks: 5
     anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int), validate_image_options(options)
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 24
+    lines: 27
     does: The OPTIONS seam. The four --image-* flags, their arity, their value checks, their help text
       and their diagnostics all live in `src/serve/image_serve_options.{h,cpp}`; this file keeps four
       typed calls - the arity question inside upstream's `serve_option_arities()`/`ServeOptionArity`
@@ -1290,7 +1290,14 @@ does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med gr
       reference's own file measures 24 with the same residue set, so the row carried a count from
       before the lane's arity merge landed; every one of the 24 lines exists verbatim in the
       reference file (probe `.agent/upstream-check/t57_lines_probe.py`: `MEASURED_LINES 24`,
-      `NOT_IN_REFERENCE 0`, `REF_LANE_TOKEN_LINES 24`). Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
+      `NOT_IN_REFERENCE 0`, `REF_LANE_TOKEN_LINES 24`). **Re-measured on the base `windows-2026.12.29` at
+      `cb24471a8`: the count is 27, not 24.** The clamp leg (the thinking budget policy) added three
+      lines to this file, and the residue set's bare `image`/`Image` tokens count every line that names
+      them, so the leg's own comments - the two that point at the lane's extracted `--image-*` parser as
+      the form the new option follows - join the census. The probe says `TARGET_LANE_TOKEN_LINES 27`,
+      `NOT_IN_REFERENCE 0`, `REF_LANE_TOKEN_LINES 24`: every one of the 27 lines exists verbatim in the
+      reference file, which carries 24 of them plus the same comments, so the lane gained no wording the
+      reference does not have. Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
       its own table, so a flag that reaches neither the table nor the lane hook makes the server refuse
       to start (build-green, test-green, and the failure looks like a bad command line). One of the
       counted lines is upstream's own `--vision-offload` help text. The four ServeOptions members
