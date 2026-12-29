@@ -457,6 +457,7 @@ infernix::EngineOptions make_engine_options(const ServeOptions& options, Startup
     }
     engine_options.expert_state_off         = options.expert_state && options.expert_state->empty(); // --expert-state off
     engine_options.thinking_budget_message  = options.thinking_budget_message;
+    engine_options.thinking_budget_policy   = options.thinking_budget_policy;
     engine_options.route_trace_path        = options.route_trace;
     engine_options.device                   = options.device;
     engine_options.max_context              = options.max_context;
