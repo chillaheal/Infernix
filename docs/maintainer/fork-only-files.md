@@ -2285,7 +2285,11 @@ hyper_connection, expert_profile, clamp och inkling2_thinking_capacity.
       ankartier A/B (T-forekomster 0,48, R-spridning 5,21)
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, tools/check_image_seams.py, tools/image_lane_copy_set.py, tools/port_lane.ps1
-      storlek 9616 bytes, 199 rader, SHA-256 acd06966b19b2dbc
+      storlek 10117 bytes, 207 rader, SHA-256 6bce847f294e099b
+**Ommtatt pa basen `windows-2026.12.29` vid `1eb56bd1b`:** filen var deriverad fore anmalan av
+testsviterna (`tests/CMakeLists.txt:15-17` och `tests/ops/tests.cmake:360-363`), sa den saknade
+de 55 kallfilerna som de nyregistrerade suaterna behovde; `tools/image_lane_copy_set.py --write-json`
+ger nu 195 filer och `--check` svarar `VERDICT: copy set is current (195 files)`.
 
     file: tools/check_image_seams.py
     category: ours-only
