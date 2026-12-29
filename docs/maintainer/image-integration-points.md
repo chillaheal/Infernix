@@ -1275,7 +1275,7 @@ does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med gr
     hunks: 5
     anchors: image_option_arity(name), image_help_text(), parse_image_option(arg, options, require_value, parse_nonnegative_int), validate_image_options(options)
     residue: image, Image, prompt_enhance, run_image_job, generate_image, kChatImageToolName, chat_tool, ChatImage
-    lines: 23
+    lines: 24
     does: The OPTIONS seam. The four --image-* flags, their arity, their value checks, their help text
       and their diagnostics all live in `src/serve/image_serve_options.{h,cpp}`; this file keeps four
       typed calls - the arity question inside upstream's `serve_option_arities()`/`ServeOptionArity`
@@ -1285,7 +1285,12 @@ does-note-bas-1229: `lines:` omratt 2026-12-29 mot bas windows-2026.12.29 med gr
       the `#ifdef INFERNIX_IMAGE` `#else` arm's own line at `:138`
       (`return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options`), the
       validation site's comment at `:1169`, and the OFF comment at `:670`; Task 0's flag added the first
-      and Task 2's validation seam the other two, and the row was never re-measured after them. Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
+      and Task 2's validation seam the other two, and the row was never re-measured after them.
+      **Re-measured on the base `windows-2026.12.29` at `9c1d31939`: the count is 24, not 23.** The
+      reference's own file measures 24 with the same residue set, so the row carried a count from
+      before the lane's arity merge landed; every one of the 24 lines exists verbatim in the
+      reference file (probe `.agent/upstream-check/t57_lines_probe.py`: `MEASURED_LINES 24`,
+      `NOT_IN_REFERENCE 0`, `REF_LANE_TOKEN_LINES 24`). Re-anchor those three calls in upstream's current parser; upstream accepts nothing outside
       its own table, so a flag that reaches neither the table nor the lane hook makes the server refuse
       to start (build-green, test-green, and the failure looks like a bad command line). One of the
       counted lines is upstream's own `--vision-offload` help text. The four ServeOptions members

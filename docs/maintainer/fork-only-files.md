@@ -4899,9 +4899,9 @@ Antal poster: 2.
     file: docs/maintainer/image-integration-points.md
     category: ours-only
     reason: ANKARTOM
-    sha256: f63c0680d950ccd147bd17f44e0d93e24288cf794059b127c56f08ea55f7da39
+    sha256: bf5a34ced36b107a3518a7fb039b4586cd5b2ba37a9a6419ad0e4676db263047
     copy-set: ja
-    does: dokument utan filunik identifierare; 2327 rader, 202759 bytes (matt hos oss: git show 3945b5437:docs/maintainer/image-integration-points.md, SHA-256 foretagsraden ovan)
+    does: dokument utan filunik identifierare; 2453 rader, 213360 bytes (matt hos oss: git show 9c1d31939:docs/maintainer/image-integration-points.md, SHA-256 foretagsraden ovan)
       R: present, T: absent, F: absent; SHA-256 matt av git show R:docs/maintainer/image-integration-points.md
       bast available token: image-integration-points(tier NONE, R-spridning 12)
 
