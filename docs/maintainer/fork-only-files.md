@@ -5103,27 +5103,24 @@ rapporter och granskningar: en rad till i det utskriftslaget skulle gora alla de
 stalda.
 
     feature: clamp
-    required_files: include/infernix/types.h, include/infernix/types/options.h, src/serve/serve_options.h, src/serve/serve_options.cpp, src/runtime/engine/engine_core.h
-    required anchors: include/infernix/types.h::ThinkingBudgetPolicy,thinking_budget_message,thinking_budget_policy; include/infernix/types/options.h::ThinkingBudgetPolicy,thinking_budget_message,thinking_budget_policy; src/serve/serve_options.h::ThinkingBudgetPolicy,thinking_budget_policy; src/serve/serve_options.cpp::ThinkingBudgetPolicy,thinking_budget_policy,thinking_budget_message; src/runtime/engine/engine_core.h::thinking_budget_policy,ThinkingBudgetPolicy
+    required_files: include/infernix/types/choices.h, include/infernix/types/options.h, src/serve/serve_options.h, src/serve/serve_options.cpp, src/runtime/engine/engine_core.h, src/serve/metrics_json.cpp, src/serve/generation_service.cpp, src/runtime/engine/model_instance.cpp, src/runtime/engine/qwen4_instance.cpp
+    required anchors: include/infernix/types/choices.h::ThinkingBudgetPolicy; include/infernix/types/options.h::ThinkingBudgetPolicy,thinking_budget_policy,thinking_budget_message; src/serve/serve_options.h::thinking_budget_message; src/serve/serve_options.cpp::thinking_budget_message; src/runtime/engine/engine_core.h::ThinkingBudgetPolicy,thinking_budget_policy; src/serve/metrics_json.cpp::thinking_budget_message; src/serve/generation_service.cpp::thinking_budget_message; src/runtime/engine/model_instance.cpp::thinking_budget_message; src/runtime/engine/qwen4_instance.cpp::thinking_budget_message
     required target: infernix_serve
     does: kontrakt harnlett fran R, ej fran manifest 3:s rader
       tanking-budget-policy clamp: CLI-flaggan, tolkningen, genomforingen i generation
-      deklaration for ThinkingBudgetPolicy: include/infernix/types.h (2 forekomster matta i git show R:include/infernix/types.h)
-      definition for ThinkingBudgetPolicy: src/serve/serve_options.cpp (3 forekomster matta i git show R:src/serve/serve_options.cpp)
-      integration for ThinkingBudgetPolicy: src/serve/serve_options.cpp (3 forekomster matta i git show R:src/serve/serve_options.cpp)
-      deklaration for thinking_budget_policy: include/infernix/types.h (1 forekomster matta i git show R:include/infernix/types.h)
-      definition for thinking_budget_policy: src/runtime/engine/engine_core.h (4 forekomster matta i git show R:src/runtime/engine/engine_core.h)
-      integration for thinking_budget_policy: src/serve/serve_options.cpp (3 forekomster matta i git show R:src/serve/serve_options.cpp)
-      deklaration for thinking_budget_message: include/infernix/types.h (1 forekomster matta i git show R:include/infernix/types.h)
+      deklaration for ThinkingBudgetPolicy: include/infernix/types/choices.h (1 forekomster matta i git show R:include/infernix/types/choices.h)
+      deklaration for ThinkingBudgetPolicy: include/infernix/types/options.h (1 forekomster matta i git show R:include/infernix/types/options.h)
+      deklaration for thinking_budget_policy: include/infernix/types/options.h (1 forekomster matta i git show R:include/infernix/types/options.h)
+      deklaration for thinking_budget_message: include/infernix/types/options.h (1 forekomster matta i git show R:include/infernix/types/options.h)
+      deklaration for thinking_budget_message: src/serve/serve_options.h (1 forekomster matta i git show R:src/serve/serve_options.h)
       definition for thinking_budget_message: src/serve/serve_options.cpp (2 forekomster matta i git show R:src/serve/serve_options.cpp)
-      integration for thinking_budget_message: src/serve/serve_options.cpp (2 forekomster matta i git show R:src/serve/serve_options.cpp)
-      deklaration for ThinkingBudgetPolicy: src/serve/serve_options.h (1 forekomster matta i git show R:src/serve/serve_options.h)
-      deklaration for thinking_budget_policy: src/serve/serve_options.h (1 forekomster matta i git show R:src/serve/serve_options.h)
       integration for ThinkingBudgetPolicy: src/runtime/engine/engine_core.h (3 forekomster matta i git show R:src/runtime/engine/engine_core.h)
-      deklaration for ThinkingBudgetPolicy: include/infernix/types/options.h (1 forekomster matta i git show 3945b5437:include/infernix/types/options.h)
-      deklaration for thinking_budget_policy: include/infernix/types/options.h (1 forekomster matta i git show 3945b5437:include/infernix/types/options.h)
-      deklaration for thinking_budget_message: include/infernix/types/options.h (1 forekomster matta i git show 3945b5437:include/infernix/types/options.h)
-      flytt 2026-12-29, bas windows-2026.12.29: de tre paren pa include/infernix/types.h ovan ar borta hos oss (0 forekomster av ThinkingBudgetPolicy, thinking_budget_policy, thinking_budget_message i git show 3945b5437:include/infernix/types.h; grinden namner dem CONTRACT_ANCHOR_TARGET och, som registrerade par i CONTRACT_RECORDED_ANCHOR_PAIRS, ocksa SEAMS_MANIFEST_DEFECT). Uppstroms delade include/infernix/types.h och la falten i include/infernix/types/{choices,options}.h, sa clamp-legen bor nu i include/infernix/types/options.h, som paren dar ovan namner. De tre gamla paren star kvar: punkt (e) ovan forbjuder att ett registrerat par tas bort
+      definition for thinking_budget_policy: src/runtime/engine/engine_core.h (4 forekomster matta i git show R:src/runtime/engine/engine_core.h)
+      integration for thinking_budget_message: src/serve/metrics_json.cpp (1 forekomster matta i git show R:src/serve/metrics_json.cpp)
+      integration for thinking_budget_message: src/serve/generation_service.cpp (1 forekomster matta i git show R:src/serve/generation_service.cpp)
+      integration for thinking_budget_message: src/runtime/engine/model_instance.cpp (1 forekomster matta i git show R:src/runtime/engine/model_instance.cpp)
+      integration for thinking_budget_message: src/runtime/engine/qwen4_instance.cpp (1 forekomster matta i git show R:src/runtime/engine/qwen4_instance.cpp)
+      flytt 2026-12-29, bas windows-2026.12.29 (41feea0418d6), agarens beslut "fa talet i grinden andrat": uppstroms delade include/infernix/types.h i include/infernix/types/{choices,options,...}.h, sa de fem paren pa include/infernix/types.h och de tva policy-paren pa src/serve/serve_options.h och src/serve/serve_options.cpp mater 0 rader i alla blobbar pa levererat huvud och kan inte uppfylla regel (2). De fem paren ar darfor borttagna ur grindens CONTRACT_RECORDED_ANCHOR_PAIRS, och listan ovan ar samma granskning pa den nya layouten: deklarationsbenet i types/choices.h och types/options.h, serve-benet pa det faltet splittringen lamnade i serve_options.h/.cpp (thinking_budget_message), engine-benet oforandrat, och de fyra konsumenterna av faltaget (metrics_json.cpp, generation_service.cpp, model_instance.cpp, qwen4_instance.cpp) ar tillagda for att sattet ska halla sig over golvet 10. Antalen ar matta par for par pa ce01392de av .agent/upstream-check/t68_anchor_measure.py
       target infernix_serve: genererad metadata infernix_serve.vcxproj namner src/serve/serve_options.cpp
 
     feature: image

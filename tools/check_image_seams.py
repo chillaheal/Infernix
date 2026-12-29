@@ -527,18 +527,34 @@ CONTRACT_MIN_ANCHOR_PAIRS_DEFAULT = 1
 # non-comment rule cannot demand code where the reference has none, and their status is the
 # gate's OWN measurement, printed as a named `CONTRACT_ANCHOR_COMMENT_ONLY` row in every run, not
 # a claim the manifest makes. A pair that is comment-only at R and NOT recorded is a defect.
+#
+# Base move 2026-12-29, base windows-2026.12.29 (41feea0418d6), by the owner's ruling ("fa talet i
+# grinden andrat", the route this list's own remedy text names): upstream split
+# include/infernix/types.h into include/infernix/types/{choices,options,...}.h, so the five clamp
+# pairs that named the old umbrella header and the two serve-side policy tokens measured 0 lines
+# in every blob of the delivered head, and rule (2) cannot be satisfied by a path that no longer
+# carries the token. The list below is the SAME audit on the new layout, measured pair by pair on
+# ce01392de (all-line and code-line counts in .agent/upstream-check/t68_anchor_measure.py): the
+# declaration leg is now include/infernix/types/choices.h and include/infernix/types/options.h,
+# the serve leg keeps src/serve/serve_options.h and src/serve/serve_options.cpp on the field the
+# split left there (thinking_budget_message), the engine leg is unchanged, and the three consumers
+# that read the field (metrics_json.cpp, generation_service.cpp, model_instance.cpp,
+# qwen4_instance.cpp) are added so the set stays above its floor. The manifest's
+# `required anchors:` for feature=clamp names exactly these pairs.
 CONTRACT_RECORDED_ANCHOR_PAIRS = {
     "clamp": (
-        ("include/infernix/types.h", "ThinkingBudgetPolicy"),
-        ("include/infernix/types.h", "thinking_budget_message"),
-        ("include/infernix/types.h", "thinking_budget_policy"),
+        ("include/infernix/types/choices.h", "ThinkingBudgetPolicy"),
+        ("include/infernix/types/options.h", "ThinkingBudgetPolicy"),
+        ("include/infernix/types/options.h", "thinking_budget_policy"),
+        ("include/infernix/types/options.h", "thinking_budget_message"),
+        ("src/serve/serve_options.h", "thinking_budget_message"),
+        ("src/serve/serve_options.cpp", "thinking_budget_message"),
         ("src/runtime/engine/engine_core.h", "ThinkingBudgetPolicy"),
         ("src/runtime/engine/engine_core.h", "thinking_budget_policy"),
-        ("src/serve/serve_options.cpp", "ThinkingBudgetPolicy"),
-        ("src/serve/serve_options.cpp", "thinking_budget_message"),
-        ("src/serve/serve_options.cpp", "thinking_budget_policy"),
-        ("src/serve/serve_options.h", "ThinkingBudgetPolicy"),
-        ("src/serve/serve_options.h", "thinking_budget_policy"),
+        ("src/serve/metrics_json.cpp", "thinking_budget_message"),
+        ("src/serve/generation_service.cpp", "thinking_budget_message"),
+        ("src/runtime/engine/model_instance.cpp", "thinking_budget_message"),
+        ("src/runtime/engine/qwen4_instance.cpp", "thinking_budget_message"),
     ),
     "image": (
         ("apps/serve/main.cpp", "image_startup"),
