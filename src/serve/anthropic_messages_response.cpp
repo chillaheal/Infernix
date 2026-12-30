@@ -514,6 +514,7 @@ std::string make_anthropic_messages_response(const AnthropicResponseIdentity& id
                          {"usage", final_usage(totals)}};
     if (final_outcome.constraint)
         response["constraint"] = product::constraint_observation_json(final_outcome.constraint);
+    add_chat_image_attempts(response, final_outcome);
     response["timings"] = timings_json(outcome_timings(totals));
     std::string serialized = response.dump();
     splices.apply(serialized);

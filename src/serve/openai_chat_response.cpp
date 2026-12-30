@@ -126,23 +126,29 @@ Json stream_choice(Json delta, Json finish_reason = nullptr) {
 
 std::string event(Json payload) { return "data: " + payload.dump() + "\n\n"; }
 
+// `outcome` is the answer whose picture work this chunk closes the stream on: only the chunk that
+// carries it says anything about that work, and the lane decides whether there is anything to say.
 std::string chunk(const OpenAIChatResponseIdentity& identity, Json delta, Json finish_reason,
-                  bool include_usage, Json timings = nullptr, Json constraint = nullptr) {
+                  bool include_usage, Json timings = nullptr, Json constraint = nullptr,
+                  const GenerationOutcome* outcome = nullptr) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
     payload["choices"] = Json::array({stream_choice(std::move(delta), std::move(finish_reason))});
     if (include_usage) { payload["usage"] = nullptr; }
     if (!timings.is_null()) { payload["timings"] = std::move(timings); }
     if (!constraint.is_null()) payload["constraint"] = std::move(constraint);
+    if (outcome != nullptr) { add_chat_image_attempts(payload, *outcome); }
     return event(std::move(payload));
 }
 
 std::string usage_chunk(const OpenAIChatResponseIdentity& identity, const CompletionUsage& usage,
-                        Json timings, Json constraint, bool with_choice) {
+                        Json timings, Json constraint, bool with_choice,
+                        const GenerationOutcome* outcome = nullptr) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
     payload["choices"] = with_choice ? Json::array({stream_choice(Json::object())}) : Json::array();
     payload["usage"]   = usage_json(usage);
     payload["timings"] = std::move(timings);
     if (!constraint.is_null()) payload["constraint"] = std::move(constraint);
+    if (outcome != nullptr) { add_chat_image_attempts(payload, *outcome); }
     return event(std::move(payload));
 }
 
@@ -386,6 +392,8 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     const Json constraint     = product::constraint_observation_json(outcome.constraint);
     const Json final_timings  = timings_json(outcome_timings(outcome));
     const Json output_timings = timings_per_token_ ? final_timings : Json(nullptr);
+    // Once, on whichever chunk closes the stream: the usage chunk when the client asked for usage,
+    // the finish-reason chunk otherwise. A client that reads both still sees the field exactly once.
     std::vector<std::string> events;
     const std::string reasoning_suffix = outcome.reasoning.substr(reasoning_.size());
     if (!reasoning_suffix.empty()) {
@@ -410,15 +418,17 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
         }
         events.push_back(chunk(identity_, Json::object(), finish_reason(outcome), include_usage_,
                                include_usage_ ? Json(nullptr) : final_timings,
-                               include_usage_ ? Json(nullptr) : constraint));
+                               include_usage_ ? Json(nullptr) : constraint,
+                               include_usage_ ? nullptr : &outcome));
     } else {
         events.push_back(chunk(identity_, Json::object(), finish_reason(outcome.finish_reason),
                                include_usage_, include_usage_ ? Json(nullptr) : final_timings,
-                               include_usage_ ? Json(nullptr) : constraint));
+                               include_usage_ ? Json(nullptr) : constraint,
+                               include_usage_ ? nullptr : &outcome));
     }
     if (include_usage_) {
         events.push_back(usage_chunk(identity_, usage_from(outcome), final_timings, constraint,
-                                     usage_chunk_choice_));
+                                     usage_chunk_choice_, &outcome));
     }
     events.emplace_back("data: [DONE]\n\n");
     return events;
