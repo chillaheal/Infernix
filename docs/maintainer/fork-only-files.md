@@ -127,19 +127,20 @@ Rubrikerna ar strukturella, inte fri text: grinden kanner bara igen `## Familj:`
 inventariesektion, och ett manifest 3 som inte har nagon igenkand familj ar ett
 strukturellt fel (exit 2) - inte en korning som trycker stangningskontrollen som SKIP.
 Pa bas windows-2026.12.11 var de 18 rubrikerna matt till 210 rader mellan sig (grindens
-egen rakning ordinary=210). Pa bas windows-2026.12.29 ar det 11 rubriker med 191 rader
-(matt 2026-12-29 med grindens egen parser och i dess egen raktning ordinary=191; de sju
+egen rakning ordinary=210). Pa bas windows-2026.12.29 ar det 12 rubriker med 195 rader
+(matt 2026-12-30 med grindens egen parser och i dess egen raktning ordinary=195; efter
+2026-12-29-strykningen var det 11 rubriker med 191 rader, ordinary=191; de sju
 rubriker som da forsvann ar de sju som blev tomma, listade i stycket `## Strukna rader for
-basen windows-2026.12.29` nedan); att byta namn pa de kvarvarande vore att ta inventariet
+basen windows-2026.12.29` nedan, och en av dem, fp8_shapes, aterstallades 2026-12-30); att byta namn pa de kvarvarande vore att ta inventariet
 ur grinden. De tva rubriker som lades till 2026-12-29, pa den gamla basen, ar
 `vae_decoder_guards` och `prompt_enhancer`; den tredje av de da namnda,
 `inkling2_thinking_capacity`, ar nu struken for att filen inte finns i 3945b5437.
 
 ## Strukna rader for basen windows-2026.12.29
 
-De 19 raderna nedan stod i inventariet pa bas windows-2026.12.11 och ar strukna
+De 15 raderna nedan stod i inventariet pa bas windows-2026.12.11 och ar strukna
 2026-12-29, mot bas windows-2026.12.29 och var bas 3945b5437. Matt for varje fil med
-grindens egen primitiv, och for alla 19 ar alla tre svaren samma:
+grindens egen primitiv, och for alla 15 ar alla tre svaren samma:
 
   git cat-file -e 3945b5437:<sokvag>            -> nej, filen finns inte i var bas
   git cat-file -e windows-2026.12.29:<sokvag>   -> nej, filen finns inte i uppstroms bas
@@ -164,10 +165,6 @@ Per fil, med R-blobben (git rev-parse R:<sokvag>, forsta 16 tecknen):
 
   src/core/machine_calibration.cpp :: R-blob 1ea84981a0547aa6 :: slakt machine_calibration (3 filer -> 2; .h och testet finns hos oss och star kvar)
   src/ops/hyper_connection/hyper_connection_inject.cuh :: R-blob e9e27ed5ae7a67c1 :: slakten hyper_connection tom (1 fil -> 0), rubriken borttagen
-  src/ops/linear/fp8/shapes/n1024_k4096.cu :: R-blob 4437274c00a9bf89 :: slakten fp8_shapes tom (4 -> 0), rubriken borttagen
-  src/ops/linear/fp8/shapes/n12288_k4096.cu :: R-blob 540b46fc13ab6801 :: som ovan
-  src/ops/linear/fp8/shapes/n4096_k12288.cu :: R-blob 29314d6faf72a9f2 :: som ovan
-  src/ops/linear/fp8/shapes/n4096_k4096.cu :: R-blob cdd370c1b274c2f6 :: som ovan
   src/ops/linear/q8/q8_f16acc.cu :: R-blob 2b64b7eb61f6492b :: slakten q8_f16acc tom (2 -> 0), rubriken borttagen
   src/ops/linear/q8/q8_f16acc.h :: R-blob 6f5398edfc57c8b1 :: som ovan
   src/ops/offloaded_sparse_moe/cuda/narrow_expert.cu :: R-blob 47f183c56eef47d6 :: slakten narrow_expert tom (2 -> 0), rubriken borttagen
@@ -183,9 +180,68 @@ Per fil, med R-blobben (git rev-parse R:<sokvag>, forsta 16 tecknen):
   tools/prompt_enhancer/build_quantized.py :: R-blob 4d0f0c592683b950 :: slakt image_serve (30 filer -> 29); pe_worker.py och verktygskedjan kring den finns hos oss
 
 Slaktbokforing (matt med grindens egen rakning av `    file:`-rader under `## Familj:`-
-rubrikerna): 18 rubriker med 210 rader pa 12.11-basen -> 11 rubriker med 191 rader pa
-denna basen. De sju rubriker som togs bort var q8_f16acc, fp8_shapes, narrow_expert,
-hyper_connection, expert_profile, clamp och inkling2_thinking_capacity.
+rubrikerna): 18 rubriker med 210 rader pa 12.11-basen -> 11 rubriker med 191 rader efter
+2026-12-29-strykningen -> 12 rubriker med 195 rader efter 2026-12-30 (matt 2026-12-30).
+De rubriker som togs bort ar q8_f16acc, narrow_expert, hyper_connection, expert_profile,
+clamp och inkling2_thinking_capacity. Fler strykningar an mottagaren: fp8_shapes togs bort
+2026-12-29 for att ingen kontraktst namnde filerna, och aterstallades 2026-12-30 efter att
+ha matt att bildvagen behover dem (se familjen fp8_shapes nedan for beviset).
+
+## Familj: fp8_shapes (4 filer)
+
+Aterstallade 2026-12-30. De fyra raderna star i lanets manifest pa bas windows-2026.12.11 och
+stod i inventariet dar; de struks 2026-12-29 for att ingen av var kontraktst namnde dem. Det
+pastandet ar mattmotagt: spelningen `src/ops/linear/fp8/fp8_dispatch.cpp` tar emot dem i
+kShapes-tabellen, huvudfilen `src/models/qwen_image/image_pipeline.cu` och testet
+`tests/test_image_device_need.cpp` namner formerna, och utan dem kastar bildvagen
+`fp8 linear: unsupported shape`, vilket servern svarar pa /v1/images/generations och
+/v1/images/edits med 500 image_request_unservable (matt i blackoutfonstret t74 2026-12-30
+09:31, request-loggen requests-swift15-auto.jsonl, server_instance_id serve-33836-...).
+Filerna ar kopierade byte-identiska fran lanet, SHA-256 per fil nedan.
+
+    file: src/ops/linear/fp8/shapes/n1024_k4096.cu
+    category: ours-only
+    hunks: 1
+    anchors: Fp8SimtActivationAccess, launch_a16, uses_a8
+    does: CUDA-kalla for n1024_k4096.cu; familj fp8_shapes
+      R: present, T: absent, F: absent; ankaret matt i git show R:src/ops/linear/fp8/shapes/n1024_k4096.cu (Fp8SimtActivationAccess=1 forekomster; launch_a16=2 forekomster; uses_a8=2 forekomster)
+      ankartier B (T-forekomster 15,37,17, R-spridning 19,34,21)
+      referenser fran inkluderade targets: src/ops/linear/fp8/sources.cmake
+      genererad CMake-metadata: src/ops/infernix_ops.vcxproj
+      storlek 1969 bytes, 32 rader, SHA-256 3a047d923425ed82
+
+    file: src/ops/linear/fp8/shapes/n12288_k4096.cu
+    category: ours-only
+    hunks: 1
+    anchors: Fp8SimtActivationAccess, launch_a16, uses_a8
+    does: CUDA-kalla for n12288_k4096.cu; familj fp8_shapes
+      R: present, T: absent, F: absent; ankaret matt i git show R:src/ops/linear/fp8/shapes/n12288_k4096.cu (Fp8SimtActivationAccess=1 forekomster; launch_a16=2 forekomster; uses_a8=2 forekomster)
+      ankartier B (T-forekomster 15,37,17, R-spridning 19,34,21)
+      referenser fran inkluderade targets: src/ops/linear/fp8/sources.cmake
+      genererad CMake-metadata: src/ops/infernix_ops.vcxproj
+      storlek 1944 bytes, 32 rader, SHA-256 eceae744237bbffd
+
+    file: src/ops/linear/fp8/shapes/n4096_k12288.cu
+    category: ours-only
+    hunks: 1
+    anchors: Fp8SimtActivationAccess, launch_a16, uses_a8
+    does: CUDA-kalla for n4096_k12288.cu; familj fp8_shapes
+      R: present, T: absent, F: absent; ankaret matt i git show R:src/ops/linear/fp8/shapes/n4096_k12288.cu (Fp8SimtActivationAccess=1 forekomster; launch_a16=2 forekomster; uses_a8=2 forekomster)
+      ankartier B (T-forekomster 15,37,17, R-spridning 19,34,21)
+      referenser fran inkluderade targets: src/ops/linear/fp8/sources.cmake
+      genererad CMake-metadata: src/ops/infernix_ops.vcxproj
+      storlek 1930 bytes, 32 rader, SHA-256 13eb75a19cf3d37f
+
+    file: src/ops/linear/fp8/shapes/n4096_k4096.cu
+    category: ours-only
+    hunks: 1
+    anchors: Fp8SimtActivationAccess, launch_a16, uses_a8
+    does: CUDA-kalla for n4096_k4096.cu; familj fp8_shapes
+      R: present, T: absent, F: absent; ankaret matt i git show R:src/ops/linear/fp8/shapes/n4096_k4096.cu (Fp8SimtActivationAccess=1 forekomster; launch_a16=2 forekomster; uses_a8=2 forekomster)
+      ankartier B (T-forekomster 15,37,17, R-spridning 19,34,21)
+      referenser fran inkluderade targets: src/ops/linear/fp8/sources.cmake
+      genererad CMake-metadata: src/ops/infernix_ops.vcxproj
+      storlek 1939 bytes, 32 rader, SHA-256 7e423e95b73b8b41
 
 ## Familj: rope_c64 (6 filer)
 

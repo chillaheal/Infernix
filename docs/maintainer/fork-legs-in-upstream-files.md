@@ -5688,6 +5688,18 @@ clamp-kvisten fanns i filen, och ar darfor dokumentation om den gangen, inte ett
       direction: BOTH_SIDES_MODIFIED (F->ours removed 59 lines, F->tag added 209 lines)
 
 
+    file: src/ops/linear/fp8/fp8_dispatch.cpp
+    category: fork-leg
+    hunks: 5
+    lines: 2
+    residue: kFp8N12288K4096, kFp8N4096K4096
+    anchors: kFp8N12288K4096, kFp8N4096K12288, kFp8N1024K4096, kFp8N4096K4096
+    does: bada sidorna rorde filen efter F: var gren 111 added / 15 deleted, basen 121 added / 17 deleted (raw mot F: inversions 17 och excess 15 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
+      bevis F->ours: raw numstat 111 added / 15 deleted, -w numstat 108 / 12; raw-line inversions 17, extra kopior 104, var-only-rader mot F 10
+      bevis F->tag: raw numstat 121 added / 17 deleted, -w numstat 118 / 14; raw-line inversions 15, extra kopior 113
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 143 rader, var-only-rader (rader som inte finns i bas-blobben) 10, klustrade i 5 hunken; lines: 2 ar antalet rader i var blobb som bar nagon av de 2 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 2 av 10 = 20%; 8 av vaara-only-raderna bar inget av residue-tokenen.
+      direction: BOTH_SIDES_MODIFIED (F->ours removed 15 lines, F->tag added 121 lines)
+
     file: src/ops/linear/fp8/fp8_dispatch.h
     category: fork-leg
     hunks: 0
@@ -5772,6 +5784,18 @@ clamp-kvisten fanns i filen, och ar darfor dokumentation om den gangen, inte ett
       bevis F->tag: raw numstat 37 added / 23 deleted, -w numstat 37 / 23; raw-line inversions 0, extra kopior 37
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 128 rader, var-only-rader (rader som inte finns i bas-blobben) 6, klustrade i 6 hunken; lines: 3 ar antalet rader i var blobb som bar nagon av de 1 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 3 av 6 = 50%; 3 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 18 lines, F->tag added 37 lines)
+
+    file: src/ops/linear/fp8/fp8_shapes.h
+    category: fork-leg
+    hunks: 1
+    lines: 5
+    residue: kFp8N12288K4096, kFp8N4096K12288, kFp8N1024K4096, kFp8N4096K4096, k_proj
+    anchors: kFp8N12288K4096, kFp8N4096K12288, kFp8N1024K4096, kFp8N4096K4096
+    does: bada sidorna rorde filen efter F: var gren 42 added / 0 deleted, basen 36 added / 0 deleted (raw mot F: inversions 0 och excess 0 var for sig). Ingen wholesale kopia ar saker, sa grenen ar en handunion (`fork-leg`) och filen namns i `## Handlista`.
+      bevis F->ours: raw numstat 42 added / 0 deleted, -w numstat 42 / 0; raw-line inversions 0, extra kopior 40, var-only-rader mot F 6
+      bevis F->tag: raw numstat 36 added / 0 deleted, -w numstat 36 / 0; raw-line inversions 0, extra kopior 34
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 62 rader, var-only-rader (rader som inte finns i bas-blobben) 6, klustrade i 1 hunken; lines: 5 ar antalet rader i var blobb som bar nagon av de 5 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 5 av 6 = 83%; 1 av vaara-only-raderna bar inget av residue-tokenen.
+      direction: BOTH_SIDES_MODIFIED (F->ours removed 0 lines, F->tag added 36 lines)
 
     file: src/ops/linear/fp8/shapes/n1280_k2560.cu
     category: fork-owns

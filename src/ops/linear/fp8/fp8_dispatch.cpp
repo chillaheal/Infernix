@@ -8,9 +8,10 @@
 namespace infernix::ops::detail {
 namespace {
 // fp8_e4m3fn_row_bf16 problems, and fp8_e4m3fn_row_f32 ones (their kernels read FP32 row words).
-const std::array kShapes{&kFp8N14336K5120, &kFp8N16384K5120, &kFp8N34816K5120, &kFp8N5120K6144,
-                         &kFp8N5120K17408,  &kFp8N248320K5120, &kFp8N16384K2560, &kFp8N13312K2560,
-                         &kFp8N2560K6144,   &kFp8N1280K2560,   &kFp8N2560K640};
+const std::array kShapes{&kFp8N14336K5120, &kFp8N16384K5120,    &kFp8N34816K5120,  &kFp8N5120K6144,
+                         &kFp8N5120K17408, &kFp8N248320K5120,   &kFp8N16384K2560,  &kFp8N13312K2560,
+                         &kFp8N2560K6144,  &kFp8N1280K2560,     &kFp8N2560K640,    &kFp8N4096K4096,
+                         &kFp8N12288K4096, &kFp8N4096K12288, &kFp8N1024K4096};
 const std::array kF32Shapes{&kFp8F32N3072K1024, &kFp8F32N248320K3072};
 
 const Fp8LinearShape* find_shape(QType qtype, std::int32_t n, std::int32_t k) noexcept {
