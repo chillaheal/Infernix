@@ -167,7 +167,7 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     hunks: 8
     lines: 99
     residue: Qwen4Exp, qwen4_exp, INFERNIX_TMP_A8_SUBSET_LAYERS, A8Subset, DFlash2, INFERNIX_TMP_A8_SUBSET_CLASSES, INFERNIX_TMP_PLAIN_DIVISOR_ALL, INFERNIX_TMP_ENGINE_ISOLATE, INFERNIX_TMP_PROMPT_SEED, offloaded_sparse_moe, for_each_item, layer_index, a8_subset, Dense8, INFERNIX_TMP_A8_SUBSET_MIN_COLUMNS, INFERNIX_TMP_Q56_FP32_SCALE, kPinnedGateTimeoutNs, plain_divisor_all
-    anchors: INFERNIX_TMP_A8_SUBSET_LAYERS, A8Subset, INFERNIX_TMP_Q56_FP32_SCALE, INFERNIX_TMP_PLAIN_DIVISOR_ALL
+    anchors: INFERNIX_TMP_A8_SUBSET_LAYERS, A8Subset, INFERNIX_TMP_Q56_FP32_SCALE, INFERNIX_TMP_PLAIN_DIVISOR_ALL, INFERNIX_TMP_DECODE_SHARE, INFERNIX_TMP_IMAGE_PIN_STRICT
     does: the fork's A/B switch registry - the table entries, scopes and kinds for the
       switches the base does not know (INFERNIX_TMP_Q56_FP32_SCALE, the a8_subset family,
       INFERNIX_TMP_PLAIN_DIVISOR_ALL, the DFlash2 arms). Every consumer in src/ops,
@@ -181,6 +181,31 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       What this task's fork-leg in the file is: it registers the six switches the port shipped a READ for with no registration -- INFERNIX_TMP_Q8_F16ACC_ADMIT (ops/linear/q8/q8_f16acc.cu, inside a noexcept admission), INFERNIX_TMP_MACHINE_CALIBRATION (core/machine_calibration.cpp), INFERNIX_TMP_HC_INJECT_FOLD, INFERNIX_TMP_QSA_GATE_MERGE, INFERNIX_TMP_QSA_GROUP_DIRECT and INFERNIX_TMP_SHARED_SIDE_PREFILL (models/qwen4_exp/execution/forward.cpp). An unregistered read throws std::logic_error out of index_of(), and the noexcept reader turns that into a std::terminate of the whole server, so the missing rows are the leg this file carries and the base does not.
       Measured after the edit, same rule: 326 lines, 27 table rows, 5 lines carry a residue token (qwen4_exp on 3, Dense8 on 2, all five in the donor's own measurement comments copied into the new rows).
       Remaining red, disclosed: the gate compares that 5 against `lines: 99`, and the four anchors (INFERNIX_TMP_A8_SUBSET_LAYERS, A8Subset, INFERNIX_TMP_Q56_FP32_SCALE, INFERNIX_TMP_PLAIN_DIVISOR_ALL) stay absent, because this tree carries no a8_subset, Q56-fp32-scale, plain_divisor_all or DFlash2 family to name them. The count and the anchors describe a registry this port does not carry; nothing inside this task's file scope can make them present, and inventing the switches would ship four dead env knobs. The registry this tree does carry is the 27 rows the file lists (INFERNIX_TMP_GW_SHAPE, the Qwen3.5 MTP trio, the decode-share trio, the Qwen4 activation/route/mult/rows/A16 set, the All-scope staging, CPU-placement, link-share, replay-bench, warmup and continuing-prompt set, and the six restored above), whose consumers are in src/ops, src/models, src/runtime, src/core and src/serve.
+      **Svart leg 2026-12-30 (blackout fonstret t74, pa basen windows-2026.12.29):** produkten FATALade
+      pa det portade bygget med "temporary switch INFERNIX_TMP_DECODE_SHARE is not registered
+      (core/temporary_switches.cpp)" och band aldrig port 8888 (grinden stampade "Unable to connect" i
+      819 s). 12.29-porten hade tagit basens version av den har filen, sa de sju raderna lanet laser
+      saknades: INFERNIX_TMP_DECODE_SHARE, INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS,
+      INFERNIX_TMP_IMAGE_PIN_STRICT, INFERNIX_TMP_HC_INJECT_FOLD, INFERNIX_TMP_QSA_GATE_MERGE,
+      INFERNIX_TMP_QSA_GROUP_DIRECT, INFERNIX_TMP_SHARED_SIDE_PREFILL. Ett las av ett namn ingen rad
+      registrerar kastar std::logic_error ur index_of() och ger FATAL pa serverstart, sa formen ar en
+      krasch, inte en stilfraga. Raden ovan varken ankrade nagon av dem eller nagon token de bar, sa
+      grinden sag inte forlusten; de fyra ankar som fanns pekar pa switchar denna trunk inte kar, vilket
+      redogjordes for 2026-12-16 (task 17f2). De ar aterinfogade nu i basens 4-faltsform (name, scope,
+      kind, since); since ar det verkliga main-datumet, matt hos donatorn med git log -S (2026-10-25 for
+      de sex) och hos lanet for IMAGE_PIN_STRICT (2026-12-28, commit 7d19ca5ae). DECODE_SHARE-paret ar
+      Scope::Every, som lanets rad, inte Scope::All som donatorns: lasningen ar schemalagarens decode
+      share i runtime/engine/engine_core.h, och enumets egen definition av Every ar "core code each
+      Program runs", vilket pa den nya basen galler alla sex familjer. Q8_F16ACC_ADMIT och
+      MACHINE_CALIBRATION, som 2026-12-16-raderna namner, ar INTE aterinfogade: ingen fil i denna trunk
+      laser dem (checkern sankterar dem inte), sa en rad utan lasare vore en dod miljoepunkt. De tva
+      namnen DECODE_SHARE och IMAGE_PIN_STRICT lades till i radens anchors ovan, sa en framtida port som
+      tappar den har formen namns av grinden. Grundighetsmatningen: tools/source_rules/check_source_rules.py,
+      en grind den nya basen tillfor (den finns inte pa 12.11-basen) och som CTest kor via
+      tests/cmake/CoreTests.cmake:252, sag 15 problem fore atgarden och 4 efter. De 4 kvarvarande ar
+      "the include area may not include models" for include/infernix/image/{job_helpers,job_types,
+      text_tower}.h, en arkitekturfraga (LAYERS i checkern styr kalla "Source layering" i
+      docs/maintainer/engine-architecture.md) som agaren tar stallning till; den ar inte rord har.
       direction: HISTORY_UNRESOLVED (F->ours removed 0 lines, F->tag added 287 lines)
 
     file: src/core/temporary_switches.h
