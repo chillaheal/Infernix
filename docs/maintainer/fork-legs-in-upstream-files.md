@@ -906,16 +906,29 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     file: src/serve/anthropic_messages_response.cpp
     category: fork-leg
     hunks: 17
-    lines: 29
-    residue: AnthropicProtocolError, add_chat_image_attempts, engine_index, terminal Anthropic reasoning appeared after streamed text, a tool-call delta arrived after the message finished, a tool-call delta arrived before the message started, a tool call changed its name while it streamed, a tool call was opened without a tool name, AnthropicToolCallEvents, serve/image_chat_hook.h, chat_image_tool_hidden, chat_image_tool, ptrdiff_t
-    anchors: AnthropicProtocolError, add_chat_image_attempts, engine_index, DeltaAfterComplete
-    does: the streaming messages writer: AnthropicProtocolError for a tool-call delta that
-      cannot be accepted and for reasoning after streamed text, the display:"omitted"
-      thinking block rule, and the hidden image tool's attempts record.
+    lines: 17
+    residue: add_chat_image_attempts, serve/image_chat_hook.h, chat_image_tool_hidden, engine_index, .hidden, ptrdiff_t, any_of, invalid Anthropic tool-call delta state
+    anchors: add_chat_image_attempts, engine_index, chat_image_tool_hidden
+    does: the streaming messages writer: the hidden image tool's attempts record on the aggregate
+      answer and on the closing message_delta, and the engine-index and hidden-call bookkeeping that
+      keeps a call the server runs for itself out of the published content blocks.
       bevis F->ours: raw numstat 335 added / 47 deleted, -w numstat 324 / 36; raw-line inversions 310, extra kopior 305, var-only-rader mot F 102
       bevis F->tag: raw numstat 486 added / 74 deleted, -w numstat 475 / 63; raw-line inversions 295, extra kopior 439
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 724 rader, var-only-rader (rader som inte finns i bas-blobben) 102, klustrade i 17 hunken; lines: 29 ar antalet rader i var blobb som bar nagon av de 13 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 29 av 102 = 28%; 73 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 47 lines, F->tag added 486 lines)
+      matning (2026-12-30, port e24345dc6): raden mattedes mot ett fetstilsgestaltade tokenpar
+        fran den older branchen upstream-port-1211, inte fran lanet. Tokenen
+        AnthropicProtocolError, AnthropicToolCallEvents, DeltaAfterComplete och de sex
+        "a tool-call delta ..."/"terminal Anthropic reasoning ..." -menstrangen har noll traffar i
+        lanets blobb (image-lane-windows-2026.12.11), i basen windows-2026.12.29 och i vaar HEAD: de
+        kan darfor aldrig bars av nagon levererad fil, sa raden var rod vid varje korning och
+        lines: 29 var ett tal varken lanet eller vi kan na. Ny tokenuppsattning ar lanets egna text,
+        tagen fran lanets blobb. Uppmatning pa de nya tokenen: lanet 16 rader, var blobb 17, basen 2.
+        Jamforelse rad for rad: ingen lane-rader med nagon av tokenen saknas i vaar blobb; den
+        extra raden ar "if (calls_.back().hidden) { return {}; }", som 12.29-basen bar och som bar
+        samma token. Benen for image-attempts-faltet var tappade i porten och ar aterstallda i
+        e24345dc6 (add_chat_image_attempts(response, final_outcome) i make_anthropic_messages_response);
+        fore atterstallningen mattede den gamla tokenuppsattningen 7 rader, efter 8.
 
     file: src/serve/console_stats.cpp
     category: fork-leg
@@ -1150,18 +1163,28 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
     file: src/serve/openai_chat_response.cpp
     category: fork-leg
     hunks: 12
-    lines: 37
-    residue: OpenAIChatProtocolError, add_chat_image_attempts, content_started_, published_index, engine_index, a tool-call delta reached a call that was already complete, a tool-call delta arrived after the message finished, a tool-call delta arrived before the message started, terminal reasoning appeared after streamed content, a tool call changed its name while it streamed, a tool call was opened without a tool name, OpenAIChatToolCallChunk, serve/image_chat_hook.h, chat_image_tool_hidden, chat_image_tool, ptrdiff_t, any_of
-    anchors: OpenAIChatProtocolError, add_chat_image_attempts, published_index, engine_index
-    does: the streaming chat writer: the tool-call delta validation that answers with
-      OpenAIChatProtocolError instead of throwing (an exception leaving the SSE content
-      provider reaches a worker with no handler), the published-index bookkeeping, the hidden
-      image tool's attempts record, and the per-chunk picture outcome.
+    lines: 18
+    residue: add_chat_image_attempts, serve/image_chat_hook.h, chat_image_tool_hidden, engine_index, published_index, .hidden, ptrdiff_t, std::any_of, invalid OpenAI Chat tool-call delta state
+    anchors: add_chat_image_attempts, published_index, engine_index, chat_image_tool_hidden
+    does: the streaming chat writer: the published-index and engine-index bookkeeping, the hidden
+      image tool's attempts record, and the per-chunk picture outcome that puts the field on exactly
+      one closing chunk.
       bevis F->ours: raw numstat 128 added / 85 deleted, -w numstat 125 / 82; raw-line inversions 153, extra kopior 121, var-only-rader mot F 97
       bevis F->tag: raw numstat 68 added / 95 deleted, -w numstat 65 / 92; raw-line inversions 148, extra kopior 60
       matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 448 rader, var-only-rader (rader som inte finns i bas-blobben) 97, klustrade i 12 hunken; lines: 37 ar antalet rader i var blobb som bar nagon av de 17 residue-tokenen (det ar endast detta tal grinden raknar); residue-traffar bland vaara-only-raderna: 37 av 97 = 38%; 60 av vaara-only-raderna bar inget av residue-tokenen.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 85 lines, F->tag added 68 lines)
       matning (Task 6 diagnostik, pilot-serve-2): 3 kept av 9 hunks, 1 fel: C2039 hidden is not a member of infernix::serve::OpenAIChatStream::StreamedCall. Detta ar ingen tappad lane-hunk utan en API-drift: taggen tog bort faltat lane-samtalet laser. Det ar faltet som maste omankras, inte hunken.
+      matning (2026-12-30, port e24345dc6): raden mattedes mot token fran den older branchen
+        upstream-port-1211, inte fran lanet. Tokenen OpenAIChatProtocolError, content_started_,
+        OpenAIChatToolCallChunk och de sex "a tool-call delta ..."/"terminal reasoning ..."
+        -menstrangen har noll traffar i lanets blobb (image-lane-windows-2026.12.11), i basen
+        windows-2026.12.29 och i vaar HEAD, sa lines: 37 var ett tal ingen levererad fil kan na och
+        anchor-rapporten "OpenAIChatProtocolError MISSING" var sann for alla tre refs. Ny
+        tokenuppsattning ar lanets egna text. Uppmatning pa de nya tokenen: lanet 18 rader, var blobb
+        18, basen 1; jamforelse rad for rad visar att ingen lane-rader med nagon av tokenen saknas hos
+        oss. Var fil ar nu byte-identisk med lanets blobb 7e385fff2. Benen for image-attempts-faltet
+        (outcome-parametern i chunk/usage_chunk och de tre anropsstallerna) var tappade i porten och ar
+        aterstallda i e24345dc6; den gamla tokenuppsattningen mattede 11 rader fore, 13 efter.
 
     file: src/serve/openai_common.cpp
     category: fork-leg
