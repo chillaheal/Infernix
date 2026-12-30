@@ -206,6 +206,13 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       "the include area may not include models" for include/infernix/image/{job_helpers,job_types,
       text_tower}.h, en arkitekturfraga (LAYERS i checkern styr kalla "Source layering" i
       docs/maintainer/engine-architecture.md) som agaren tar stallning till; den ar inte rord har.
+      Matt hos grinden efter atgarden (c9c957f47, --upstream windows-2026.12.29, offline): de tva nya
+      ankarne ar INTE langre MISSING, sa grinden kraver nu att bade INFERNIX_TMP_DECODE_SHARE och
+      INFERNIX_TMP_IMAGE_PIN_STRICT finns i var blobb; de fyra gamla ankarne ovan ar kvar som MISSING av
+      samma skal som 2026-12-16. LANE_GATE laser filen som 4 rader med lan-token mot radens lines: 99 -
+      de 4 ar kommentarraderna som foljer med de aterinfogade switcharna (qwen4_exp tre, Dense8 en), och
+      2026-12-16-matningen sag 5 for den trunken da ocksa Q8_F16ACC_ADMIT och MACHINE_CALIBRATION fanns
+      med; dessa tva ar utelamnade har, sa 4 ar det forvantade vaerdet for denna trunk.
       direction: HISTORY_UNRESOLVED (F->ours removed 0 lines, F->tag added 287 lines)
 
     file: src/core/temporary_switches.h
