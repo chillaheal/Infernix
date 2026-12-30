@@ -823,6 +823,20 @@ const THINKING: FormSection = {
       more: true,
     },
     {
+      kind: "select",
+      flag: "--thinking-budget-policy",
+      label: "Thinking budget that cannot fit",
+      help: "How a request whose thinking budget cannot fit its output capacity is handled. strict (the default): it is rejected with HTTP 400. clamp: the budget is lowered to the largest one that fits, leaving room for the thinking close plus one token. ignore: it runs with no thinking budget, so the model's own thinking is unbounded.",
+      usage: "Leave it on strict while you debug a client that sends budgets the answer cannot carry. Use clamp when clients send budgets you do not control and an answer matters more than the exact budget; use ignore when you would rather let the model think its own length than have the budget cut.",
+      options: [
+        { value: "strict", label: "strict" },
+        { value: "clamp", label: "clamp" },
+        { value: "ignore", label: "ignore" },
+      ],
+      unsetLabel: "strict (default)",
+      more: true,
+    },
+    {
       kind: "switch",
       flag: "--no-thinking-answer-room",
       label: "Let thinking use the whole output limit",
@@ -1238,6 +1252,7 @@ const IMAGE: FormSection = {
       usage: "Raise it for a wall of pictures you want back later, 0 to keep everything; lower it to sweep the disk sooner.",
       placeholder: "14 (default)",
       min: 0,
+      max: 3650,
       step: 1,
     },
   ],

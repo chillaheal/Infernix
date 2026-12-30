@@ -449,6 +449,7 @@ const std::map<std::string, DefaultOf> kDefaults = {
     {"--vision-max-merged", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.vision_max_merged_tokens); }},
     {"--media-cache-mib", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.media_cache_bytes >> 20U); }},
     {"--media-live-mib", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.media_live_bytes >> 20U); }},
+    {"--image-retention-days", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.image_retention_days); }},
     {"--request-log-keep", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.request_log_rotation.keep); }},
     {"--log-stats-interval-ms", [](const serve::ServeOptions& s, const EngineOptions&) { return static_cast<double>(s.log_stats_interval_ms); }},
 };

@@ -92,6 +92,30 @@ Avlasta for hand fran diffen mot taggen, klassificerad mot F.
       direction: BOTH_SIDES_MODIFIED (F->ours removed 33 lines, F->tag added 452 lines)
 
 
+    file: apps/launcher/web/src/pages/configure/options.ts
+    category: fork-leg
+    hunks: 3
+    lines: 6
+    residue: --thinking-budget-policy, --image-artifact, --image-family, --image-text-processor, --image-prompt-enhancer-url, --image-retention-days
+    anchors: --thinking-budget-policy, --image-prompt-enhancer-url, --image-retention-days, --image-family
+    does: the Configure form's controls for the six options the base does not have: the thinking
+      budget policy select (strict/clamp/ignore) and the five image options.
+      bevis F->ours: raw numstat 81 added / 0 deleted; lane added these six controls in 3 hunks
+      bevis F->tag: raw numstat 70 added / 265 deleted, the base rewrote the file after F
+      matning (HEAD-blobb mot windows-2026.12.11-blobb): var blobb har 1624 rader, var-only-rader
+        (rader som inte finns i bas-blobben) 66, klustrade i 3 hunken; lines: 6 ar antalet rader i var
+        blobb som bar nagon av de 6 residue-tokenen (det ar endast detta tal grinden raknar).
+      matning (2026-12-30, port e24345dc6 + form-benen): den sjatte kontrollen
+        --thinking-budget-policy (kind: "select", options strict/clamp/ignore, unsetLabel "strict
+        (default)") tappades i porten och ar aterstald ord for ord fran lanets blobb (verifierad av
+        infernix_launcher_option_coverage_test, som nu gar igenom). De andra fem kontrollerna fanns
+        kvar. Filen hade ingen rad i manifest 1/2/3 forut, sa form-benen var osynlig for grinden; den
+        raden lades till har. Den matchande fixture-raden i tests/fixtures/launcher_option_limits.json
+        ("values": ["strict","clamp","ignore"]) och max: 3650 for --image-retention-days ar portens egna
+        filer (skapade av f7aab49ec, finns inte i lanet) och kraver ingen manifest-rad.
+      direction: FORK_ADDS (F->ours added 81 lines, 0 deleted; base rewrote the file after F)
+
+
     file: include/infernix/engine.h
     category: fork-leg
     hunks: 4
