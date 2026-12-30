@@ -537,11 +537,14 @@ int main() {
 
             const double merger_norm = std::sqrt(norm_sq(merger_row, 0, D));
             require(merger_norm > 0.0, "the dumped merger row for the probed slot is all zeros");
-            const double far =
+            // The name is far_rel, not far: `far` is a keyword macro of the Windows headers
+            // (windef.h defines it empty), and a trunk include reaches them from this TU on the
+            // 12.29 base, which turned the declaration into `const double = ...`.
+            const double far_rel =
                 std::sqrt(diff_sq_rows(imgin_got, row * D, merger_row, 0, D)) / merger_norm;
-            std::cout << "  probe img_in row " << row << " vs that slot's merger row: rel_fro=" << far
+            std::cout << "  probe img_in row " << row << " vs that slot's merger row: rel_fro=" << far_rel
                       << " (must exceed " << kDistinguishable << ")\n";
-            require(far > kDistinguishable,
+            require(far_rel > kDistinguishable,
                     "the probed reference slot is closer to the VLM merger row than to img_in: a vision "
                     "row left in the slot would not be caught");
 
