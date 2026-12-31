@@ -322,6 +322,60 @@ void test_cap_and_bad_arguments() {
           "and comes back as an error result the model can correct");
 }
 
+// The 4K case, measured in the field 2026-12-31: a client asked the chat tool for a 4096x4096 picture
+// while the lane was running, and the only witness afterwards was a succeeded attempt naming 1024x1024.
+// Two things have to hold for that to be answerable, and nothing here protected either one.
+//  1. A canvas above the contract's ceiling is refused with the ceiling in the message. The schema quotes
+//     the number to the model (chat_image_tool.cpp:82), so a call carrying one above it is a model that
+//     did not read it, and the round's job is to hand it the number back to correct against.
+//  2. The largest legal canvas is drawn AT that size. A snap on this side is the silent downgrade: the
+//     `size` of an attempt is the canvas the parser settled on (chat_image_tool.cpp:259), so a client
+//     comparing what it asked for with what the card reports sees the whole story only if the legal
+//     boundary is honoured. Every figure is read from the shipped family, as everywhere in this suite.
+void test_the_size_ceiling_is_refused_and_the_boundary_is_drawn() {
+    const infernix::image::FamilyConstants& constants = qwen_constants();
+    const std::uint32_t grid = image_latent_grid_px(constants.spatial_downscale);
+    // The largest canvas the gate accepts: within the range AND on the lattice it snaps to.
+    const std::uint32_t legal = (constants.maximum_dimension / grid) * grid;
+
+    const std::string over = std::to_string(legal + grid) + "x" + std::to_string(legal + grid);
+    GenerationRequest request;
+    FakeGenerator generator;
+    const ChatImageToolRound refused = run_chat_image_tool_round(
+        request,
+        image_call_outcome({std::string(R"({"prompt":"a","size":")") + over + R"("})"}),
+        kImageModel, constants, kUrlBase, 0, 0, observer_of(generator));
+    check(generator.calls == 0 && refused.executed == 0,
+          "a canvas above the contract's ceiling never reaches the pipeline");
+    // The refusal names the range it held the side to, in the contract's own figures, and not the figure
+    // it was given (openai_images.cpp:59-71): the code, both bounds, and the flag that lets the model retry.
+    const std::string refused_result = tool_result_text(request, 1);
+    check(refused_result.find("image_size_invalid") != std::string::npos &&
+              refused_result.find(std::to_string(constants.minimum_dimension)) != std::string::npos &&
+              refused_result.find(std::to_string(constants.maximum_dimension)) != std::string::npos &&
+              refused_result.find(over) == std::string::npos &&
+              request.messages.size() == 2U && request.messages[1].tool_result_is_error,
+          "and the model gets the code and the range to correct against, as an error it may retry");
+
+    // The canvas asked for is spelled with a leading zero, so the card cannot echo the argument: `size` on
+    // an attempt is the canonical canvas the parser settled on ("WxH", chat_image_tool.cpp:259), and a card
+    // that only remembered the argument would carry "02048".
+    const std::string asked = "0" + std::to_string(legal) + "x" + std::to_string(legal);
+    const std::string canonical = std::to_string(legal) + "x" + std::to_string(legal);
+    GenerationRequest legal_request;
+    FakeGenerator drawer;
+    const ChatImageToolRound drawn = run_chat_image_tool_round(
+        legal_request,
+        image_call_outcome({std::string(R"({"prompt":"a","size":")") + asked + R"("})"}),
+        kImageModel, constants, kUrlBase, 0, 0, observer_of(drawer));
+    check(drawn.executed == 1 && drawer.requests.size() == 1U &&
+              drawer.requests[0].width == legal && drawer.requests[0].height == legal,
+          "the largest legal canvas is drawn at exactly that size, not snapped down");
+    check(drawn.attempts.size() == 1U && drawn.attempts[0].outcome == "succeeded" &&
+              drawn.attempts[0].size == canonical,
+          "and the card the client reads carries the canvas that ran, not the spelling it was asked in");
+}
+
 void test_pipeline_failure_becomes_a_tool_result() {
     // The three ways a draw can fail after the model asked for it: this size does not fit now,
     // another picture is already on the device, the job fell over. None is the model's mistake and
@@ -1431,6 +1485,7 @@ int main() {
     test_single_round();
     test_prompt_enhance_passes_through();
     test_cap_and_bad_arguments();
+    test_the_size_ceiling_is_refused_and_the_boundary_is_drawn();
     test_pipeline_failure_becomes_a_tool_result();
     test_attempts_are_reported();
     test_url_suffix();
