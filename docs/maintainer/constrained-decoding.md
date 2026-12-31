@@ -228,6 +228,21 @@ it does not infer semantics by treating every control token as an ordinary strin
 
 ### 3.4 Compile sharing and memory
 
+The fixed Qwen and Muse XML tool formats each build their common grammar rules once. Each schema
+receives its own copy of those rules before resolving references or adding properties. A custom
+format, spacing or exclusion set builds its own rules. When combining tool grammars with a shared
+built-in rule, import only rules reachable from each root, including lookahead and repetition.
+
+Qwen also remembers successful validation of a strict parameter schema by exact grammar input in
+the bounded validation cache. A different tool set can reuse that check. Errors still refer to the
+current declaration, and relaxed schemas used for matching never substitute for validation.
+
+Qwen and Muse can reuse parameter grammars across changes in the set of strict tools. The key
+distinguishes the XML format and exact schema input. Only successful conversions enter this
+per-compiler FIFO (64 bodies or an estimated 4 MiB including keys, whichever comes first).
+Assemblers read those grammars without sharing mutable
+matcher state. A failed conversion still reports the current declaration.
+
 Each Frontend holds a compiler/cache bound to its vocabulary. A CompiledGrammar is immutable and the
 OutputSession holds a shared reference.
 
@@ -241,6 +256,27 @@ compiles no session grammar (section 4.3): its values grammar compiles at the fi
 strict tools and a JSON answer's grammar beside its calls at the first request of that schema; a
 request with neither compiles nothing. The ordinary tokenizer keeps its initialization.
 
+On the first tool request, Qwen's call framing table takes the token order from the compiler's
+raw vocabulary index. It merges back any stop IDs with nonempty spellings and excludes the tool
+opener. A prefix lookup must cover every other token with those initial bytes, including tokens
+with identical spellings.
+
+Within one turn grammar, tools with byte-identical strict parameter schemas can share a compiled
+argument rule. Qwen validates each distinct complete schema in declaration order, then shares the
+value matcher by its relaxed schema. Required fields still belong to each tool. Muse Glimmer also
+shares one parameter rule across all non-strict invocations. Mistral 5 Nano additionally requires
+identical ordered lists of permitted argument names for both strict and non-strict sharing
+(including an empty list for unrestricted names). Strict and non-strict rules stay separate.
+Qwen and Muse also share the raw text rule across different argument schemas within the same
+grammar. It accepts Unicode text up to the format's parameter delimiter. Patterns and restricted
+strings keep their own constraints. Each branch keeps its own name and each invocation starts
+with its own argument state, including parallel calls and calls with open names.
+
+When compiling a large token mask, XGrammar can prove a token fits by following byte ranges
+within one rule and into directly referenced rules. This is useful for free strings after
+a partial closing delimiter. Ambiguous paths that the table cannot follow still go through
+the normal parser. No token is rejected on the strength of a table miss.
+
 The cache key combines the constraint kind and source, the compile options and the model's output
 framing. Different starting content phases can produce different framings; a continuation's concrete
 content prefix only advances a new matcher and is not part of the compiled grammar's identity.
@@ -252,8 +288,9 @@ compile options.
 
 One thread-safe compile cache from the library is reused. Concurrent cold compiles of the same key share
 one build; the cache lock does not cover the whole compile of different keys. Each model runs at most
-two cold compiles at once, single-threaded inside: on the compiler's two workers (deferred) or on a
-submit thread (a continuation); cache hits take no cold slot. GBNF, JSON object, JSON Schema and regex
+two cold compiles at once, on the compiler's workers (deferred) or on a submit thread (a continuation).
+Each compile uses one quarter of the hardware threads, clamped to one through eight, for its token
+masks. Cache hits take no cold slot. GBNF, JSON object, JSON Schema and regex
 key on kind, source text and model framing; choice uses the normalized literal set. On a deferred miss
 validation, conversion and framing run on the submit thread and only the vocabulary compilation on the
 worker; on a synchronous miss they all happen inside the same bounded build. A hit does not parse or
@@ -262,6 +299,12 @@ without building). The library's in-flight entry exists only once a worker start
 compiler also keeps each deferred compile's key from the moment it is queued until the cache holds the
 result: a request in that window shares the compile instead of building the key again and reporting a
 build of its own. Continuation bytes only initialize the matcher.
+
+For strict Qwen and Muse tools the grammar cache can ignore string titles and descriptions
+on explicitly typed parameter objects and their immediate typed property schemas. It preserves
+property names, order, literal values and error locations. Schemas containing dollar signs or
+escapes retain their original keys so that a reference target cannot disappear. Prompt rendering
+uses the full declarations.
 
 The default compile-cache budget is 256 MiB, the Engine startup option `grammar_cache_bytes`. It bounds
 the compiled results the cache keeps; objects still used by requests outlive eviction, so it is not a
@@ -449,7 +492,9 @@ answer), free text (any token with bytes, or the turn's end; the
 calls, which its own compiled grammar reads (`compile_tool_answer`; the companion holds its matcher, and
 the `<tool_call>` token opens the calls only as the output's first token, while in the answer's strings
 it is the answer's bytes). Masks outside the calls are copies of bitsets built once per vocabulary
-(`ToolMasks`, through `GrammarCompiler::derived`). Until 2026-12-04 a session grammar (free text or the
+(`ToolMasks`, through `GrammarCompiler::derived`). The optional vocabulary warm-up builds the
+base text and name masks. Reasoning variants reuse them and add the applicable close and separator
+rules when first requested. Until 2026-12-04 a session grammar (free text or the
 JSON answer, and the calls as any tokens) read the output beside the companion: its matcher's mask cost
 most of each position's time and gave the same masks (RE-01's survey: 340,514 states, and its replays).
 In the calls the companion reads the tokens as the output decoder reads them: the canonical call framing with the decoder's own reader (`CallFraming`,
@@ -465,7 +510,9 @@ decoder then refused in the committed call (RE-01 stages 2 and 3).
 
 A raw value whose schema bounds its length alone (`minLength`, `maxLength`, null beside them allowed) is
 counted: the companion follows the value to its terminator and allows the tokens that leave a value within
-the bounds possible (`models/bounded_text.h`, one table per vocabulary; far from the bounds a comparison).
+the bounds possible (`models/bounded_text.h`). For each terminator the vocabulary table groups plain tokens
+by character count and combines the masks from longer lengths down to shorter ones. Away from the bounds
+a comparison suffices.
 Nothing compiles for it, and the grammars below take it for free text. Until 2026-12-25 it was a grammar
 too, one rule for each length and each part of the terminator: 142 s of compile at 1,000 characters, and a
 refusal above 5,000. Muse Glimmer counts such values in its calls' companion in the same way.
@@ -492,10 +539,13 @@ once per schema: `GrammarCompiler::checked`). A tool request with neither compil
 only when a strict value or the answer begins was considered (2026-12-04) and not built: a wait in the
 middle of decode would hold the whole round's batch, and no recorded agentic request had strict tools.
 
-How each vocabulary token reads from each framing state comes from a table built on first use and shared
-by every request (`CallFramingTable`, through `GrammarCompiler::derived`), which also lists the tokens
+How each vocabulary token reads from each framing state comes from a table built on the optional
+vocabulary warm-up thread or on first use, whichever comes first. The shared `CallFramingTable`
+(obtained through `GrammarCompiler::derived`) also lists the tokens
 that leave a value; a finite name set (function names, a strict call's next names, a declared call's
-names not given) is read through an index of the byte-sorted vocabulary. A mask reads live only the
+names not given) is read through an index of the byte-sorted vocabulary. At a UTF-8 character boundary
+the table lists invalid tokens. Within a character it lists the valid tokens, which must start with a
+continuation byte. A mask reads live only the
 tokens whose reading depends on a decision: the table assumes each decision taken whose refusal the
 framing reads as invalid anyway (every one but a declared call's deferred line), so a token the framing
 refuses after it, such as `</div>` where `</function>` may come, is refused without a live read; the

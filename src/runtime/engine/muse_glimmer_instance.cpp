@@ -37,20 +37,17 @@ constexpr std::uint32_t kLosslessChunk = 256; // a call's exact attention over a
 constexpr std::uint32_t kScoreRows    = 64;
 // What the kernels' images take as they load, beyond the pages planned_start_device_bytes counts.
 constexpr std::uint64_t kKernelAllowance = 16ULL << 20, kLosslessKernelAllowance = 64ULL << 20;
-// A captured graph's executable: an estimate until the start measures them (MemorySummary names both).
-// A start with one graph measured 4 MiB with 8-bit weights, one with fourteen 10.
-constexpr std::uint64_t kGraphAllowance = 3ULL << 20, kFirstGraphExtra = 1ULL << 20;
 
 void refuse(bool condition, const char* what) {
     if (condition) { throw std::invalid_argument(std::string("Muse Glimmer 1.5: ") + what); }
 }
 
 // The fast paths: with the NVFP4 weights the attention projections' and the head's, of every call, and the MLP's of replies; two of prompt calls over an INT8
-// history, which need one; and where one of the last three or, with 8-bit weights, --a8-activations runs, free-cache-resume (2026-12-23, ahead of its gate; a next turn's first token 47 -> 18 ms): a cached reply then
-// holds the bits of decoding, not those of a prompt that repeats it.
+// history, which need one; where one of the last three or, with 8-bit weights, --a8-activations runs, free-cache-resume (2026-12-23, ahead of its gate; a next turn's first token 47 -> 18 ms): a cached reply then
+// holds the bits of decoding, not those of a prompt that repeats it; and, with the NVFP4 weights, prompt-headers, the reply's header in the prompt's last call (2026-12-30).
 constexpr std::array kPaths{FastPath::AttentionA4Residual, FastPath::HeadA4Residual3, FastPath::ReplyMlpA4Residual, FastPath::ReplyMlpBf16, FastPath::PromptInt8Scores,
                             FastPath::PromptPv8,
-                            FastPath::FreeCacheResume};
+                            FastPath::FreeCacheResume, FastPath::PromptHeaders};
 bool runs(FastPath path, const EngineOptions& o, bool eight_bit);
 // ProgramSpec::mlp_terms and reply_terms.
 std::uint32_t prompt_terms(const EngineOptions& o, bool eight_bit) {
@@ -71,14 +68,16 @@ bool applies(FastPath path, const EngineOptions& o, bool eight_bit) {
     // --a8-activations and --a16-activations set the MLP's inputs in replies too.
     if (path == FastPath::ReplyMlpA4Residual) { return !eight_bit && !o.lossless && o.purpose == EnginePurpose::Generation && prompt_terms(o, eight_bit) == 0; }
     if (path == FastPath::ReplyMlpBf16) { return !eight_bit && !o.lossless && o.purpose == EnginePurpose::Generation; }
+    if (path == FastPath::PromptHeaders) { return !o.lossless && o.purpose == EnginePurpose::Generation; }
     const bool terms = path == FastPath::AttentionA4Residual || path == FastPath::HeadA4Residual3; // of 4-bit weights
     return !o.lossless && (terms ? !eight_bit : o.kv_cache == KvCacheStorage::Int8Group64);
 }
 bool listed(const std::vector<FastPath>& paths, FastPath path) { return std::ranges::find(paths, path) != paths.end(); }
 
-// A path runs on the default route and where --fast-path names it; reply-mlp-bf16 by itself only under --a16-activations.
+// A path runs on the default route and where --fast-path names it; reply-mlp-bf16 by itself only under --a16-activations, prompt-headers only with the NVFP4 weights.
 bool runs(FastPath path, const EngineOptions& o, bool eight_bit) {
-    const bool by_itself = path != FastPath::ReplyMlpBf16 || o.expert_a16_activations; // beside other prompts it is a choice: no closer, 11 % more power (27 December 2026)
+    // reply-mlp-bf16 beside other prompts is a choice: no closer, 11 % more power (27 December 2026). So is prompt-headers with 8-bit weights: it missed a limit of its quality rule (30 December).
+    const bool by_itself = path == FastPath::PromptHeaders ? !eight_bit : path != FastPath::ReplyMlpBf16 || o.expert_a16_activations;
     return applies(path, o, eight_bit) && (listed(o.fast_path_candidates, path) || (by_itself && o.fast_paths && !listed(o.fast_path_exclusions, path)));
 }
 // The cache keeps replies on every route: everywhere else a token has the same bits in a prompt and in a reply.
@@ -179,9 +178,11 @@ EngineOptions normalize_muse_glimmer_options(EngineOptions o, bool bundled, bool
         for (const FastPath path : *paths) {
             refuse(std::ranges::find(kPaths, path) == kPaths.end(),
                    "its fast paths are attention-a4-residual, head-a4-residual-3, reply-mlp-a4-residual, reply-mlp-bf16 and, with --kv-dtype int8, "
-                   "prompt-int8-scores and prompt-pv8, and free-cache-resume");
+                   "prompt-int8-scores and prompt-pv8, and free-cache-resume and prompt-headers");
             refuse(eight_bit && (path == FastPath::AttentionA4Residual || path == FastPath::HeadA4Residual3 || path == FastPath::ReplyMlpA4Residual || path == FastPath::ReplyMlpBf16),
                    "attention-a4-residual, head-a4-residual-3, reply-mlp-a4-residual and reply-mlp-bf16 are for the NVFP4 weights; this artifact's are 8-bit");
+            refuse(eight_bit && path == FastPath::PromptHeaders && paths == &o.fast_path_exclusions,
+                   "--no-fast-path prompt-headers is a choice only with the NVFP4 weights: with 8-bit weights the path runs only where --fast-path names it");
             refuse(path == FastPath::ReplyMlpBf16 && paths == &o.fast_path_exclusions && !o.expert_a16_activations,
                    "--no-fast-path reply-mlp-bf16 is a choice only with --a16-activations: elsewhere the path runs only where --fast-path names it");
             refuse(path == FastPath::ReplyMlpA4Residual && (o.a8_activations || o.expert_a16_activations),
@@ -400,6 +401,7 @@ ConstructedMuseGlimmer construct_muse_glimmer(const EngineOptions& requested, De
                          .copies     = options.speculative.ngram_draft_tokens,
                          .copy_match = options.speculative.ngram_min_match,
                          .score_rows = scoring ? kScoreRows : 0,
+                         .header     = runs(FastPath::PromptHeaders, options, eight_bit) ? models::muse_glimmer::kMostReplyHeader : 0,
                          .terms = runs(FastPath::AttentionA4Residual, options, eight_bit),
                          .head_terms = runs(FastPath::HeadA4Residual3, options, eight_bit),
                          .int8_scores  = runs(FastPath::PromptInt8Scores, options, eight_bit),
@@ -424,7 +426,7 @@ ConstructedMuseGlimmer construct_muse_glimmer(const EngineOptions& requested, De
         return drafted ? DFlash2Drafter::device_bytes(spec.context, spec.lanes, spec.chunk, call_widths(spec).back(), options.head_screens, spec.trees()) : 0;
     };
     const auto graph_bytes = [&](const ProgramSpec& spec) -> std::uint64_t {
-        return graphs ? kFirstGraphExtra + kGraphAllowance * graph_count(spec) * gpu_steps::graph_memory_share() : 0;
+        return graphs ? models::muse_glimmer::graph_bytes(spec, gpu_steps::graph_memory_share()) : 0; // an estimate until the start measures them (MemorySummary names both)
     };
     // Everything beside the weights with the smallest pool.
     const auto floor_bytes = [&](const ProgramSpec& spec) -> std::uint64_t {
@@ -568,6 +570,7 @@ ConstructedMuseGlimmer construct_muse_glimmer(const EngineOptions& requested, De
     load.prefill_signature = spec.lossless ? "muse-lossless-1" : eight_bit ? "muse-q8-g128-1" : spec.terms ? "muse-a4-terms-3" : "muse-a16-invariant";
     if (spec.int8_scores) { load.prefill_signature += "+int8-scores"; }
     if (spec.pv8) { load.prefill_signature += "+pv8"; }
+    if (spec.header != 0) { load.prefill_signature += "+headers"; }
     if (spec.a8) { load.prefill_signature += "+a8"; }
     if (spec.mlp_terms != 0) { load.prefill_signature += spec.mlp_terms == 2 ? "+mlp-a4r2" : "+a4r3"; }
     if (spec.bf16_replies) { load.prefill_signature += spec.reply_terms == 3 ? "+replies-bf16-a4r3" : "+replies-bf16"; }

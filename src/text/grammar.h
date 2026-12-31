@@ -240,6 +240,8 @@ public:
                                                             Compile mode = Compile::Now);
     // Each token's bytes (empty for special and invalid ids), shared with companions.
     [[nodiscard]] const std::shared_ptr<const std::vector<std::string>>& vocabulary() const noexcept;
+    // All ids with nonempty bytes, including any spelled stop tokens, in lexicographic byte order.
+    [[nodiscard]] std::vector<std::int32_t> tokens_by_spelling() const;
     // The tokens that end the output where a grammar may end.
     [[nodiscard]] const std::vector<std::int32_t>& eos() const noexcept;
     // Data a companion derives from the vocabulary, one per `key`: `make` builds it on first use, and every later
@@ -253,6 +255,9 @@ public:
     // `check` runs unless it already passed for `key`; it throws the request's error. The passed keys are kept up to
     // a bounded size, the oldest forgotten first (a forgotten key is checked again).
     void checked(std::string_view key, const std::function<void()>& check);
+    // Reuse a successful parameter grammar before composition with other tools.
+    // The key includes the format and every input affecting its language.
+    [[nodiscard]] xgrammar::Grammar tool_body(std::string key, const std::function<xgrammar::Grammar()>& make);
 
 private:
     [[nodiscard]] std::shared_ptr<const void>

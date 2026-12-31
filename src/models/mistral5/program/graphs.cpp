@@ -124,6 +124,59 @@ void Program::start_graphs(VramBudgetSource& vram, std::uint64_t allowance) {
             exec.upload(stream);
         }
     }
+    const auto capture_prompt = [&](int width, bool prompt, bool tap = false) {
+        // page_call supplies fixed-address positions, slots and table rows.
+        // Embedding and draft history stay outside, as for eager replay.
+        const auto slots = plan_.append.bind(backing_).slice(0, 0, width);
+        const SparseMqaCall close{
+            .batch = {.block_tables = table, .table_rows = plan_.rows.bind(backing_).slice(0, 0, 1),
+                      .positions = plan_.locations.bind(backing_).slice(0, 0, width),
+                      .batch = 1, .width = width, .context_bound = std::min(2048, plan_.context)},
+            .index_tables = table, .index_slots = slots, .blocked_slots = slots, .max_context = plan_.context,
+            .every_key = plan_.every_key.bind(backing_)};
+        DecodeGraphDefinition definition;
+        definition.capture(stream, [&] {
+            std::array<GdpState, 32> sequence;
+            const auto recurrent = prompt_state(0, sequence);
+            std::array<GdpState, 32> tail;
+            std::array<TrunkCall::Segment, 2> pair;
+            auto sparse = close;
+            if (tap) {
+                const int lead = width - 1;
+                const auto segment = [&](int at, int columns) {
+                    auto part = close;
+                    part.batch.width = columns;
+                    part.batch.positions = close.batch.positions.slice(0, at, columns);
+                    part.index_slots = part.blocked_slots = slots.slice(0, at, columns);
+                    return part;
+                };
+                pair[0] = {.first = 0, .columns = lead, .recurrent = recurrent, .sparse = segment(0, lead)};
+                pair[1] = {.first = lead, .columns = 1, .recurrent = tail_views(recurrent, tail),
+                           .sparse = segment(lead, 1), .initial = recurrent};
+                sparse = pair[0].sparse;
+                sparse.batch.width = width;
+            }
+            forward_body(sparse, recurrent, false, true, 0, prompt_rows(PromptRows::Embeddings, width), {},
+                         false, prompt, false, std::span(pair).first(tap ? 2 : 0), false, false, false);
+        });
+        auto& exec = graphs_.emplace_back();
+        exec.instantiate(definition);
+        exec.upload(stream);
+    };
+    if (plan_.captures_close()) {
+        if (captures_taps()) {
+            for (int width = kFirstTapGraph; width <= kLastTapGraph; ++width) {
+                capture_prompt(width, true, true);
+            }
+        }
+        if (prompt_graphs(plan_.context, plan_.chunk)) {
+            for (int width = kFirstPromptGraph; width <= kLastPromptGraph; ++width) {
+                capture_prompt(width, true);
+            }
+            capture_prompt(1, true);
+        }
+        capture_prompt(2, false);
+    }
     CUDA_CHECK(cudaStreamSynchronize(stream));
     const auto memory = graph_memory(before, vram.query(), true);
     if (memory.spilled) { throw GraphMemoryExhausted("Mistral 5 CUDA graphs spilled to system memory"); }

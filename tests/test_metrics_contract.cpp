@@ -9,6 +9,7 @@
 #include <cmath>
 #include <chrono>
 #include <iostream>
+#include <fstream>
 #include <memory>
 #include <new>
 #include <span>
@@ -146,10 +147,10 @@ int metrics_outcomes_and_rates() {
             return report;
         };
         const auto rates = [&history] {
-            double decode = -1.0, prefill = -1.0;
-            const bool valid = history.rates(decode, prefill);
-            return std::tuple{valid, decode, prefill};
+            const auto measured = history.rates();
+            return measured ? std::tuple{true, measured->decode, measured->prefill} : std::tuple{false, -1.0, -1.0};
         };
+        failures += check(!history.rates(), "no rates before an interval");
         failures += check(publish_throughput_rates(history, interval(50, 100, 1)), "an active interval logs");
         failures += check(rates() == std::tuple{true, 10.0, 20.0}, "active interval rates");
         failures += check(!publish_throughput_rates(history, interval(0, 0, 0)), "an idle interval logs nothing");
@@ -160,6 +161,17 @@ int metrics_outcomes_and_rates() {
         empty.interval_seconds = 0.0;
         (void)publish_throughput_rates(history, empty);
         failures += check(rates() == std::tuple{true, 0.0, 0.0}, "an invalid interval publishes nothing");
+        // The decode rate alone, over the rounds' own time: 50 tokens in 2 of the interval's 5 seconds, the rest prompts.
+        ThroughputReport mixed                 = interval(50, 100, 1);
+        mixed.previous.execution.decode.total_ns = 7'000'000'000;
+        mixed.current.execution.decode.total_ns  = 9'000'000'000;
+        (void)publish_throughput_rates(history, mixed);
+        failures += check(rates() == std::tuple{true, 10.0, 20.0} && history.rates()->decode_only == 25.0, "the decode rate over decode time");
+        ThroughputReport reading = mixed; // prompts alone
+        reading.committed_decode_tokens          = 0;
+        reading.current.execution.decode.total_ns = reading.previous.execution.decode.total_ns;
+        (void)publish_throughput_rates(history, reading);
+        failures += check(history.rates() && !history.rates()->decode_only, "an interval without a decode round has no decode rate");
     }
     {
         using Clock = std::chrono::steady_clock;
@@ -381,21 +393,40 @@ int main() {
         // What infernix-eval keeps predictions by: a changed ceiling is another server, a changed port is not.
         ServeOptions options;
         options.max_thinking_budget = 512;
-        const auto settings         = [](const ServeOptions& o, std::string adapter = {}) {
-            return serving_settings_json(o, std::array<ServingFile, 1>{{{"lora", std::move(adapter)}}});
-        };
+        const auto settings = serving_settings_json;
         const std::string first     = settings(options);
         ServeOptions moved          = options;
         moved.port                  = options.port + 1;
         ServeOptions raised         = options;
         raised.max_thinking_budget  = 2048;
-        failures += check(settings(moved) == first && settings(raised) != first &&
-                              settings(options, "a.safetensors;size=1;mtime=2") != settings(options, "a.safetensors;size=1;mtime=3"),
-                          "serving settings: the ceiling and a replaced adapter tell servers apart, the port does not");
+        failures += check(settings(moved) == first && settings(raised) != first, "serving identity includes the ceiling and excludes the port");
+        const auto dir = std::filesystem::temp_directory_path() /
+                         ("infernix-metrics-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directory(dir);
+        for (auto member : {&ServeOptions::lora_path, &ServeOptions::dynamic_lora_path, &ServeOptions::loop_adapter_path}) {
+            const bool loop = member == &ServeOptions::loop_adapter_path;
+            const auto weights = dir / (loop ? "ckpt_1.safetensors" : "adapter_model.safetensors");
+            const auto config = dir / (loop ? "ckpt_1.json" : "adapter_config.json");
+            std::ofstream(weights) << "weights";
+            std::ofstream(config) << R"({"a":1,"b":2})";
+            ServeOptions bound = options;
+            bound.*member = dir;
+            const auto before = settings(bound);
+            bound.*member = weights;
+            failures += check(!before.empty() && before != first && settings(bound) == before, "adapter identity depends on path form");
+            const auto stamp = std::filesystem::last_write_time(config);
+            std::ofstream(config) << R"({"a":2,"b":1})";
+            std::filesystem::last_write_time(config, stamp);
+            failures += check(!settings(bound).empty() && settings(bound) != before, "changed adapter config reused identity");
+            std::filesystem::remove(config);
+            failures += check(settings(bound).empty(), "missing adapter config published a reusable identity");
+            std::filesystem::remove(weights);
+        }
+        std::filesystem::remove(dir);
         MetricsJsonSnapshot served = snapshot;
         served.serving             = first;
         const Json serving         = Json::parse(render_metrics_json(served))["engine"]["serving"];
-        failures += check(serving["version"] == 1 && serving["max_thinking_budget"] == 512 &&
+        failures += check(serving["version"] == 2 && serving["max_thinking_budget"] == 512 &&
                               serving["enable_thinking"].is_null() && serving["sampling"]["seed"].is_null() &&
                               serving["files"]["lora"].is_null() &&
                               serving["reasoning_loop"] == "off" && !serving.contains("port"),
@@ -557,7 +588,7 @@ int main() {
     history.done(context, outcome);
     history.failure(context, true);
     history.failure(context, false);
-    history.set_rates(12.5, 3400.0);
+    history.set_rates({.decode = 12.5, .prefill = 3400.0, .decode_only = 40.0});
     const auto rows = history.rows();
     failures += check(rows.size() == 3, "history keeps terminal rows");
     failures += check(rows[0].finish == "stop_token" && rows[1].finish == "cancelled" &&
@@ -565,9 +596,8 @@ int main() {
                       "history classifies terminal outcomes");
     failures += check(rows[0].label == "launcher-7" && rows[1].label == "launcher-7",
                       "completed and failed rows keep the label");
-    double decode  = 0.0;
-    double prefill = 0.0;
-    failures += check(history.rates(decode, prefill) && decode == 12.5 && prefill == 3400.0,
+    const auto measured = history.rates();
+    failures += check(measured && measured->decode == 12.5 && measured->prefill == 3400.0 && measured->decode_only == 40.0,
                       "history carries the measured rates");
 
     // session_stats: the console panel's aggregates as numbers (what the launcher's dashboard

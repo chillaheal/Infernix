@@ -23,6 +23,11 @@ cache forgets it.
 JSON adaptations preserve literal data in cache keys, reject unsupported unions, resolve local
 JSON Pointers and carry typed errors with schema locations. String grammars constrain decoded
 Unicode values before JSON encoding; property-name exclusion also covers escaped spellings.
+For broad token masks the compiler follows a bounded table of byte edges, including direct rule
+entries. A complete path proves acceptance. An absent path only means the normal parser must
+decide. The table never follows returns, bounded repeats or lazy rules, and stays off for
+character budgets. Its storage is local to the compiler worker.
+
 String intersections combine patterns, Unicode length and tool-delimiter exclusion in one automaton.
 Pure JSON length bounds use counted repetitions of JSON-encoded Unicode scalars, with both quotes in
 the string rule (NInfer `0a8530d44`). Any terminal repetition body whose byte DFA has prefix-free
@@ -50,6 +55,11 @@ is read by its own decoder and grammar companion.
 `JSONFormat::kAtemXML` (`cpp/converter_ext/atem.cc`) is Infernix's own: Muse Glimmer's `<atem:parameter name="K">V</atem:parameter>`
 lines, through the same canonical route as Qwen's, with the attribute's escaping for keys and a raw string that ends at the
 first `</atem:parameter>`.
+
+Within one tool grammar, SubGrammarAdder can reuse the converter's built-in raw string rule.
+Each frontend passes the same format and exclusions for all its tools. The reference is
+local to that builder. The optimizer removes duplicate unreachable rules before generating
+token masks and computes lookahead from the combined grammar.
 
 The CPU dependency closure includes Lark and all format converters referenced by the shared
 factories. `cpp/testing.cc` also supplies token-formatting diagnostics used by the matcher and

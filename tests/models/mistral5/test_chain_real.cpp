@@ -12,9 +12,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <map>
 #include <vector>
 
 namespace {
@@ -464,6 +467,82 @@ void concurrent_chain(EngineOptions options, KvCacheStorage storage, unsigned de
     concurrent_chain(chain);
 }
 
+// The last thinking token and its forced close can share a forward call.
+void control_pairs(const char* path) {
+    EngineOptions options;
+    options.artifact_path = path;
+    options.max_context = 4096;
+    options.max_concurrency = 1;
+    options.expert_state_off = true;
+    options.kv_cache = KvCacheStorage::Int8Group64;
+    options.kv_capacity = KvCapacityPolicy::automatic();
+    options.context_cache.enabled = false;
+    PromptInput input;
+    input.messages.push_back({.role = ChatRole::User, .parts = {{.text = "Explain why tides occur in three sentences."}}});
+    input.options.reasoning_effort = ReasoningEffort::Low;
+    std::array<std::vector<TokenId>, 4> expected;
+    for (bool automatic : {false, true}) {
+        options.speculative.backend_auto = options.speculative.draft_tokens_auto = automatic;
+        Engine engine = infernix::test::start_engine(options);
+        if (automatic) { check(engine.options().speculative.backend == SpeculativeBackend::Mtp, "expected automatic MTP"); }
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            // With budget two, the last thinking token and the close
+            // finish at 2048 or 2049. The second call also crosses a page.
+            auto prompt = input;
+            if (i >= 2) {
+                const auto goal = 2045 + (i - 2);
+                const auto length = engine.prepare(input).token_ids().size();
+                check(length < goal, "unexpected length of control prompt");
+                auto& text = prompt.messages.front().parts.front().text;
+                for (std::size_t j = length; j < goal; ++j) { text += " blue"; }
+            }
+            auto prepared = engine.prepare(prompt);
+            if (i >= 2) { check(prepared.token_ids().size() == 2045 + (i - 2), "control prompt missed boundary"); }
+            RequestOptions request;
+            auto& e = request.execution;
+            e.requested_output_tokens = 64;
+            e.thinking.budget = i == 1 ? 5 : 2;
+            e.sampling.temperature = i == 1 ? 0.7F : 0.0F;
+            e.sampling.top_k = 20;
+            e.sampling.seed = 73;
+            e.sampling.frequency_penalty = i == 1 ? 0.2F : 0.0F;
+            auto result = engine.generate(std::move(prepared), request);
+            check(result.thinking.injected_tokens == 1 && result.generated_token_ids.size() > 12, "expected a close and reply");
+            if (automatic) { check(result.generated_token_ids == expected[i], "MTP changed the reply after the control"); }
+            else { expected[i] = std::move(result.generated_token_ids); }
+        }
+    }
+    // Hold speculation and prefix publication fixed while testing
+    // graph replay. The control comparison above runs without a cache.
+    options.context_cache.enabled = true;
+    options.context_cache.host_capacity_bytes = 1ULL << 30;
+    options.speculative.backend_auto = options.speculative.draft_tokens_auto = true;
+    for (const auto lanes : {1U, 2U}) {
+        options.max_concurrency = lanes;
+        std::map<int, std::vector<TokenId>> short_replies;
+        for (const bool graphs : {false, true}) {
+            options.use_cuda_graph = graphs;
+            Engine engine = infernix::test::start_engine(options);
+            check(engine.options().speculative.backend == SpeculativeBackend::Mtp, "short prompt requires MTP");
+            // Eager and captured prompt suffixes must lead to the same
+            // reply, including at the transitions between dispatches.
+            for (int width : {41, 40, 32, 25, 24, 20, 19, 16, 8, 7, 1}) {
+                auto ids = engine.tokenize_text("A walk in the woods at dawn can be an opportunity to find wildlife. "
+                                                "Write a short guide to birdwatching and describe two suitable binoculars. "
+                                                "Include some advice about picking the best weather, location and time of year.");
+                check(ids.size() >= 41, "short prompt fixture");
+                ids.resize(width);
+                RequestOptions request;
+                request.execution.requested_output_tokens = 16;
+                request.execution.sampling.temperature = 0.0F;
+                auto result = engine.generate(engine.prepare_tokens(std::move(ids)), request);
+                if (graphs) { check(result.generated_token_ids == short_replies.at(width), "short prompt graph reply"); }
+                else { short_replies.emplace(width, std::move(result.generated_token_ids)); }
+            }
+        }
+    }
+}
+
 // Rows of one round with different depths, grammar rows that draft, and
 // copies from the history. Every reply is the plain route's.
 void draft_rows(const char* path) {
@@ -718,52 +797,155 @@ void draft_rows(const char* path) {
     }
     models::mistral5::testing::set_always_trees(false);
     std::puts("PASS trees of copies and MTP drafts");
+}
 
-    // Four short prompts end in one call. Every logit of their first three
-    // draws is the one each gets alone.
-    {
-        EngineOptions grouped;
-        grouped.artifact_path = path;
-        grouped.max_context = 512;
-        grouped.max_concurrency = 4;
-        grouped.expert_state_off = true;
-        grouped.kv_cache = KvCacheStorage::Int8Group64;
-        grouped.kv_capacity = KvCapacityPolicy::automatic();
-        grouped.context_cache.enabled = false;
-        grouped.fast_path_candidates = {FastPath::PrefillGroups};
-        grouped.speculative.backend = SpeculativeBackend::Mtp;
-        grouped.speculative.draft_tokens = 3;
-        Engine engine = infernix::test::start_engine(grouped);
-        const auto words = engine.tokenize_text("Paris is the capital of France. The capital of Italy is Rome. ");
-        std::vector<std::vector<TokenId>> prompts;
-        for (const int n : {9, 1, 40, 23}) {
-            std::vector<TokenId> ids;
-            for (int j = 0; j < n; ++j) { ids.push_back(words[(j + 3 * n) % words.size()]); }
-            prompts.push_back(std::move(ids));
-        }
-        auto forced = raw;
+// One cold chat, then branches after the system prompt and after the tools.
+// The first branch reads the idle slot's image, the second the original lane's.
+void grouped_boundaries(const char* path, bool mtp) {
+    EngineOptions o;
+    o.artifact_path = path;
+    o.max_context = o.prefill_chunk = 8192;
+    o.max_concurrency = 2;
+    o.expert_state_off = true;
+    o.kv_cache = KvCacheStorage::Int8Group64;
+    o.kv_capacity = KvCapacityPolicy::automatic();
+    o.context_cache.enabled = true;
+    o.context_cache.host_capacity_bytes = 1024ULL << 20;
+    if (mtp) {
+        o.speculative.backend = SpeculativeBackend::Mtp;
+        o.speculative.draft_tokens = 3;
+    }
+    std::string system, description;
+    for (int i = 0; i < 320; ++i) {
+        system += " Read each file before making changes.";
+        description += " Return the contents of a file.";
+    }
+    const auto replay = [&](bool group) {
+        o.prefill_groups = group;
+        auto engine = infernix::test::start_engine(o);
+        const auto words = engine.tokenize_text("Paris is the capital of France.");
+        RequestOptions forced;
+        forced.tool_choice.constraints = ToolConstraintMode::Automatic; // non-strict schema, raw teacher-forced draws
+        forced.output.raw = true;
+        forced.stop.include_model_defaults = false;
         forced.execution.requested_output_tokens = 3;
+        forced.execution.sampling.temperature = 0.0F;
         forced.execution.constraint.steps = {{words[1]}, {words[2]}, {words[3]}};
         forced.execution.constraint.capture_logits = true;
+        std::array<GenerationResult, 3> results;
+        for (int i = 0; i < 3; ++i) {
+            const std::string name = i == 1 ? "inspect" : "read";
+            const auto tool = R"({"type":"function","function":{"name":")" + name +
+                              R"(","description":")" + description + R"(","parameters":{"type":"object"}}})";
+            PromptInput chat;
+            chat.messages.push_back({.role = ChatRole::System, .parts = {{.text = system}}});
+            chat.messages.push_back({.role = ChatRole::User, .parts = {{.text = i == 2 ? "Explain this." : "Read this."}}});
+            chat.options.tool_jsons = {tool};
+            results[i] = engine.generate(engine.prepare(std::move(chat)), forced);
+            check(results[i].constrained_draws.size() == 3, "boundary draws");
+        }
+        check(!results[0].reused_prompt_tokens && results[1].reused_prompt_tokens >= 1536 &&
+              results[2].reused_prompt_tokens >= results[1].reused_prompt_tokens + 1536, "missing chat boundary");
+        return results;
+    };
+    const auto serial = replay(false);
+    const auto shared = replay(true);
+    check(serial[0].engine_timing.prefill_units == shared[0].engine_timing.prefill_units + 1,
+          "the two chat boundaries did not share one call");
+    for (int i = 0; i < 3; ++i) {
+        check(shared[i].reused_prompt_tokens == serial[i].reused_prompt_tokens, "chat boundary moved");
+        for (int j = 0; j < 3; ++j) {
+            const auto& a = serial[i].constrained_draws[j].logits;
+            const auto& b = shared[i].constrained_draws[j].logits;
+            check(a.size() == 262144 && b.size() == a.size() && !std::memcmp(a.data(), b.data(), a.size() * sizeof(float)),
+                  "chat boundary changed logits");
+        }
+    }
+    std::printf("PASS shared chat boundaries (MTP %d): %u and %u tokens reused\n", mtp,
+                shared[1].reused_prompt_tokens, shared[2].reused_prompt_tokens);
+}
+
+// Compare every logit across the staged prompt boundary, with and without a draft history.
+// An active CPU team shares the shorter prompts. Crossing into BF16 would change those logits.
+void grouped_prompts(const char* path, bool mtp) {
+    EngineOptions o;
+    o.artifact_path = path;
+    o.max_context = o.prefill_chunk = 8192;
+    o.max_concurrency = mtp ? 4 : 8;
+    o.expert_state_off = true;
+    o.kv_cache = KvCacheStorage::Int8Group64;
+    o.kv_capacity = KvCapacityPolicy::automatic();
+    o.context_cache.enabled = true;
+    o.context_cache.host_capacity_bytes = 1024ULL << 20;
+    if (mtp) {
+        o.speculative.backend = SpeculativeBackend::Mtp;
+        o.speculative.draft_tokens = 3;
+    }
+    std::optional<Engine> engine(infernix::test::start_engine(o));
+    const auto words = engine->tokenize_text("Paris is the capital of France. The capital of Italy is Rome. ");
+    RequestOptions forced;
+    forced.output.raw = true;
+    forced.stop.include_model_defaults = false;
+    forced.execution.requested_output_tokens = 3;
+    forced.execution.sampling.temperature = 0.0F;
+    forced.execution.constraint.steps = {{words[1]}, {words[2]}, {words[3]}};
+    forced.execution.constraint.capture_logits = true;
+    const auto exercise = [&](std::vector<int> lengths, bool reuse = false) {
+        std::vector<std::vector<TokenId>> prompts;
         std::vector<GenerationResult> alone;
-        for (const auto& ids : prompts) { alone.push_back(engine.generate(engine.prepare_tokens(ids), forced)); }
-        const auto before = engine.runtime_stats().host_work.prefill_shared_units;
+        forced.execution.allow_prefix_reuse = reuse;
+        for (const int n : lengths) {
+            std::vector<TokenId> ids;
+            for (int j = 0; j < n; ++j) { ids.push_back(words[(j + prompts.size()) % words.size()]); }
+            prompts.push_back(std::move(ids));
+            alone.push_back(engine->generate(engine->prepare_tokens(prompts.back()), forced));
+            check(alone.back().constrained_draws.size() == 3, "solo draws");
+        }
+        if (reuse) {
+            // The solo prompt must stop at the same taps. Start cold again so the group creates its own snapshots.
+            engine.reset();
+            engine.emplace(infernix::test::start_engine(o));
+        }
+        const auto before = engine->runtime_stats().host_work.prefill_shared_units;
         for (int pass = 0; pass < 2; ++pass) {
+            std::vector<PreparedPrompt> inputs;
+            for (const auto& ids : prompts) { inputs.push_back(engine->prepare_tokens(ids)); }
             std::vector<GenerationHandle> handles;
-            for (const auto& ids : prompts) { handles.push_back(engine.submit(engine.prepare_tokens(ids), forced)); }
+            for (auto& input : inputs) { handles.push_back(engine->submit(std::move(input), forced)); }
             for (std::size_t i = 0; i < handles.size(); ++i) {
                 const auto got = handles[i].wait();
                 check(got.constrained_draws.size() == 3, "grouped draws");
+                if (reuse && pass) { check(got.reused_prompt_tokens > 0, "a grouped prompt lost its snapshot"); }
                 for (int j = 0; j < 3; ++j) {
-                    check(got.constrained_draws[j].logits.size() == 262144 &&
-                          got.constrained_draws[j].logits == alone[i].constrained_draws[j].logits,
+                    const auto& logits = got.constrained_draws[j].logits;
+                    check(logits.size() == 262144 && alone[i].constrained_draws[j].logits.size() == logits.size() &&
+                          !std::memcmp(logits.data(), alone[i].constrained_draws[j].logits.data(), logits.size() * sizeof(float)),
                           "a grouped prompt's logits differ from its own");
                 }
             }
         }
-        const auto shared = engine.runtime_stats().host_work.prefill_shared_units - before;
-        std::printf("prompt groups: %llu prompts shared a call\n", static_cast<unsigned long long>(shared));
-        check(shared > 0, "no prompts were grouped");
+        const auto shared = engine->runtime_stats().host_work.prefill_shared_units - before;
+        std::printf("prompt groups: first width %d, %llu shared units\n", lengths.front(), static_cast<unsigned long long>(shared));
+        return shared;
+    };
+    if (mtp) {
+        check(!exercise({9, 1, 40, 23}), "short requests waited for a group");
+        check(exercise({323, 390, 511, 280}), "no staged prompts grouped");
+        check(exercise({800, 802, 817, 853}), "no prompts grouped across the expert threshold");
+        // Up to four lanes such calls count how many of their tokens an expert takes, and hold one request's.
+        check(!exercise({1601, 1640, 1900, 2112}), "wide prompts shared a call whose sums depend on its tokens");
+        exercise({360, 1630}); // the individual calls can require different expert arithmetic
+        {
+            struct RestoreLoans {
+                ~RestoreLoans() { models::mistral5::testing::set_prompt_loans(true); }
+            } restore;
+            models::mistral5::testing::set_prompt_loans(false);
+            exercise({256, 267, 281, 288}); // resident chunks, then shorter tails that can share scratch
+        }
+        check(exercise({260, 275, 287, 298}, true), "no cached prompts grouped");
+    } else {
+        check(exercise({129, 136, 153, 167, 184, 192, 213, 219}), "no eight-lane prompts grouped");
+        check(exercise({1601, 1640, 1900, 2112}), "no wide prompts grouped");
     }
     std::puts("PASS grouped prompts");
 }
@@ -1140,6 +1322,17 @@ int main(int argc, char** argv) {
             else if (codec == "k4v2") { concurrent_chain(opts, K::Q4KeyVq2Value, 3); }
             else { return 2; }
             std::printf("PASS chain vs plain %s\n", argv[2]);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--groups") {
+            grouped_boundaries(path, true);
+            grouped_boundaries(path, false);
+            grouped_prompts(path, true);
+            grouped_prompts(path, false);
+            return 0;
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--controls") {
+            control_pairs(path);
             return 0;
         }
         if (rows) {

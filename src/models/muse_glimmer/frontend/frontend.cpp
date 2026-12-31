@@ -8,6 +8,7 @@
 #include "models/media_cache.h"
 #include "runtime/prefix_cache/block_hash.h"
 #include "runtime/speculative/ngram_listings.h"
+#include "models/tool_drafts.h"
 #include "models/output_text.h"
 #include "text/jinja.h"
 #include "text/json_input.h"
@@ -488,6 +489,9 @@ struct Frontend::Impl {
     std::shared_ptr<const std::vector<TokenId>> thinking_close, thinking_answer;
     std::vector<TokenId> system_role, developer_role; // their headers
     std::uint32_t thinking_open_tokens = 0, reasoning_opener_tokens = 0;
+    std::vector<TokenId> answer_header;
+    std::vector<TokenId> reasoning_header; // PreparedPromptData::reply_header
+    std::uint32_t recipient_window = 3;
     bool exact_budget;
     std::size_t grammar_cache_bytes;
     bool vision;
@@ -554,10 +558,22 @@ struct Frontend::Impl {
         std::vector<TokenId> close, answer = next;
         if (!options.thinking_budget_message.empty()) { close = plain(options.thinking_budget_message); }
         close.insert(close.end(), next.begin(), next.end());
-        for (const TokenId id : plain(" to=user")) { answer.push_back(id); }
+        answer_header = plain(" to=user");
+        answer.insert(answer.end(), answer_header.begin(), answer_header.end());
         answer.push_back(kMessageBody);
         thinking_close       = std::make_shared<const std::vector<TokenId>>(std::move(close));
         thinking_answer      = std::make_shared<const std::vector<TokenId>>(std::move(answer));
+        // The parser accepts any tokenization. A single token spelling the
+        // entire recipient would let the model reopen reasoning one step sooner.
+        for (int id = 0; id < static_cast<int>(tokenizer->vocab_size()); ++id) {
+            if (tokenizer->is_valid_token(id) && tokenizer->decode_token_bytes(id) == " to=self") {
+                recipient_window = 2;
+                break;
+            }
+        }
+        reasoning_header = plain(" to=self");
+        reasoning_header.push_back(kMessageBody);
+        if (reasoning_header.size() > kMostReplyHeader) { throw std::invalid_argument("Muse tokenizer splits a message header finer than the release"); }
         thinking_open_tokens = static_cast<std::uint32_t>(plain(" to=self").size()) + 1;
         reasoning_opener_tokens = static_cast<std::uint32_t>(plain("assistant to=self").size()) + 3; // and <|eom|>, <|start|>, <|message|>
         system_role          = plain("system");
@@ -1017,6 +1033,10 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
     data->answer_opened = input.options.open_answer ||
                           input.options.continuation == PromptContinuationMode::ContinueFinalAssistant;
     data->token_ids = std::move(out.ids);
+    if (!data->answer_opened) {
+        data->reply_header = impl_->reasoning_header;
+        data->answer_header = impl_->answer_header;
+    }
     if (doc.declarations->allow_undeclared || !doc.declarations->schemas.empty()) {
         data->tools = std::move(doc.declarations);
     }
@@ -1025,10 +1045,24 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
     if (impl_->ngram_archive) { data->copy_sources = impl_->copy_sources(data->token_ids); }
     if (impl_->listings) {
         checkpoint(control);
-        data->listings = runtime::speculative::tool_listings(
+        data->listings = runtime::speculative::message_listings(
             input.messages, impl_->max_context, runtime::speculative::ListingText::Raw, [&](std::string_view text, std::size_t most) {
                 return impl_->tokenizer->encode(text, {.parse_added_tokens = false, .max_tokens = most});
             });
+        if (data->tools && data->listings.empty()) {
+            const auto call = tool_drafts::last_call(input.messages, data->tools->tools,
+                                                      [](const auto& tool) -> std::string_view { return tool.parameters; },
+                                                      {.bare_paths = true, .infer_by_fields = true, .update_call = true,
+                                                       .query_fields = true});
+            if (call) {
+                std::string body = "<atem:function_calls>\n<atem:invoke name=\"" + call->name + "\">\n";
+                for (const auto& [name, value] : call->arguments.items()) {
+                    body += "<atem:parameter name=\"" + name + "\">" + tool_drafts::scalar_text(value) + "</atem:parameter>\n";
+                }
+                body += "</atem:invoke>\n</atem:function_calls>";
+                data->listings.push_back(impl_->tokenizer->encode(body, {.parse_added_tokens = false, .max_tokens = impl_->max_context}));
+            }
+        }
         data->records = runtime::speculative::record_sources<text::Tokenizer>(input.messages, impl_->tokenizer);
     }
     data->identify();
@@ -1201,6 +1235,7 @@ OutputSession Frontend::make_output_session(const PreparedPrompt& prompt, const 
                           .thinking_answer      = impl_->thinking_answer,
                           .thinking_open_tokens = impl_->thinking_open_tokens,
                           .reasoning_opener_tokens = impl_->reasoning_opener_tokens,
+                          .recipient_window     = impl_->recipient_window,
                           .exact_budget         = impl_->exact_budget,
                           .grammar              = std::move(matcher),
                           .json_answer          = constraint && text::is_json(constraint->kind)});

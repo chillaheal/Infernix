@@ -136,6 +136,11 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
     plan.prompt_experts = options.expert_a4_activations          ? PromptExperts::A4
                           : fast(FastPath::Mxfp4Bf16Prompt) ? PromptExperts::Bf16
                                                             : PromptExperts::A16;
+    if (fast(FastPath::Mxfp4Bf16ShortPrompt)) {
+        plan.exact_prompt_columns = kResidentPromptColumns;
+        plan.mixed_scoring        = !plan.generation && plan.prompt_experts == PromptExperts::Bf16;
+    }
+    if (plan.prompt_experts == PromptExperts::Bf16 && plan.lanes <= kMixedPromptLanes) { plan.shared_prompt_columns = kMixedPromptColumns; }
     plan.bf16_prompt_mma = fast(FastPath::Bf16PromptMma);
     plan.free_resume = fast(FastPath::FreeCacheResume);
     plan.q8_dual_int8 = fast(FastPath::Q8DualInt8);
@@ -148,6 +153,11 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
     std::size_t narrow = 0;
     auto scratch = trunk_workspace_bytes(trunk, resident, plan.context, options.kv_cache, plan.prompt_experts,
                                          plan.bf16_prompt_mma, plan.q8_dual_int8);
+    if (plan.mixed_scoring) {
+        const auto mixed = trunk_workspace_bytes(trunk, std::min(resident, kMixedPromptColumns), plan.context, options.kv_cache,
+                                                 PromptExperts::Mixed, plan.bf16_prompt_mma, plan.q8_dual_int8);
+        scratch = {std::max(scratch.main, mixed.main), std::max(scratch.experts, mixed.experts)};
+    }
     if (plan.generation && plan.bf16_prompt_mma) {
         // Generated tokens replay (and forced ones run) on the exact route in calls of up to generated_limit() columns,
         // whose recurrent input projection takes a buffer the prompt's in-place form does not.
@@ -157,9 +167,15 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
     }
     if (resident < columns) {
         const auto loan = [&](int width) {
-            return prompt_loan_bytes(prompt_workspace_bytes(trunk, width, plan.context, options.kv_cache, plan.prompt_experts,
-                                                            plan.bf16_prompt_mma, plan.q8_dual_int8)) +
-                   prompt_rows_bytes(width) + kPromptStagingSlots * record;
+            const auto scratch_of = [&](int n, PromptExperts experts) {
+                return prompt_loan_bytes(prompt_workspace_bytes(trunk, n, plan.context, options.kv_cache, experts,
+                                                                plan.bf16_prompt_mma, plan.q8_dual_int8));
+            };
+            auto bytes = scratch_of(width, plan.prompt_experts);
+            if (plan.prompt_experts == PromptExperts::Bf16) { // a call the CPU shares has the exact sums' planes too
+                bytes = std::max(bytes, scratch_of(std::min(width, plan.shared_prompt_columns), PromptExperts::Mixed));
+            }
+            return bytes + prompt_rows_bytes(width) + kPromptStagingSlots * record;
         };
         plan.prompt_required = loan(plan.chunk);
         if (plan.chunk > kFallbackPromptColumns) {
@@ -194,7 +210,14 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
         scratch.experts = std::max(scratch.experts, decode.experts);
         narrow = std::max(narrow, decode.experts);
     }
-    const std::size_t fixed = record * static_cast<std::size_t>(std::min(32, 10 * columns));
+    // A compact batch routes ten experts per column. Cover one full pass through eight columns,
+    // including one-draft verification. Longer speculative rounds can still stage in several passes.
+    const bool batch = plan.generation && plan.lanes > 1 && !trunk.expert_store && cpu_assist_requested(options) &&
+                       options.kv_cache == KvCacheStorage::Int8Group64 && options.dense_weights == DenseWeights::Dense8 &&
+                       !options.a8_activations && !options.expert_a4_activations && plan.chunk >= 512;
+    const int staged = batch ? std::min(8, plan.lanes * (plan.drafts ? 2 : 1)) : 0;
+    plan.staging_slots = std::min(std::max(32, 10 * staged), 10 * columns);
+    const std::size_t fixed = record * static_cast<std::size_t>(plan.staging_slots);
     // A verification that stages beside its scratch leaves room for the
     // fixed slots of every narrower call, one of which runs at a time.
     plan.shared_staging = resident < columns && plan.lanes == 1 && plan.drafts >= 3;
@@ -221,7 +244,6 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
     if (trunk.vision) {
         plan.vision_window = {plan.main.offset, plan.experts.offset + plan.experts.bytes - plan.main.offset, 256};
     }
-    plan.staging_slots = std::min(32, 10 * columns);
     if (plan.shared_staging) {
         plan.staging = {plan.experts.offset + (plan.experts.bytes - fixed) / 256 * 256, fixed, 256};
     } else {
@@ -335,13 +357,21 @@ ProgramLayout plan_program(const TextTrunk& trunk, const EngineOptions& options,
         plan.sample = b.add(sample, 256, "sampler");
         if (options.context_cache.enabled && plan.state.windows.empty()) {
             plan.capture_stage = b.add(plan.prefix_image_bytes(), 256, "snapshot on its way to the Host");
+            if (!plan.dynamic_ablation && plan.prompt_experts != PromptExperts::A4) { // Program::tail_tap
+                std::size_t one = 0;
+                for (const auto* planes : {&plan.state.recurrent.conv, &plan.state.recurrent.recurrent}) {
+                    for (const auto& p : *planes) { one += (p.bytes / static_cast<std::size_t>(plan.lanes) + 255) / 256 * 256; }
+                }
+                plan.tail_state = b.add(one, 256, "recurrent state behind a snapshot");
+            }
         }
         plan.bytes = b.finish(256);
         return plan;
     }
     // Not where the KV format has an exact recent-key window: that is a ring, whose slots for the keys before the shared
-    // beginning's end an earlier window's later tokens have taken, so a continued window would read those keys' codes.
-    if (!kv_storage_has_exact_window(options.kv_cache)) {
+    // beginning's end an earlier window's later tokens have taken, so a continued window would read those keys' codes. Nor where an
+    // expert's arithmetic depends on the call's width.
+    if (!kv_storage_has_exact_window(options.kv_cache) && !plan.mixed_scoring) {
         std::size_t kept = 0;
         for (const auto* planes : {&plan.state.recurrent.conv, &plan.state.recurrent.recurrent}) {
             for (const auto& p : *planes) { kept += (p.bytes + 255) / 256 * 256; }
@@ -595,7 +625,8 @@ ScoreResult Program::causal_score(PreparedPrompt&& prompt, std::uint32_t first, 
             const auto pos = positions.slice(0, start, width);
             TrunkCall call{.recurrent = state_.recurrent, .attention = state_.attention, .residency = sources_};
             call.stock = plan_.dynamic_ablation;
-            call.prompt_experts = plan_.prompt_experts;
+            call.prompt_experts = plan_.mixed_scoring && width > plan_.exact_prompt_columns ? plan_.prompt_route(width, kMixedPromptColumns)
+                                                                                            : plan_.prompt_experts;
             call.bf16_prompt_mma = plan_.bf16_prompt_mma;
             call.q8_dual_int8 = plan_.q8_dual_int8;
             call.prompt = true;

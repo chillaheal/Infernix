@@ -64,6 +64,29 @@ inline int decode_graph_count(int lanes, int drafts, int copies, int context, in
     return (targets * (dynamic_lora ? 2 : 1) + stages) * (context > 2048 ? 2 : 1);
 }
 
+// One final graph runs the two already committed inputs of a thinking
+// close with the generated-token replay kernels. Only the short-context
+// variant is useful here.
+inline bool close_graph(bool automatic, bool gated, int context, int chunk) noexcept {
+    // A zero chunk in the memory plan selects an automatic size of at least two.
+    return automatic && !gated && context >= 3 && chunk != 1;
+}
+
+// Short resumed turns use fixed slots ahead of the final close graph.
+inline constexpr int kFirstTapGraph = 20, kLastTapGraph = 40;
+inline constexpr int kTapGraphs = kLastTapGraph - kFirstTapGraph + 1;
+inline bool tap_graphs(int context, int chunk) noexcept {
+    return context > kLastTapGraph && (!chunk || chunk >= kLastTapGraph);
+}
+inline constexpr int kFirstPromptGraph = 8;
+inline constexpr int kLastPromptGraph = 24;
+// After the contiguous range, one final shape consumes the last
+// token of a request resumed from a pre-final snapshot.
+inline constexpr int kPromptGraphs = kLastPromptGraph - kFirstPromptGraph + 2;
+inline bool prompt_graphs(int context, int chunk) noexcept {
+    return context > kLastPromptGraph && (!chunk || chunk >= kLastPromptGraph);
+}
+
 // How many of kPairCopies a round of two requests can copy to.
 inline int pair_copy_depths(int lanes, int copies, int context) {
     return lanes < 2 || context <= kMaxDrafts + 2 ? 0 : static_cast<int>(std::ranges::count_if(kPairCopies, [&](int k) { return k <= copies; }));
@@ -85,6 +108,14 @@ struct WorkspaceLoans {
     bool vision = false, prompt = false;
 };
 inline constexpr int kResidentPromptColumns = 128;
+// At this width, pinned banks can copy ahead of the router instead of sharing misses with the CPU.
+inline constexpr int kAheadPromptColumns = 1536;
+// The widest prompt call on BF16 expert kernels that keeps the exact sums for experts of few of its columns, which the CPU shares
+// (PromptExperts::Mixed). A whole chunk of 16,384 took 3 to 5 % longer so (design §16.15).
+inline constexpr int kMixedPromptColumns = 14336;
+// The mixed sums depend on which tokens share a call, so such calls hold one request's. With more lanes than these, prompts that
+// arrive together gain more by sharing calls on the BF16 sums.
+inline constexpr int kMixedPromptLanes = 4;
 // The widest call of a prompt whose chunk is wider while the expert cache cannot lend the whole chunk's scratch.
 inline constexpr int kFallbackPromptColumns = 4096;
 
@@ -96,6 +127,8 @@ void set_prompt_loans(bool available);
 void set_always_trees(bool always);
 // A round of one request verifies all its copy holds, whatever the experts' misses and the measured times say.
 void set_long_copies(bool always);
+// Prompt calls that took their snapshot inside them (Program::tail_tap).
+[[nodiscard]] std::uint64_t snapshots_inside_calls() noexcept;
 }
 
 struct ProgramLayout {
@@ -134,6 +167,7 @@ struct ProgramLayout {
     TensorRegion packed_failures;
     LayoutRegion sample;
     LayoutRegion capture_stage; // one lane's snapshot image, on its way to the Host
+    LayoutRegion tail_state;    // one lane's recurrent state behind a snapshot that a prompt call takes inside it
     TensorRegion draft_ids, carry, previous, embeddings, draft_hidden, winners, acceptance, counts_copy;
     TensorRegion confidence; // of one row's drafts, a column each
     TensorRegion support;    // rows the screened head kept for each sampled column
@@ -162,6 +196,7 @@ struct ProgramLayout {
     // The longest round that drafts inside its own graph.
     int chain_drafts() const noexcept { return auto_drafts ? std::min(drafts, 1) : drafts; }
     int stages() const noexcept { return auto_drafts ? proposal_stages(drafts) : 0; }
+    bool captures_close() const noexcept { return close_graph(auto_drafts, dynamic_ablation, context, chunk); }
     // The longest round of one row whose drafts were made before it.
     int ready_drafts() const noexcept { return auto_drafts ? std::max(copies, drafts) : copies; }
     std::uint32_t copy_match = 0;
@@ -195,6 +230,17 @@ struct ProgramLayout {
     bool generation = false;
     int tail_skip_rank = 0;
     PromptExperts prompt_experts = PromptExperts::A16;
+    int exact_prompt_columns = kAheadPromptColumns - 1; // the widest call whose every expert keeps the exact sums where the CPU shares it
+    int shared_prompt_columns = kAheadPromptColumns - 1; // the widest call it may share
+    // The experts' arithmetic of a prompt call of n columns where the CPU shares calls of up to `shared` columns. It computes on
+    // 16-bit activations exactly, as the GPU does for the experts it may take, so an expert's outputs do not depend on where it was.
+    [[nodiscard]] PromptExperts prompt_route(int n, int shared) const noexcept {
+        if (prompt_experts != PromptExperts::Bf16 || n > shared) { return prompt_experts; }
+        return n > exact_prompt_columns ? PromptExperts::Mixed : PromptExperts::A16;
+    }
+    // Scoring whose calls of more than 128 columns take the arithmetic of a prompt's (mxfp4-bf16-short-prompt). An expert's sums then
+    // depend on how many of the call's columns take it, so every window is computed whole. Otherwise scoring runs one arithmetic.
+    bool mixed_scoring = false;
     bool bf16_prompt_mma = false;
     bool q8_dual_int8 = false;
     std::size_t bytes = 0;
@@ -249,7 +295,9 @@ public:
                                                   ResumeState*, ExecutionUnitKind, std::uint32_t);
     [[nodiscard]] ContextProgress poll_context(runtime::CancellationFlagView);
     bool has_context_transaction() const noexcept { return binding_.has_value() || pause_.has_value(); }
-    bool context_blocks(SequenceHandle s) const noexcept { return pause_ && *pause_ == s; }
+    bool context_blocks(SequenceHandle s) const noexcept {
+        return (pause_ && *pause_ == s) || (valid(s) && lanes_[s.lane].restart);
+    }
     [[nodiscard]] runtime::ResourceReservation reserve_units(std::span<const ExecutionUnit>,
                                                             runtime::ReserveMode = runtime::ReserveMode::Reclaim);
     void release_units(std::span<const SequenceHandle>) noexcept {}
@@ -362,7 +410,7 @@ private:
                                                                     const ResumeState* resume);
     // The first frontier no source of it may reach.
     [[nodiscard]] std::uint32_t source_limit(const RequestBasePlan& base, const ResumeState* resume) const;
-    // The lane's next prompt tap, if this call reached it.
+    // The next tap, using the image in slot (possibly a spare holding a midpoint).
     void capture_prefix(Lane& lane, std::uint32_t slot);
     // free-cache-resume: the state after its generated tokens, when that
     // is at least `gain` tokens past what is cached.
@@ -385,13 +433,31 @@ private:
     // The tokens the lane's next prompt call computes: what the expert cache lends room for now, cut behind a gate's probe or
     // at an exact tap.
     std::uint32_t next_prompt_call(const Lane& l) const noexcept;
+    // The next turn resumes at a prompt's last token but one. The tokens up to that snapshot, where the last token runs in their
+    // call too, with the arithmetic of a call of its own; run() takes the snapshot between them. 0: two calls.
+    [[nodiscard]] std::uint32_t tail_tap(const Lane& l) const noexcept;
     // Whether prompts have a route of their own. Generated tokens fed again then run the exact one, in a
     // workspace planned for narrow calls (plan_program), and one call holds generated_limit() of them.
     bool prompt_route() const noexcept;
     int generated_limit() const noexcept;
     void run(std::span<const SequenceHandle> rows, int width, bool decode, bool head, bool verify = false,
              runtime::TokenMaskProvider* masks = nullptr, bool copied = false,
-                 const DraftPaths* paths = nullptr, std::span<const PinnedUpload> beside = {});
+                 const DraftPaths* paths = nullptr, std::span<const PinnedUpload> beside = {}, int tap = 0);
+    std::span<GdpState> prompt_state(int slot, std::span<GdpState> views);
+    std::span<GdpState> tail_views(std::span<GdpState> before, std::span<GdpState> storage);
+    bool captures_taps() const noexcept {
+        return plan_.captures_close() && plan_.tail_state.bytes && plan_.free_resume &&
+               tap_graphs(plan_.context, plan_.chunk);
+    }
+    int adjacent_boundary(const Lane& l, int first) const noexcept;
+    int pair_boundaries(Lane& l, int first) noexcept;
+    [[nodiscard]] bool shares_boundaries(SequenceHandle s) const noexcept;
+    void run_boundaries(SequenceHandle s, int first, int second, int spare);
+    // Execute a mapped call. Segments are consecutive chunks of one lane or one independent prompt unit per lane.
+    void run_mapped(std::span<const SequenceHandle> rows, const SparseMqaCall& sparse, std::span<GdpState> recurrent,
+                    std::span<const TrunkCall::Segment> segments, Tensor embedded, bool decode, bool head,
+                    runtime::TokenMaskProvider* masks, bool copied, const DraftPaths* paths, Tensor midpoint_carry = {},
+                    std::span<const GdpState> behind = {}); // behind a snapshot between two segments (tail_tap)
     void forward_body(const SparseMqaCall& sparse, std::span<GdpState> recurrent,
                       bool decode, bool head, int landing_slots, Tensor embedded = {}, DeviceSpan borrowed = {},
                       bool probe = false, bool prompt_math = false, bool copied = false,
@@ -412,9 +478,8 @@ private:
     // `beside`: up to five uploads of the caller's, taken in the same launch.
     SparseMqaCall page_call(std::span<const SequenceHandle> rows, int shift, int width, bool verify = false,
                             int row = 0, int column = 0, std::span<const PinnedUpload> beside = {}, bool staged = false);
-    // A lane's whole remaining prompt, or 0 when it must run alone.
+    // The next prompt unit up to its own tap or end, or 0 when it must run alone.
     [[nodiscard]] int group_unit(SequenceHandle s) const noexcept;
-    [[nodiscard]] int group_limit() const noexcept;
     // With `runners` each step keeps its four best tokens and scores.
     // One row can draft just tokens [from, to) of its chain.
     int propose(const SparseMqaCall& target, bool runners = false, int from = 0, int to = 0);
@@ -457,8 +522,11 @@ private:
     PendingBatch draw(std::span<const SequenceHandle> rows, bool decode, runtime::TokenMaskProvider* masks,
                       PromptReadout* readout = nullptr);
     void sync();
-    // `goes_on`: a prompt call whose prompt has another call to come.
+    // `goes_on`: a prompt call whose prompt has another call to come. Its snapshot is taken first (capture_prefix): the copies
+    // this starts hold the copy engine for tens of ms.
     void settle_experts(std::span<const std::uint8_t> live = {}, bool goes_on = false);
+    // Whether a prompt under way has a call to come that runs on frames the expert cache lends (run_mapped).
+    [[nodiscard]] bool borrows_next() const noexcept;
     void save_expert_state(bool shutdown) noexcept;
     // Forgets the CPU rate this start took when the run contradicts it (placement.h cpu_rate_doubted), once.
     void doubt_cpu_rate() noexcept;
@@ -534,18 +602,18 @@ private:
     std::unique_ptr<PinnedHostBuffer> read_back_; // a prompt readout's record
     std::unique_ptr<PinnedHostBuffer> expert_error_;
     std::unique_ptr<ops::offloaded_moe::CpuMissService> cpu_;
-    // Prompt calls of at most cpu_prompt_columns_ columns share their missing experts with the CPU team: the narrowest go to it
-    // up to the balance of these costs (ops/expert_miss_plan.h; mapped host memory), the rest over the link.
+    // Prompt units of at most cpu_prompt_columns_ columns share their missing experts with the CPU team, even in a wider
+    // group of such units. The team takes the narrowest jobs up to the balance of these costs (ops/expert_miss_plan.h).
     int cpu_prompt_columns_ = 0;
     std::unique_ptr<PinnedHostBuffer> prompt_costs_;
     const ops::offloaded_moe::MissCostParams* prompt_costs_device_ = nullptr;
-    // The experts' arithmetic of a prompt call of n columns. A call the CPU shares computes on 16-bit activations exactly, on
-    // both sides, so an expert's outputs do not depend on where it was.
     [[nodiscard]] PromptExperts prompt_experts(int n) const noexcept {
-        return n <= cpu_prompt_columns_ && plan_.prompt_experts == PromptExperts::Bf16 ? PromptExperts::A16
-                                                                                       : plan_.prompt_experts;
+        const auto route = plan_.prompt_route(n, cpu_prompt_columns_);
+        return paired_ && route == PromptExperts::Mixed ? PromptExperts::Bf16 : route;
     }
-    [[nodiscard]] ops::MoeCpuChannel prompt_channel(std::size_t bank) const;
+    bool paired_ = false; // the call under way is one of a pair's, or both (pair_boundaries)
+    [[nodiscard]] ops::MoeCpuChannel prompt_channel(std::size_t bank, int columns, PromptExperts experts) const;
+    [[nodiscard]] const ops::offloaded_moe::MissCostParams* prompt_prices(int columns) const;
     std::filesystem::path expert_file_;
     std::string expert_identity_;
     DiagnosticObserver expert_observer_;
@@ -572,15 +640,21 @@ private:
         bool drain() const noexcept;
     } stage_;
     // Wide prompt calls copy each layer's likely misses two layers
-    // early. likely_ marks them for the call.
+    // early. likely_ marks them for the call: the best-ranked ones, or
+    // every one where a RouteGuess chooses among them a layer early.
     std::unique_ptr<runtime::expert_offload::ExpertStream> ahead_;
+    std::unique_ptr<PinnedHostBuffer> guess_offsets_;
+    std::optional<CudaCompletionEvent> guess_told_;
+    std::vector<std::uint8_t> guess_none_; // plan_layer's skip marks: every expert, so it only writes the layer's table
+    std::optional<RouteGuess> guess_;      // the call's, while its copies follow one
     // Its monitor thread stops before the cache goes.
     std::unique_ptr<VramBudgetSource> vram_;
     std::unique_ptr<runtime::expert_offload::ElasticFrames> elastic_;
     std::vector<std::uint8_t> likely_;
     void start_ahead();
+    [[nodiscard]] std::uint32_t guess_slots(int columns) const noexcept;
     [[nodiscard]] std::size_t ahead_bytes(int columns, std::size_t room) const;
-    void copy_ahead(DeviceSpan ring);
+    void copy_ahead(DeviceSpan ring, int columns);
     std::uint64_t graph_allowance_ = 0, graph_bytes_ = 0;
     std::vector<DecodeGraphExecutable> graphs_, stock_graphs_, proposals_, histories_;
     std::array<float, kMaxDrafts> odds_{}; // the last proposal's confidence

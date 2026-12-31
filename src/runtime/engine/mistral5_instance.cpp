@@ -1,5 +1,6 @@
 #include "runtime/engine/mistral5_instance.h"
 
+#include "core/paged_kv_storage.h"
 #include "core/startup.h"
 #include "core/temporary_switches.h"
 #include "artifact/formats.h"
@@ -52,6 +53,11 @@ bool replies_registered(const EngineOptions& o) {
            o.context_cache.host_capacity_bytes != 0;
 }
 
+bool groups_registered(const EngineOptions& o) {
+    return prompt_paths_registered(o) && o.dense_weights == DenseWeights::Dense8 &&
+           o.purpose == EnginePurpose::Generation && o.max_concurrency > 1 && o.prefill_groups && !o.dynamic_ablation;
+}
+
 // The default route's selection joins the named candidates, so every
 // later reader sees one list.
 void select_default_paths(EngineOptions& o) {
@@ -61,7 +67,8 @@ void select_default_paths(EngineOptions& o) {
         const bool prompt = prompt_path_applies(o, path) &&
                             std::find(std::begin(kPromptPaths), std::end(kPromptPaths), path) != std::end(kPromptPaths);
         const bool replies = path == FastPath::FreeCacheResume && replies_registered(o);
-        if (candidate(o, path) || !(replies || (registered && prompt))) {
+        const bool groups = path == FastPath::PrefillGroups && groups_registered(o);
+        if (candidate(o, path) || !(replies || groups || (registered && prompt))) {
             throw std::invalid_argument(std::string("Mistral 5 --no-fast-path ") + fast_path_name(path) +
                                         ": the default route of this configuration does not select it");
         }
@@ -71,6 +78,9 @@ void select_default_paths(EngineOptions& o) {
         o.fast_path_candidates.push_back(FastPath::FreeCacheResume);
     }
     if (!registered) { return; }
+    if (groups_registered(o) && !candidate(o, FastPath::PrefillGroups) && !excluded(FastPath::PrefillGroups)) {
+        o.fast_path_candidates.push_back(FastPath::PrefillGroups);
+    }
     for (const auto path : kPromptPaths) {
         if (prompt_path_applies(o, path) && !candidate(o, path) && !excluded(path)) {
             o.fast_path_candidates.push_back(path);
@@ -205,15 +215,16 @@ EngineOptions normalize_mistral5_options(EngineOptions o, bool q2_draft, bool in
     const bool prompt_mma = candidate(o, FastPath::Bf16PromptMma);
     const bool prompt_q8 = candidate(o, FastPath::Q8DualInt8);
     const bool prompt_experts = candidate(o, FastPath::Mxfp4Bf16Prompt);
+    const bool short_prompts = candidate(o, FastPath::Mxfp4Bf16ShortPrompt);
     const bool free_resume = candidate(o, FastPath::FreeCacheResume);
     const bool groups = candidate(o, FastPath::PrefillGroups);
     if (o.fast_path_candidates.size() != std::size_t(sampled) + std::size_t(prompt_mma) +
                                              std::size_t(prompt_experts) + std::size_t(prompt_q8) +
-                                             std::size_t(free_resume) + std::size_t(groups) ||
+                                             std::size_t(short_prompts) + std::size_t(free_resume) + std::size_t(groups) ||
         ((sampled || free_resume || groups) && scoring) ||
         (!o.fast_path_candidates.empty() && (!o.fast_paths || o.lossless))) {
         throw std::invalid_argument("Mistral 5 requires distinct native candidates with fast paths enabled. "
-                                    "Only bf16-prompt-mma, mxfp4-bf16-prompt and q8-dual-int8 support scoring");
+                                    "Only bf16-prompt-mma, mxfp4-bf16-prompt, mxfp4-bf16-short-prompt and q8-dual-int8 support scoring");
     }
     if (groups) {
         const char* const blocker = o.max_concurrency <= 1     ? "one lane (--max-concurrency 1)"
@@ -226,6 +237,9 @@ EngineOptions normalize_mistral5_options(EngineOptions o, bool q2_draft, bool in
     }
     if (prompt_experts && (o.a8_activations || o.expert_a4_activations || o.expert_a16_activations)) {
         throw std::invalid_argument("Mistral 5 mxfp4-bf16-prompt excludes the activation overrides");
+    }
+    if (short_prompts && !prompt_experts) {
+        throw std::invalid_argument("Mistral 5 mxfp4-bf16-short-prompt requires mxfp4-bf16-prompt");
     }
     if (prompt_q8 && (!prompt_path_applies(o, FastPath::Q8DualInt8) || o.a8_activations)) {
         throw std::invalid_argument("Mistral 5 q8-dual-int8 requires dense8 or mixed8 weights and 16-bit activations");
@@ -530,6 +544,16 @@ ConstructedMistral5 construct_mistral5(EngineOptions& o, DeviceContext& device, 
     const auto required = planned_start_device_bytes(allocations);
     const auto free = free_device_bytes(vram);
     const auto after = planned_free_after_weights(free, required);
+    const int stages = o.speculative.draft_tokens_auto && plan.draft
+        ? m::proposal_stages(static_cast<int>(o.speculative.draft_tokens)) : 0;
+    const bool close = m::close_graph(stages != 0, o.dynamic_ablation, static_cast<int>(o.max_context),
+                                      static_cast<int>(o.prefill_chunk));
+    // Same eligibility as plan_program's separate state for tail_tap.
+    const int taps = close && candidate(o, FastPath::FreeCacheResume) && o.context_cache.enabled &&
+                     !o.expert_a4_activations && !kv_storage_has_exact_window(o.kv_cache) &&
+                     m::tap_graphs(static_cast<int>(o.max_context), static_cast<int>(o.prefill_chunk)) ? m::kTapGraphs : 0;
+    const int prompts = close && m::prompt_graphs(static_cast<int>(o.max_context), static_cast<int>(o.prefill_chunk))
+                            ? m::kPromptGraphs : 0;
     const auto graphs = o.use_cuda_graph ? static_cast<unsigned>(m::decode_graph_count(
         static_cast<int>(o.max_concurrency), plan.draft
             ? static_cast<int>(o.speculative.draft_tokens) : 0,
@@ -539,12 +563,15 @@ ConstructedMistral5 construct_mistral5(EngineOptions& o, DeviceContext& device, 
         static_cast<int>(std::max(o.speculative.ngram_tree_nodes
                                       ? std::min(o.speculative.ngram_draft_tokens, static_cast<std::uint32_t>(m::kMaxDrafts)) : 0U,
                                   o.speculative.draft_tree_nodes[0] ? o.speculative.draft_tokens : 0U)),
-        o.speculative.draft_tokens_auto && plan.draft
-            ? m::proposal_stages(static_cast<int>(o.speculative.draft_tokens)) : 0, o.dynamic_lora(),
+        stages, o.dynamic_lora(),
         m::pair_copy_depths(static_cast<int>(o.max_concurrency), static_cast<int>(o.speculative.ngram_draft_tokens),
-                            static_cast<int>(o.max_context)))) : 0U;
+                            static_cast<int>(o.max_context))) + close + prompts + taps) : 0U;
     // With --gpu-step-trace 26 graphs took 366 MiB, 14 each (two lanes, --spec auto; RTX 5090, 2026-12-26): 20 a graph then.
-    const auto graph_allowance = graphs * expert_offload::graph_executable_bytes(5);
+    // The two-segment snapshot calls add about 100 MiB for 16 graphs
+    // (234 MiB total). Price each as one and a half ordinary captures
+    // in both the fixed-pool and elastic planners.
+    const auto graph_units = graphs ? graphs + (taps + 1) / 2 : 0U;
+    const auto graph_allowance = graph_units * expert_offload::graph_executable_bytes(5);
     const auto fixed_room = after > headroom ? after - headroom : 0;
     const auto budget = fixed_room > graph_allowance ? fixed_room - graph_allowance : 0;
     const auto ram = pinned + plan.direct.later_pinned_bytes;
@@ -634,7 +661,7 @@ ConstructedMistral5 construct_mistral5(EngineOptions& o, DeviceContext& device, 
         const auto bytes = Cache::table_bytes(shape, layout.columns()) +
                            (streamed ? keys * sizeof(const std::uint8_t*) : 0);
         const auto sizing = expert_offload::size_expert_frames(vram, {
-            .headroom = frame_headroom, .elastic = elastic, .graphs = graphs,
+            .headroom = frame_headroom, .elastic = elastic, .graphs = graph_units,
             .fixed = required + layout.device_bytes() + bytes + (elastic ? graph_allowance : 0),
             .frame_bytes = stride, .max_frames = Cache::max_frames(shape)});
         const auto slack = expert_offload::pool_slack_frames(1, Cache::kChunkBytes, stride);
@@ -877,6 +904,13 @@ ConstructedMistral5 construct_mistral5(EngineOptions& o, DeviceContext& device, 
         summary.fast_paths_applicable.emplace_back("mxfp4-bf16-prompt");
     }
     if (candidate(o, FastPath::Mxfp4Bf16Prompt)) {
+        summary.fast_paths_applicable.emplace_back("mxfp4-bf16-short-prompt");
+    }
+    if (candidate(o, FastPath::Mxfp4Bf16ShortPrompt)) {
+        summary.fast_paths.emplace_back("mxfp4-bf16-short-prompt");
+        summary.prefill_signature += "-mxfp4-bf16-short-prompt";
+    }
+    if (candidate(o, FastPath::Mxfp4Bf16Prompt)) {
         summary.fast_paths.emplace_back("mxfp4-bf16-prompt");
         summary.prefill_signature += "-mxfp4-bf16-prompt";
         publish_diagnostic(o.diagnostic_observer, DiagnosticLevel::Info,
@@ -901,9 +935,7 @@ ConstructedMistral5 construct_mistral5(EngineOptions& o, DeviceContext& device, 
         summary.fast_paths_applicable.emplace_back("sampled-mtp-drafts");
     }
     if (o.context_cache.enabled && !o.lossless) { summary.fast_paths_applicable.emplace_back("free-cache-resume"); }
-    // The same bits as alone. Off by default, since four 30-token
-    // prompts waited 23 % longer on average (design §16.2).
-    if (o.max_concurrency > 1 && !o.lossless && !o.dynamic_ablation && !o.expert_a4_activations && !o.a8_activations &&
+    if (o.max_concurrency > 1 && o.prefill_groups && !o.lossless && !o.dynamic_ablation && !o.expert_a4_activations && !o.a8_activations &&
         o.purpose == EnginePurpose::Generation) {
         summary.fast_paths_applicable.emplace_back("prefill-groups");
         if (candidate(o, FastPath::PrefillGroups)) { summary.fast_paths.emplace_back("prefill-groups"); }

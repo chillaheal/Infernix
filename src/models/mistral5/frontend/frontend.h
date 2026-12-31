@@ -65,7 +65,7 @@ struct FrontendOptions {
     std::size_t media_cache_bytes          = kDefaultMediaCacheBytes;
     std::size_t media_live_bytes           = kDefaultMediaLiveBytes;
     std::uint32_t media_preprocess_threads = 0;
-    bool listings                          = false; // prompts carry their numbered tool listings for copy drafting
+    bool listings                          = false; // prompts carry extra copy sources from messages
 };
 
 // One image of a prompt: its tokens [first_token, first_token + tokens) and its processed pixels, which the media
@@ -93,10 +93,18 @@ struct PromptTools {
     bool open = false;               // the client keeps its own tools: any well-formed name is a call
 };
 
+// What the client sent back before a new text question. A first question or
+// one with tools may be followed by either a complete or a shortened reply.
+enum class ReplyHistory : std::uint8_t { None, Unknown, Answer, WithReasoning };
+
 struct PreparedPromptData {
     std::vector<TokenId> token_ids;
     TokenId inst = -1, inst_end = -1;
     bool gateable = false, gate_thinking = true;
+    ReplyHistory history = ReplyHistory::None;
+    // Nonzero for a structured call proposal in listings.front(). The
+    // marker, name and argument marker must already have been emitted.
+    std::uint16_t call_header = 0;
     // Control IDs occur only at actual message boundaries in v15.
     // Stop at the scoring boundary even if the continuation has turns.
     [[nodiscard]] std::vector<std::uint32_t> user_ends(std::size_t limit) const;
@@ -111,7 +119,7 @@ struct PreparedPromptData {
     // requests that share the system prompt and tools), and a continued message's start (tap_planner.h).
     std::vector<runtime::prefix_cache::TapHint> tap_hints;
     std::vector<runtime::prefix_cache::TapExclusion> media_exclusions;
-    // The numbered tool listings without their numbers, spelled as a tool call's JSON arguments hold them (ngram_listings.h).
+    // Extra copy sources from messages, including the JSON spelling of tool arguments (ngram_listings.h).
     std::vector<std::vector<TokenId>> listings;
     std::shared_ptr<const runtime::speculative::RecordSources> records; // for the reply's lists (record_predictor.h); null: none
     [[nodiscard]] bool can_restore(std::uint32_t frontier) const noexcept;
@@ -126,6 +134,7 @@ struct PreparedPromptData {
     bool reasoning_opened = false;
     // The prompt ends with the empty [THINK][/THINK] (PromptOptions::open_answer): the reply is its answer.
     bool answer_opened = false;
+    TokenId turn_end = -1; // predicted stop for a chat turn, absent for raw tokens
     PromptPreparationStats stats;
 };
 

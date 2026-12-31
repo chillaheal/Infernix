@@ -186,6 +186,7 @@ RULES: dict[str, Rule] = {
     "--log-stats-panel": Rule(DROP, _TRAFFIC),
     "--log-level": Rule(DROP, _TRAFFIC),
     "--log-file": Rule(DROP, _WRITES),
+    "--gpu-awake-seconds": Rule(DROP, "the clocks between requests"),
     "--gpu-step-trace": Rule(DROP, "a diagnosis of a GPU that stands still; it slows decoding, the arithmetic stays"),
     "--keep-awake": Rule(DROP, "the computer sleeps or not, whatever a fit computes; the engines take the default, on"),
     "--cors": Rule(DROP, _TRAFFIC),
@@ -194,6 +195,8 @@ RULES: dict[str, Rule] = {
     # the tool's own
     "--causal-scoring": Rule(OWNED, "the tool's scoring engine (POST /v1/score)"),
     "--plan": Rule(OWNED, "doctor sizes the tool's engines with it"),
+    "--plan-freed-vram-mib": Rule(OWNED, "a plan's option; doctor plans for the memory free now"),
+    "--plan-freed-ram-mib": Rule(OWNED, "a plan's option; doctor plans for the memory free now"),
     "--config": Rule(OWNED, "read by production.py, never passed on"),
 }
 

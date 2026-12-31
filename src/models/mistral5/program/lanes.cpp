@@ -42,6 +42,12 @@ runtime::ExecutionTiming elapsed(Clock::time_point begin, std::uint64_t wait = 0
     time.submit_host_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count() - wait;
     return time;
 }
+
+// Keys a prompt by the cut: its state is never a stock request's.
+void key_by_cut(PreparedPromptData& prompt) {
+    prompt.block_extras = ablate::cut_extras(std::move(prompt.block_extras), prompt.token_ids.size());
+    prompt.block_hashes = pc::block_lookup_hashes(prompt.token_ids, prompt.block_extras);
+}
 } // namespace
 
 void testing::set_long_copies(bool always) { long_copies = always; }
@@ -72,10 +78,7 @@ RequestBasePlan Program::plan_request(PreparedPrompt&& prompt, const runtime::Re
     ablate::RequestGate gate;
     if (plan_.dynamic_ablation && data->gateable) {
         gate = ablate::plan_request_gate(user_turns(*data), data->gate_thinking, *model_.gate, gate_table_);
-        if (gate.cut() && prefix_ && data->reusable && options.allow_prefix_reuse) {
-            data->block_extras = ablate::cut_extras(std::move(data->block_extras), n);
-            data->block_hashes = pc::block_lookup_hashes(data->token_ids, data->block_extras);
-        }
+        if (gate.cut() && prefix_ && data->reusable && options.allow_prefix_reuse) { key_by_cut(*data); }
     }
     return {std::move(data), options, {n, options.requested_output_tokens, budget, reason, false, false},
             std::move(gate)};
@@ -120,6 +123,8 @@ BindingReservation Program::start_binding(const RequestBasePlan& base, runtime::
     std::uint32_t end = std::min(base.limits.prompt_tokens,
                                  source.reused_tokens + static_cast<std::uint32_t>(plan_.prompt_step()));
     const auto target = resume ? resume->frontier() : 0;
+    // The prompt up to here has had its snapshots. A cut's own pass begins at the restart, below what the stock pass computed.
+    const auto computed = !resume ? 0 : resume->saved.restart ? 0 : resume->saved.gate.cut() ? resume->saved.processed : target;
     if (resume) {
         end = std::max(end, target);
         if (target >= base.limits.prompt_tokens) {
@@ -157,7 +162,9 @@ BindingReservation Program::start_binding(const RequestBasePlan& base, runtime::
         next.images = {}; // its cell store is this lane's now
         next.replay_end = target;
         next.processed = 0;
+        next.restart = false;
     } else {
+        next.source = base.prompt;
         copy_pressure_.start_request();
         next.prompt = base.limits.prompt_tokens;
         next.reused = source.reused_tokens;
@@ -179,24 +186,21 @@ BindingReservation Program::start_binding(const RequestBasePlan& base, runtime::
         }
     }
     next.indexed = 0;
-    next.source = base.prompt;
     next.pages.reserve(pages_through(extent));
     next.permit = std::move(*permit);
     if (prefix_) { prefix_->order_lane_reuse(id.value); } // the last request's end may still be copied out of the lane
     reset_lane(id.value);
     switch_cut(id.value, next.gate.cut());
-    // A resume captures what its prompt still has to compute, under the
-    // keys of its first binding. A cut the gate chose later has others.
-    if (prefix_ && ledger_.usable() && base.prompt->reusable && base.options.allow_prefix_reuse &&
-        (target < next.prompt || plan_.free_resume) &&
-        (!resume || (!next.gate.undecided() && next.gate.cut() == base.gate.cut()))) {
+    // A resume captures what its prompt still has to compute, a cut's also what it computes again (advance_replay).
+    if (prefix_ && ledger_.usable() && next.source->reusable && base.options.allow_prefix_reuse &&
+        (target < next.prompt || plan_.free_resume)) {
         auto& p = next.prefix;
-        p.identity = base.prompt;
+        p.identity = next.source;
         p.path.reserve(next.prompt / pc::kBlockTokens);
         if (target < next.prompt) {
             p.taps = plan_prompt_taps(
-                {.tokens = next.prompt, .base = source.reused_tokens, .computed = target, .cached = source.branch_tokens},
-                base.prompt->tap_hints, base.prompt->media_exclusions, prefix_->taps(), prefix_->index().config().cost,
+                {.tokens = next.prompt, .base = source.reused_tokens, .computed = computed, .cached = source.branch_tokens},
+                next.source->tap_hints, next.source->media_exclusions, prefix_->taps(), prefix_->index().config().cost,
                 static_cast<std::uint32_t>(plan_.prompt_step(next.media != nullptr)), plan_.mtp, [&](std::uint32_t at) {
                     return p.identity->can_restore(at) && !(next.gate.cut() && at < pc::kBlockTokens);
                 });
@@ -293,7 +297,10 @@ ReplayProgress Program::advance_replay(SequenceHandle s, runtime::ExecutionTimin
         n = l.processed < l.prompt ? std::min<std::uint32_t>(n, l.prompt - l.processed)
                                    : std::min<std::uint32_t>(n, static_cast<std::uint32_t>(generated_limit()));
     }
+    if (!l.prefix.taps.empty()) { n = std::min(n, l.prefix.taps.front().position - l.processed); } // below replay_end: a cut's
+    (void)pair_boundaries(l, static_cast<int>(n)); // the sums the prompt's own calls had
     run({&s, 1}, n, false, false);
+    if (l.gate.cut() && l.processed < l.prompt) { l.gate.cut_tokens += std::min(n, l.prompt - l.processed); }
     l.processed += n;
     const bool complete = l.processed == l.replay_end;
     if (complete) {
@@ -301,6 +308,7 @@ ReplayProgress Program::advance_replay(SequenceHandle s, runtime::ExecutionTimin
         recount(static_cast<int>(s.lane));
     }
     sync();
+    if (l.processed < l.prompt) { capture_prefix(l, s.lane); } // before the promotions (settle_experts)
     if (route_columns_) { settle_experts({}, !complete); }
     return {n, complete, elapsed(start, wait_ns_)};
 }
@@ -360,31 +368,38 @@ bool Program::probe_gate(SequenceHandle s) {
     if (!ablate::record_gate_score(l.gate, score, gate, gate_table_)) {
         expert_diagnostic(DiagnosticLevel::Warning, "Mistral 5 ablation gate ignored nonfinite features");
     }
-    auto& p = l.prefix;
-    if (!l.gate.cut()) {
-        if (!l.gate.undecided()) {
-            std::erase_if(p.taps, [&](const auto& tap) { return tap.position < l.processed; });
-        }
-        return false;
-    }
+    if (!l.gate.cut()) { return false; }
     if (route_columns_) { settle_experts(); }
-    // The undecided pass used private pages and published no
-    // snapshots. Reuse those allocations, overwriting every valid
-    // position. The first successor also replaces the draft carry.
-    reset_lane(s.lane);
-    switch_cut(s.lane, true);
-    if (p.identity) {
-        p.cut_extras = ablate::cut_extras(p.identity->block_extras, l.prompt);
-        p.cut_hashes = pc::block_lookup_hashes(std::span<const TokenId>(l.tokens).first(l.prompt), p.cut_extras);
-        std::erase_if(p.taps, [](const auto& tap) { return tap.position < pc::kBlockTokens; });
+    // The lane may share its pages with the cache. Its resume takes others,
+    // and the deepest of the cut's own state that the cache holds.
+    if (prefix_ && l.source->reusable && l.options.allow_prefix_reuse) {
+        auto cut = std::make_shared<PreparedPromptData>(*l.source);
+        key_by_cut(*cut);
+        l.source = std::move(cut);
     }
-    l.processed = 0;
+    l.restart = true;
     return true;
 }
 
+std::uint32_t Program::tail_tap(const Lane& l) const noexcept {
+    const auto& taps = l.prefix.taps;
+    if (!plan_.tail_state.bytes || flags_ || taps.size() != 1 || taps[0].position + 1 != l.prompt || taps[0].position <= l.processed || l.media ||
+        l.replay_end || l.restart || l.gate.undecided() || l.gate.limit() || !l.options.requested_output_tokens) {
+        return 0;
+    }
+    const auto width = taps[0].position - l.processed;
+    if (width >= static_cast<std::uint32_t>(std::min(prompt_limit(), plan_.chunk))) { return 0; }
+    // The reply's first token must not take another arithmetic than in a call of its own. mxfp4-bf16-short-prompt asks for that
+    // of the wider calls. Without it no call under kAheadPromptColumns is mixed.
+    const int columns = static_cast<int>(width) + 1;
+    const auto experts = prompt_experts(columns);
+    return experts == prompt_experts(1) || (experts == PromptExperts::Mixed && columns < kAheadPromptColumns) ? width : 0;
+}
+
 std::uint32_t Program::next_prompt_call(const Lane& l) const noexcept {
-    const auto n = std::min<std::uint32_t>(std::max(prompt_limit(), pair_limit(l)), l.prompt - l.processed);
-    if (const auto probe = l.gate.limit()) { return std::min(n, *probe + 1 - l.processed); }
+    if (const auto tap = tail_tap(l)) { return tap + 1; }
+    auto n = std::min<std::uint32_t>(std::max(prompt_limit(), pair_limit(l)), l.prompt - l.processed);
+    if (const auto probe = l.gate.limit()) { n = std::min(n, *probe + 1 - l.processed); }
     return l.prefix.taps.empty() ? n : std::min(n, l.prefix.taps.front().position - l.processed);
 }
 
@@ -415,25 +430,62 @@ PrefillProgress Program::advance_prefill(SequenceHandle s, runtime::ExecutionTim
         time();
         return result;
     }
+    if (const int second = pair_boundaries(l, static_cast<int>(n)); second && shares_boundaries(s)) {
+        const auto spare = 1U - s.lane;
+        run_boundaries(s, n, second, spare);
+        result.processed_prompt_tokens = n + second;
+        index_copies(s.lane, l.processed + result.processed_prompt_tokens);
+        sync();
+        l.processed += n;
+        capture_prefix(l, spare);
+        l.processed += second;
+        capture_prefix(l, s.lane);
+        if (route_columns_) { settle_experts({}, true); }
+        time();
+        return result;
+    }
     result.processed_prompt_tokens = n;
     result.complete = l.processed + n == l.prompt;
     const bool sample = result.complete && l.options.requested_output_tokens != 0;
-    run({&s, 1}, n, false, sample);
+    // A client may return only visible text or a tool call, without reasoning. Keep
+    // the prompt just before generation even when the user turn follows a nearby
+    // shared system or tools boundary. Only use the call already scheduled.
+    if (sample && plan_.free_resume && lanes_.size() == 1 && l.prefix.identity && l.prefix.taps.empty() &&
+        !l.options.background && !l.media && l.prefix.captures.size() < prefix_->taps().max_new_taps &&
+        n > pc::kMinimumForwardTokens && n <= pc::kMinimumTapSeparation &&
+        (l.source->history == ReplyHistory::Answer || l.source->history == ReplyHistory::Unknown) &&
+        (!plan_.mtp || (l.prompt - 1) % pc::kBlockTokens) && l.source->can_restore(l.prompt - 1)) {
+        l.prefix.taps.push_back({.position = l.prompt - 1, .placement = pc::TapPlacement::Flexible});
+        if (!tail_tap(l)) { l.prefix.taps.clear(); }
+    }
+    const int tap = static_cast<int>(tail_tap(l));
+    // What the call publishes inside it goes again if the call, or the draw behind it, fails.
+    struct Withdraw {
+        bool& withdraw;
+        bool armed;
+        ~Withdraw() { withdraw = withdraw || armed; }
+    } published{l.prefix.withdraw, tap != 0};
+    run({&s, 1}, n, false, sample, false, nullptr, false, nullptr, {}, tap);
     l.processed += n;
     if (!sample) { index_copies(s.lane, l.processed); } // while the call runs; with a first token to draw, once that is launched (draw)
     if (probe) { l.gate.stock_tokens += n; }
     if (l.gate.cut()) { l.gate.cut_tokens += n; }
     const auto advanced = l.processed;
     if (probe && *probe + 1 == advanced && probe_gate(s)) {
+        // The stock call is dropped: the resumed lane computes the prompt with the cut up to where it began, and goes on.
+        l.processed -= n;
+        result.processed_prompt_tokens = 0;
+        result.recut_prompt_tokens = n;
         result.complete = false;
-        result.rewound_prompt_tokens = advanced;
+        result.ablation_restart = true;
     } else if (sample) {
         if (!l.options.readout_tokens.empty()) { result.readout.emplace(); }
         result.pending.emplace(draw({&s, 1}, false, masks, result.readout ? &*result.readout : nullptr));
+        published.armed = false;
     } else {
         sync();
+        if (!result.complete) { capture_prefix(l, s.lane); }
         if (route_columns_) { settle_experts({}, !result.complete); }
-        if (!result.complete && !l.gate.undecided()) { capture_prefix(l, s.lane); }
     }
     time();
     return result;
@@ -462,7 +514,8 @@ void Program::index_copies(std::uint32_t slot, std::size_t end) {
     if (!plan_.copies) { return; }
     auto& l = lanes_[slot];
     if (!l.indexed) {
-        l.indexed = runtime::speculative::begin_history(proposers_, slot, l.tokens, [&](std::size_t i) { return !lanes_[i].active; });
+        l.indexed = runtime::speculative::begin_history(proposers_, slot, l.tokens, [&](std::size_t i) { return !lanes_[i].active; },
+            runtime::speculative::NgramProposer::Reuse::AlsoShortRetry);
         if (l.indexed >= l.prompt) { proposers_[slot]->follow_records(l.source->records); } // the index holds the whole prompt
     }
     end = std::min(end, l.tokens.size());
@@ -503,8 +556,17 @@ PendingBatch Program::decode(std::span<const SequenceHandle> rows, std::span<con
     if (pending_ || rows.empty() || rows.size() != budgets.size() || rows.size() > lanes_.size()) {
         throw std::logic_error("invalid Mistral 5 decode batch");
     }
+    bool close_pair = false;
     for (const auto s : rows) {
         auto& l = lane(s);
+        // A one-token thinking close leaves two known inputs. Automatic MTP
+        // can process both with the generated-token replay kernels and draw
+        // directly from the last one, saving a separate round for the anchor.
+        if (l.processed + 2 == l.tokens.size() && l.processed >= l.prompt && rows.size() == 1 && plan_.auto_drafts &&
+            !model_.lossless && !model_.dynamic_lora && l.options.constraint.empty() && generated_limit() >= 2) {
+            close_pair = true;
+            continue;
+        }
         // A control row can have additional committed input tokens.
         while (l.processed + 1 < l.tokens.size()) {
             const auto n = std::min<std::size_t>(static_cast<std::size_t>(generated_limit()), l.tokens.size() - 1 - l.processed);
@@ -516,13 +578,13 @@ PendingBatch Program::decode(std::span<const SequenceHandle> rows, std::span<con
             l.processed += static_cast<std::uint32_t>(n);
         }
     }
-    const bool copying = plan_.copies && rows.size() == 1;
+    const bool copying = plan_.copies && rows.size() == 1 && !close_pair;
     // Two requests: every row that has a copy verifies it, in one round.
     using runtime::speculative::CopyPolicy;
     const bool pair = rows.size() == 2 && !plan_.pair_copies().empty();
     std::array<runtime::speculative::NgramMatch, 2> copies;
     std::uint32_t pair_context = 0;
-    const bool timed = plan_.paths && rows.size() == 1;
+    const bool timed = plan_.paths && rows.size() == 1 && !close_pair;
     runtime::speculative::NgramMatch copy;
     DraftPaths tree;
     bool ahead = false; // drafted first, the verified prefix chosen then
@@ -533,9 +595,37 @@ PendingBatch Program::decode(std::span<const SequenceHandle> rows, std::span<con
         return speculate(rows, std::span(extents).first(tree.count), tree.width - 1, masks, {}, &tree);
     };
     auto batch = [&]() {
+        if (close_pair) {
+            // Both columns enter MTP history in run(). Keep the ordinary
+            // decode position and random stream for the single draw.
+            run(rows, 2, false, true, false, masks);
+            return draw(rows, true, masks);
+        }
         if (copying) {
             auto& l = lane(rows[0]);
-            copy = find_copy(rows[0], budgets[0].generated_tokens_remaining);
+            // The sampled marker and tool name identify a particular
+            // structured proposal even before a generic copy is useful.
+            const auto remaining = budgets[0].generated_tokens_remaining;
+            if (l.source->call_header && plan_.auto_drafts && l.options.constraint.empty() && remaining > 1) {
+                const auto body = std::span<const TokenId>(l.source->listings.front());
+                const auto generated = std::span<const TokenId>(l.tokens).subspan(l.prompt);
+                const auto output = generated.last(std::min(body.size(), generated.size()));
+                const auto marker = std::find(output.rbegin(), output.rend(), body.front());
+                if (marker != output.rend()) {
+                    const auto seen = static_cast<std::size_t>(marker - output.rbegin()) + 1;
+                    if (seen >= l.source->call_header && seen < body.size() &&
+                        std::ranges::equal(output.last(seen), body.first(seen))) {
+                        const int n = std::min({draft_room(l), static_cast<int>(remaining - 1), plan_.copies,
+                                                static_cast<int>(body.size() - seen), copy_pressure_.cap()});
+                        if (n > 0) {
+                            copy.matched = static_cast<std::uint32_t>(seen);
+                            const auto own = body.subspan(seen, n);
+                            return speculate(rows, {&n, 1}, n, masks, {&own, 1});
+                        }
+                    }
+                }
+            }
+            copy = find_copy(rows[0], remaining);
             const int held = static_cast<int>(copy.tokens.size());
             const int n    = long_copies ? held : copy_policy_.choose(l.copies, copy.matched, std::min(held, copy_pressure_.cap()), l.processed);
             if (n) {
@@ -844,11 +934,14 @@ FinishResult Program::finish(SequenceHandle s) noexcept {
     }
     result.constrained_draws = std::move(l.draws);
     if (prefix_) {
-        // The next turn repeats this reply, so it resumes at its end. An
-        // image is worth copying for a page of tokens or more. A decision
-        // (publish_endpoint) has no next turn.
+        // Keep a short endpoint if the client returns reasoning or may still do so.
+        // Decisions have no next turn.
         try {
-            if (l.options.publish_endpoint) { capture_generated(l, s.lane, pc::kBlockTokens); }
+            if (l.options.publish_endpoint) {
+                const auto history = l.source->history;
+                const bool repeats = lanes_.size() == 1 && (history == ReplyHistory::WithReasoning || history == ReplyHistory::Unknown);
+                capture_generated(l, s.lane, repeats ? pc::kMinimumForwardTokens : pc::kBlockTokens);
+            }
         } catch (const DeviceMemoryExhausted&) {
             result.device_error = std::current_exception(); // the reply is whole; the Engine recovers the device
         }

@@ -237,6 +237,18 @@ int main() {
                               engine.lossless && !engine.fast_paths,
                           "the planned Engine options are the start's");
         failures += check(parse({"infernix-serve", "model.ninfer"}).plan_path.empty(), "no --plan: a start");
+        const ServeOptions beside = parse({"infernix-serve", "model.ninfer", "--plan", "plan.json", "--plan-freed-vram-mib",
+                                           "31729", "--plan-freed-ram-mib", "77113"});
+        failures += check(beside.plan_release.vram_bytes == (31729ULL << 20) && beside.plan_release.ram_bytes == (77113ULL << 20) &&
+                              planned.plan_release.vram_bytes == 0 && planned.plan_release.ram_bytes == 0,
+                          "the memory a plan counts as free");
+        failures += check(!parse_error({"infernix-serve", "model.ninfer", "--plan-freed-ram-mib", "0"}).empty() &&
+                              !parse_error({"infernix-serve", "model.ninfer", "--plan-freed-vram-mib", "0"}).empty() &&
+                              !parse_error({"infernix-serve", "model.ninfer", "--plan-freed-ram-mib", "1"}).empty() &&
+                              !parse_error({"infernix-serve", "model.ninfer", "--plan-freed-vram-mib", "1"}).empty() &&
+                              !parse_error({"infernix-serve", "model.ninfer", "--plan", "p.json", "--plan-freed-vram-mib",
+                                            "18446744073709551615"}).empty(),
+                          "a start took memory as freed, or a size overflowed");
         failures += check(!parse_error({"infernix-serve", "model.ninfer", "--plan"}).empty(),
                           "--plan without a file accepted");
         failures += check(serve_usage_text("infernix-serve").find("--plan FILE") != std::string::npos,
@@ -1151,6 +1163,11 @@ int main() {
                       "--ram-free-mib must default to 4 GiB");
     failures += check(parse({"infernix-serve", "model.ninfer", "--ram-free-mib", "6144"}).ram_free_bytes == (6144ULL << 20),
                       "--ram-free-mib must set the RAM left free");
+    // --gpu-awake-seconds: off unless given, at most an hour.
+    failures += check(parse({"infernix-serve", "model.ninfer"}).gpu_awake_seconds == 0 &&
+                          parse({"infernix-serve", "model.ninfer", "--gpu-awake-seconds", "60"}).gpu_awake_seconds == 60 &&
+                          parse({"infernix-serve", "model.ninfer", "--gpu-awake-seconds", "3600"}).gpu_awake_seconds == 3600,
+                      "--gpu-awake-seconds must default to 0 and take up to an hour");
     // --keep-awake: the PC does not go to sleep while requests run unless it is off.
     failures += check(parse({"infernix-serve", "model.ninfer"}).keep_awake &&
                           !parse({"infernix-serve", "model.ninfer", "--keep-awake", "off"}).keep_awake &&

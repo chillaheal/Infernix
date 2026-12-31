@@ -104,12 +104,18 @@ public:
 
     // Starts a history over this index and returns how many of its tokens it need not be given: a conversation's next turn
     // begins with the last one's text, at 131,072 tokens some 400,000 inserts (3 to 4 ms; going on takes 0.2). What the last history held beyond that stays as a
-    // source of its own. An index that shares less than kLeastShared tokens, or whose ring the rest and an answer would
-    // overrun, is emptied (0).
+    // source of its own. Even a short prompt can match an earlier history
+    // with an answer behind it. Otherwise require the ordinary long prefix.
+    // In either case leave room for the rest of the input and an answer.
     [[nodiscard]] std::size_t begin(std::span<const Token> history) { return begin(history, shared(history)); }
     // `kept`: shared(history), where the caller has it.
-    [[nodiscard]] std::size_t begin(std::span<const Token> history, std::size_t kept) {
-        if (kept < kLeastShared || end_ - live_begin() + (history.size() - kept) + kOutputRoom > tokens_.size()) {
+    enum class Reuse { LongPrefix, AlsoShortRetry };
+    [[nodiscard]] std::size_t begin(std::span<const Token> history, std::size_t kept, Reuse reuse = Reuse::LongPrefix) {
+        const bool replay = reuse == Reuse::AlsoShortRetry && kept >= kResumeMatch && kept == history.size() && kept < indexed_;
+        // On a retry the whole prompt is already present. On small rings,
+        // reserve the same half for output as when admitting copy sources.
+        const auto room = replay ? std::min(kOutputRoom, tokens_.size() / 2) : kOutputRoom;
+        if ((!replay && kept < kLeastShared) || end_ - live_begin() + (history.size() - kept) + room > tokens_.size()) {
             clear();
             return 0;
         }
@@ -206,11 +212,12 @@ public:
         boundary();
     }
 
-    // Indexes the latest of `sources` that leave the ring room for a history of `history` tokens and kOutputRoom of output, in
-    // their order, equal ones once. Those an earlier turn brought are still there (begin()).
+    // Index the latest sources in order, equal ones once. Reserve up to
+    // half the ring for output. A small context would otherwise reserve
+    // the entire ring before considering even one short tool listing.
     void ingest_latest(std::span<const std::vector<Token>> sources, std::size_t history) {
         const std::size_t used = std::max(history, static_cast<std::size_t>(end_ - live_begin()));
-        std::size_t room  = tokens_.size() - std::min(tokens_.size(), used + kOutputRoom);
+        std::size_t room  = tokens_.size() - std::min(tokens_.size(), used + std::min(kOutputRoom, tokens_.size() / 2));
         std::size_t first = sources.size();
         std::vector<char> held(sources.size(), 0);
         while (first > 0) {
@@ -663,7 +670,11 @@ private:
         if (left_.source != 0 && source >= left_.source && source - left_.source <= kResumeAhead && end_ > left_.own &&
             left_.source >= live_begin()) {
             const std::uint64_t run = std::min<std::uint64_t>({matched, source - left_.source, end_ - left_.own});
-            learn(left_.source, source - run, left_.own, end_ - run);
+            // An insertion has no replaced token. Anchor it at the first
+            // unchanged token after the edit in the rejoined source.
+            // This also gives carry() a nonzero distance to advance.
+            const auto anchor = source - run == left_.source && end_ - run > left_.own && run >= 1 ? 1U : 0U;
+            learn(left_.source, source - run + anchor, left_.own, end_ - run + anchor);
             left_ = {};
         } else if (end_ - left_.own > kResumeAhead) {
             left_ = {};
@@ -675,7 +686,6 @@ private:
     }
 
     void learn(std::uint64_t from, std::uint64_t from_end, std::uint64_t to, std::uint64_t to_end) const {
-        // An insertion has no word of the source to know its next place by.
         if (from == from_end || from_end - from > kChangeTokens || to_end - to > kChangeTokens) { return; }
         Change change;
         for (; from < from_end; ++from) { change.from.push_back(at(from)); }
@@ -861,14 +871,15 @@ private:
 // there), which changes places with it. Returns how many of the history's tokens it holds (NgramProposer::begin).
 template <class Free>
 [[nodiscard]] std::size_t begin_history(std::span<std::unique_ptr<NgramProposer>> indexes, std::size_t lane,
-                                        std::span<const NgramProposer::Token> history, Free&& free) {
+                                        std::span<const NgramProposer::Token> history, Free&& free,
+                                        NgramProposer::Reuse reuse = NgramProposer::Reuse::LongPrefix) {
     std::size_t best = lane, most = indexes[lane]->shared(history);
     for (std::size_t i = 0; i < indexes.size(); ++i) {
         if (i == lane || !free(i)) { continue; }
         if (const std::size_t n = indexes[i]->shared(history); n > most) { best = i, most = n; }
     }
     if (best != lane) { std::swap(indexes[lane], indexes[best]); }
-    return indexes[lane]->begin(history, most);
+    return indexes[lane]->begin(history, most, reuse);
 }
 
 } // namespace infernix::runtime::speculative

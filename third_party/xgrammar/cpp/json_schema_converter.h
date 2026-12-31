@@ -300,6 +300,8 @@ class JSONSchemaConverter {
    * \return The grammar AST.
    */
   Grammar Convert(const SchemaSpecPtr& spec);
+  // JSON answers and tool arguments with up to 32 characters of whitespace.
+  static Grammar ConvertBounded(const SchemaSpecPtr& spec, bool any_order, RefResolver resolver);
 
   /*! \brief Whether \p format is compiled to a regex, which shadows minLength/maxLength. */
   static bool IsBuiltinFormat(const std::string& format) {
@@ -537,6 +539,8 @@ class JSONSchemaConverter {
 
  protected:
   GenerateCacheManager rule_cache_manager_;
+  Grammar ConvertRoot(const SchemaSpecPtr& spec);
+  void SetResolver(RefResolver resolver) { ref_resolver_ = std::move(resolver); }
 
  private:
   void AddHelperRules();

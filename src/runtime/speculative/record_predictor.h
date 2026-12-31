@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,7 +31,7 @@ struct RecordSources {
     std::vector<std::string> texts;                               // the prompt's texts that may hold lists of records
 };
 
-// Whether a text may hold a list of records, cheaply: it has several objects with quoted names.
+// Whether a text may hold a list of objects, positional rows, key-value logs or a delimited table.
 [[nodiscard]] bool may_hold_records(std::string_view text) noexcept;
 
 class RecordPredictor {
@@ -64,15 +65,32 @@ private:
     };
     // A list in the prompt: its records' plain values by their path, spelled as they stand there (a string without its quotes).
     struct List {
-        std::size_t fields = 0;
-        std::vector<std::vector<std::string>> records; // [record][field]; a missing one is empty
-        std::unordered_multimap<std::uint64_t, std::uint32_t> places; // a value's hash: record * fields + field
+        struct Value {
+            std::uint32_t field = 0;
+            std::string text;
+        };
+
+        std::vector<std::vector<Value>>
+            records; // each record's fields in ascending order, only those it has
+        std::unordered_multimap<std::uint64_t, std::array<std::uint32_t, 2>>
+            places; // a value's hash: record, field
+        // The value of a record's field, or null where the record or the field is missing or empty.
+        [[nodiscard]] const std::string* value(std::ptrdiff_t record, std::uint32_t field) const;
     };
     // The list's field that a column of the reply's records is made from: the piece at `at` is that of record `record`.
+    enum class Projection : std::uint8_t { Direct, Filename, Stem, Join, Decimal, DayFirst, MonthFirst, Pair, Slice, Grouped, Arithmetic, Csv };
     struct Source {
         std::int32_t field = -1;
+        std::uint16_t prefix = 0, suffix = 0; // fixed bytes around the field in the piece at 'at'
         std::size_t at     = 0;
-        std::size_t record = 0;
+        std::uint32_t record = 0; // the same index as List::places
+        Projection projection = Projection::Direct;
+        char separator = 0; // delimiter, infix length, operation or decimal places
+        std::uint16_t other = 0; // second field of a join
+
+        [[nodiscard]] std::optional<std::string> render(const List& list, std::ptrdiff_t row, std::string_view pattern) const;
+        [[nodiscard]] bool infer(const List& list, std::ptrdiff_t row, std::ptrdiff_t step,
+                                 std::string_view now, std::string_view before);
     };
 
     [[nodiscard]] std::string_view text(const Piece& piece) const noexcept {
@@ -82,10 +100,10 @@ private:
     void read_pieces();
     void begin_line();
     // The next piece's end, or nullopt: it can still grow, or change its kind, with what follows.
-    [[nodiscard]] std::optional<Piece> next_piece() const;
+    [[nodiscard]] std::optional<Piece> next_piece();
     void piece_done();
     void find_period();
-    [[nodiscard]] std::optional<std::string> value(std::size_t index, const std::vector<std::string>& predicted) const;
+    [[nodiscard]] std::optional<std::string> value(std::size_t index, std::string_view draft, std::span<const std::size_t> ends) const;
     [[nodiscard]] std::optional<std::string> from_list(std::size_t index, Kind kind) const;
     void find_sources();
     void parse_lists();
@@ -98,6 +116,11 @@ private:
     // The lines' beginnings, and what the present one's cells are divided by (its two predecessors have as many): 0, words and marks.
     std::vector<std::uint32_t> lines_;
     char delimiter_ = 0;
+    // The unfinished piece may span many tokens. Offsets survive text_ growing and a copied predictor.
+    std::size_t scan_ = 0;
+    bool quoted_ = false;  // inside a quoted table cell
+    bool fraction_ = false; // already passed the decimal point
+    bool closed_ = false;   // quoted string waiting for a possible name separator
     std::unordered_map<std::uint64_t, std::uint32_t> ends_; // the hash of what a line or an object ended with: the piece behind it
     std::size_t last_end_ = 0;                              // the piece behind the last such end
     std::size_t period_   = 0;                              // pieces a record; 0: no list

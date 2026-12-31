@@ -2,6 +2,7 @@
 
 // Small fixed-capacity request execution for every backend.
 
+#include "core/clock_hold.h"
 #include "core/cpu_topology.h"
 #include "core/device.h"
 #include "core/nvtx.h"
@@ -128,6 +129,7 @@ public:
                            options.max_pending_requests),
           pending_timeout_(std::chrono::milliseconds(options.pending_timeout_ms)),
           queue_holds_(options.context_cache.enabled && options.context_cache.hybrid.queue_holds),
+          gpu_awake_(std::chrono::seconds(options.gpu_awake_seconds)),
           tool_call_hold_(options.context_cache.enabled
                               ? options.context_cache.hybrid.tool_call_hold.value_or(
                                     std::chrono::milliseconds{0})
@@ -153,6 +155,7 @@ public:
         const DecodeShare decode_share = decode_share_from_environment();
         scheduler_.set_decode_share(decode_share);
         decode_share_armed_ = decode_share.share > 0.0;
+        if (gpu_awake_.count() != 0) { clocks_ = std::make_unique<ClockHold>(options.device); }
         if (options.context_cache.enabled &&
             !options.context_cache.hybrid.persistent_file.empty()) {
             prefix_save_interval_ = options.context_cache.hybrid.persistent_save_interval;
@@ -3041,6 +3044,17 @@ private:
         }
     }
 
+    // Whether this cycle's prompt unit ends its prompt, as the Program foresees it.
+    [[nodiscard]] bool next_unit_begins_reply() const {
+        auto lanes = slots_;
+        for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+            if (!runnable_units_[lane] || (lanes[lane] && lanes[lane]->cancelled.load(std::memory_order_acquire))) { lanes[lane].reset(); }
+        }
+        const auto next = prefill_primary_ ? prefill_primary_ : scheduler_.next_prefill(lanes, max_concurrency_);
+        return next && lanes[*next] && lanes[*next]->sequence && lanes[*next]->is_prefilling() &&
+               instance_.program->prefill_may_complete(*lanes[*next]->sequence);
+    }
+
     enum class ReservationScope { Round, Prefill };
 
     // Reserves this cycle's units, the progress owner's first (resource-scheduling §5.1). Under
@@ -3844,6 +3858,11 @@ private:
                         wake = wake ? std::min(*wake, *retry) : *retry;
                     }
                     if (tool_holds_end_) { wake = wake ? std::min(*wake, *tool_holds_end_) : *tool_holds_end_; }
+                    // An agent's tools run between its requests: the clocks stay up for the next one.
+                    if (clocks_ && worker_busy_at_ != Clock::time_point{}) {
+                        clocks_->hold(worker_busy_at_ + gpu_awake_);
+                        clocks_held_ = true;
+                    }
                     if (!wake) {
                         queue_cv_.wait(lock, woken);
                     } else if (!queue_cv_.wait_until(lock, *wake, woken)) {
@@ -3890,6 +3909,7 @@ private:
                         continue;
                     }
                 }
+                if (std::exchange(clocks_held_, false)) { clocks_->release(); }
                 // Requests run: the Program resizes what follows its rounds at their own boundaries (the expert cache);
                 // what a waker asked for meanwhile (the RAM tiers) runs before this round (maintain_busy).
                 maintain_busy = std::exchange(maintenance_requested_, false);
@@ -4102,6 +4122,7 @@ private:
                     }
                     decode = selected;
                 }
+                if (!decode.empty() && scheduler_.hold_round(next_unit_begins_reply())) { decode = {}; }
                 if (!decode.empty()) {
                     set_host_work_class(HostWorkClass::Decode, decode.lane_span());
                     const ServiceMark mark = service_mark();
@@ -4311,6 +4332,7 @@ private:
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool queue_holds_;
+    const std::chrono::seconds gpu_awake_; // EngineOptions::gpu_awake_seconds
     // How long a tool-call hold lasts (zero: none).
     const std::chrono::milliseconds tool_call_hold_;
     std::optional<Clock::time_point> tool_holds_end_; // when the last tool-call hold placed runs out (the worker's)
@@ -4419,6 +4441,8 @@ private:
     // prepared or started (candidates RX-136, EA-04).
     std::uint64_t next_turn_registrations_ = 0;
     Clock::time_point worker_busy_at_{};                   // worker: the end of the last cycle that had work
+    std::unique_ptr<ClockHold> clocks_;                    // EngineOptions::gpu_awake_seconds; null without it
+    bool clocks_held_ = false;                             // worker: since its last idle wait
     // worker (watch_progress): since when the Engine has held requests and completed nothing, and whether
     // that was reported.
     static constexpr std::chrono::seconds kNoProgressWarning{30};

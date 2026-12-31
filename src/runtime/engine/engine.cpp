@@ -6,6 +6,7 @@
 #include "core/nvtx.h"
 #include "core/io_priority.h"
 #include "core/power_throttling.h"
+#include "core/released_memory.h"
 #include "core/startup.h"
 #include "core/temporary_switches.h"
 #include "core/vram_budget.h"
@@ -777,7 +778,8 @@ std::string Engine::artifact_architecture(const std::filesystem::path& artifact)
     return (*names)[0].get<std::string>();
 }
 
-EnginePlan Engine::plan(EngineOptions engine_options) {
+EnginePlan Engine::plan(EngineOptions engine_options, EnginePlanRelease release) {
+    const ScopedReleasedMemory released(release.vram_bytes, release.ram_bytes);
     if (engine_options.gpu_step_trace) { gpu_steps::enable(); } // its counts and the graphs' room, as a start takes them
     // Destroyed last, after the plan's device context: the caller's device is its own again, whether the plan
     // succeeds or throws.
@@ -906,7 +908,7 @@ ScoreResult Engine::score_tokens(std::vector<TokenId> tokens, std::uint32_t firs
             "score_tokens needs candidates_per_position candidates for every scored position");
     }
     if (options.logits_positions.size() > kMaximumScoreLogitPositions ||
-        !std::ranges::is_sorted(options.logits_positions, std::ranges::less_equal{}) ||
+        std::ranges::adjacent_find(options.logits_positions, std::ranges::greater_equal{}) != options.logits_positions.end() ||
         (!options.logits_positions.empty() && options.logits_positions.back() >= positions)) {
         throw std::invalid_argument("score_tokens logits_positions must be strictly ascending scored positions, at "
                                     "most kMaximumScoreLogitPositions");

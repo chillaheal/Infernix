@@ -8,13 +8,27 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
+
+static std::size_t requested = 0; // bytes asked of operator new
+
+void* operator new(std::size_t bytes) {
+    requested += bytes;
+    if (void* p = std::malloc(bytes)) { return p; }
+    throw std::bad_alloc();
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -121,6 +135,15 @@ void test_series() {
                const std::string id = std::to_string(i + 1);
                return "| " + id + std::string(4 - id.size(), ' ') + "| row " + id + std::string(5 - id.size(), ' ') + "|\n";
            })), 9.5, 0.95);
+    expect("quarter hours", replay("id,start,status\n" + repeated(48, [](int i) {
+               return std::to_string(i) + "," + padded(8 + i / 4, 2) + ":" + padded(i % 4 * 15, 2) + ",open\n";
+           })), 6.0, 0.94);
+    expect("months spanning leap day", replay("id,date,status\n" + repeated(45, [](int i) {
+               return std::to_string(i) + ",2024-" + (i < 10 ? "01-" + padded(22 + i, 2) : i < 39 ? "02-" + padded(i - 9, 2) : "03-" + padded(i - 38, 2)) + ",open\n";
+           })), 6.0, 0.94);
+    expect("worksheet letters", replay("id,column,status\n" + repeated(65, [](int i) {
+               return std::to_string(i) + "," + (i < 26 ? "" : i < 52 ? "A" : "B") + char('A' + i % 26) + ",open\n";
+           })), 6.0, 0.94);
     // Values that wrap round: two equal steps, then a jump. Nothing tells them, and none may be drafted wrong again and again.
     expect("prices and remainders that wrap round", replay("[" + repeated(60, [&](int i) {
                return "{\"id\": " + std::to_string(i + 1) + ", \"pieces\": " + std::to_string(i * 7919 % 480) + ", \"price\": " + std::to_string(i * 6151 % 9000 / 100) + "." +
@@ -134,6 +157,157 @@ void test_series() {
 }
 
 // A list in the prompt, written as something else: values from its records, in another order, some left out.
+void test_prompt_tables() {
+    require(!may_hold_records("a,b\nc,d") && !may_hold_records("a,b\nc,d,e\nf,g") &&
+                !may_hold_records("a,b\n\"c,d\nx,y\nf,g"), "accepted broken or short table");
+    const std::string wide = repeated(65, [](int) { return "column,"; }) + "end\n";
+    const std::string long_field = "key," + std::string(4097, 'x') + "\n";
+    require(!may_hold_records(wide + wide + wide) && !may_hold_records(long_field + long_field + long_field),
+            "oversized rows admitted");
+    const auto id = [](int i) { return std::to_string(10000 + i * 6181 % 89001); };
+    const auto amount = [](int i) { return std::to_string(100 + i * 331 % 899); };
+    const auto reply = [&](int i) { return "{\"price\":" + amount(i) + ",\"key\":\"" + id(i) + "\"},\n"; };
+    const auto check = [&](const char* label, const std::string& input) {
+        require(may_hold_records(input), label);
+        expect(label, replay(repeated(40, reply), {input}), 7.0, 0.95);
+    };
+    const std::string alternating = "key,amount\n" + repeated(120, [&](int i) { return id(i) + "," + amount(i) + "\n"; });
+    expect("every second record", replay(repeated(40, [&](int i) { return reply(i * 2); }), {alternating}), 7.0, 0.95);
+    expect("every third in reverse", replay(repeated(40, [&](int i) { return reply(119 - i * 3); }), {alternating}), 7.0, 0.95);
+    std::string by_id, ids, costs;
+    for (int i = 0; i < 40; ++i) {
+        if (i) { by_id += ','; ids += ','; costs += ','; }
+        ids += "\"" + id(i) + "\"";
+        costs += amount(i);
+        by_id += "\"" + id(i) + "\":{\"amount\":" + amount(i) + "}";
+    }
+    const auto horizontal = [&](auto value) {
+        return repeated(40, [&](int i) { return (i ? "," : "") + value(i); }) + "\n";
+    };
+    check("transposed", horizontal(id) + horizontal(amount) + horizontal([](int i) { return std::to_string(i); }));
+    const auto first = repeated(40, [&](int i) { return id(i) + ",East\n"; });
+    check("join on id", first + "\n" + repeated(40, [&](int i) { return id(39 - i) + "," + amount(39 - i) + "\n"; }));
+    check("zip rows", first + "\n" + repeated(40, [&](int i) { return "West," + amount(i) + "\n"; }));
+    check("unique rows", repeated(40, [&](int i) {
+        const auto row = id(i) + "," + amount(i) + "\n";
+        return i % 3 ? row : row + row;
+    }));
+    check("HTML table", repeated(40, [&](int i) { return "<tr><td>" + id(i) + "</td><td>" + amount(i) + "</td></tr>\n"; }));
+    check("semicolon", repeated(40, [&](int i) { return "\"" + id(i) + "\";\"blue, red\";" + amount(i) + "\r\n"; }));
+    check("INI sections", repeated(40, [&](int i) { return "[" + id(i) + "]\ncost = " + amount(i) + "\n\n"; }));
+    check("single quotes", repeated(40, [&](int i) { return "{'sku': '" + id(i) + "', 'price': " + amount(i) + "}\n"; }));
+    std::string lookup;
+    for (int i = 0; i < 40; ++i) {
+        if (i) { lookup += ','; }
+        lookup += "\"" + id(i) + "\":" + amount(i);
+    }
+    check("flat maps", "{" + lookup + "}");
+    require(!may_hold_records("[first]\nx=1\nx=2\n[second]\nx=1\nx=3\n[third]\nx=5\nx=6\n"), "duplicate INI keys");
+    require(!may_hold_records("<tr><td>a</td><td>b</td></tr>\n<tr><td>b</td></tr>\n<tr><td>c</td><td>d</td></tr>\n"), "ragged HTML");
+    check("keyed records", "{" + by_id + "}");
+    const auto route = [&](int i) { return "Station " + id(i) + " - " + amount(i); };
+    const auto numbered = repeated(40, [&](int i) { return std::to_string(i + 1) + "," + route(i) + ",East\n"; });
+    expect("one-column bullet input", replay(numbered, {repeated(40, [&](int i) { return "- " + route(i) + "\n"; })}), 6.0, 0.95);
+    const auto route_labels = "[" + repeated(40, [&](int i) { return (i ? ",\"" : "\"") + route(i) + "\""; }) + "]";
+    expect("flat string array", replay(numbered, {route_labels}), 6.0, 0.95);
+    check("parallel arrays", "{\"id\":[" + ids + "],\"cost\":[" + costs + "]}");
+    check("SQL literals", repeated(40, [&](int i) { return "('" + id(i) + "', 'O''Brien, Anne', " + amount(i) + "),\n"; }));
+    check("aligned columns", repeated(40, [&](int i) { return id(i) + "   New York  " + amount(i) + "\n"; }));
+    check("element attributes", repeated(40, [&](int i) {
+        auto a = "code=\"" + id(i) + "\"", b = "amount=\"" + amount(i) + "\"";
+        return "<entry " + (i % 2 ? a + " " + b : b + " " + a) + " />\n";
+    }));
+    check("flat YAML", repeated(40, [&](int i) { return "- id: '" + id(i) + "'\n  amount: " + amount(i) + "\n"; }));
+    require(!may_hold_records("a  b  c\nd  e  f\ng  h\n") &&
+            !may_hold_records("<x id=\"1\" n=\"2\"/>\n<y id=\"2\" n=\"8\"/>\n<x id=\"3\" n=\"4\"/>\n") &&
+            !may_hold_records("- a: 1\n  a: 2\n- a: 2\n  a: 4\n- a: 8\n  a: 4\n"), "broken record boundaries");
+    const auto records = [&](bool positional) {
+        std::string result = "{\"result\":{\"rows\":[";
+        for (int i = 0; i < 40; ++i) {
+            if (i) { result += ",\r\n "; }
+            result += positional ? "[\"" + id(i) + "\",null," + amount(i) + "]"
+                                 : "{\"code\":\"" + id(i) + "\",\"amount\":" + amount(i) + "}";
+        }
+        return result + "]}}";
+    };
+    for (bool positional : {false, true}) {
+        const std::string wrapped = records(positional);
+        require(may_hold_records(wrapped), "rows inside a tool response missed");
+        expect("reordered fields inside a tool response", replay(repeated(40, reply), {wrapped}), 7.0, 0.95);
+    }
+    const auto log = repeated(40, [&](int i) {
+        const auto code = "code=" + id(i), cost = "cost=" + amount(i);
+        return (i % 2 ? code + " " + cost : cost + "  " + code) + " location=\"New York\"\r\n";
+    });
+    require(may_hold_records(log), "keyed log rows missed");
+    require(!may_hold_records("x=2 y=4\nx=3 x=4\nx=4 y=8\n"), "duplicate key accepted");
+    require(!may_hold_records("x=2 y=4\nx=3 y=\"4\nx=4 y=8\n"), "broken quoted value accepted");
+    expect("reordered log fields", replay(repeated(40, reply), {log}), 7.0, 0.95);
+    const auto links = repeated(40, [&](int i) {
+        return "{\"cost\":" + amount(i) + ",\"link\":\"https://example.org/art/" + id(i) + "/edit\"},\n";
+    });
+    expect("links made from a field", replay(links, {records(false)}), 7.0, 0.95);
+    // A matching ID establishes the order independently of the derived
+    // value. The outputs below come from their original components.
+    const auto project = [&](const char* label, auto field, auto want) {
+        const auto prompt = repeated(40, [&](int i) {
+            return "{\"id\":\"" + id(i) + "\"," + field(i) + "}\n";
+        });
+        const auto outcome = repeated(40, [&](int i) {
+            return "{\"id\":\"" + id(i) + "\",\"data\":\"" + want(i) + "\"}\n";
+        });
+        expect(label, replay(outcome, {prompt}), 7.0, 0.95);
+    };
+    project("filename", [&](int i) { return "\"path\":\"/root/" + id(i + 2) + "/ab" + amount(i) + ".h\""; },
+            [&](int i) { return "ab" + amount(i) + ".h"; });
+    project("joined fields", [&](int i) { return "\"a\":\"" + id(i + 1) + "\",\"b\":\"" + amount(i) + "\""; },
+            [&](int i) { return id(i + 1) + "-" + amount(i); });
+    project("scaled prices", [&](int i) { return "\"cents\":" + amount(i); },
+            [&](int i) { return amount(i).substr(0, 1) + "." + amount(i).substr(1); });
+    project("two-field template", [&](int i) { return "\"area\":\"" + amount(i) + "\",\"ref\":\"" + id(i + 3) + "\""; },
+            [&](int i) { return "https://srv/" + amount(i) + "/v1/" + id(i + 3) + "/edit"; });
+    project("trim field", [&](int i) { return "\"ticket\":\"ticket-" + amount(i) + "-raw\""; }, amount);
+    project("group digits", [&](int i) { return "\"users\":" + amount(i) + id(i + 1); },
+            [&](int i) {
+                auto s = amount(i) + id(i + 1);
+                return s.substr(0, 2) + "," + s.substr(2, 3) + "," + s.substr(5);
+            });
+    project("integer product", [&](int i) { return "\"price\":" + amount(i) + ",\"qty\":" + amount(i + 1); },
+            [&](int i) { return std::to_string(std::stoi(amount(i)) * std::stoi(amount(i + 1))); });
+    const auto labels = repeated(40, [&](int i) {
+        return "{\"sku\":\"" + id(i) + "\",\"name\":\"Box \\\"" + amount(i) + "\\\", bulk\",\"item\":\"oak\"}\n";
+    });
+    const auto quoted = repeated(40, [&](int i) {
+        return id(i) + ",\"Box \"\"" + amount(i) + "\"\", bulk\",oak\n";
+    });
+    expect("quoted CSV output", replay(quoted, {labels}), 6.0, 0.93);
+    project("date order", [&](int i) { return "\"date\":\"2" + amount(i) + "-04-23\""; },
+            [&](int i) { return "23/04/2" + amount(i); });
+    const auto filtered = repeated(80, [&](int i) {
+        const bool open = (i % 2 == 0) != (i % 10 == 4 || i % 10 == 5);
+        return "{\"key\":\"" + id(i) + "\",\"price\":" + amount(i) +
+               ",\"open\":" + (open ? "true" : "false") + "}\n";
+    });
+    const auto picks = repeated(40, [&](int i) { return reply(2 * i + (i % 5 == 2 ? 1 : 0)); });
+    expect("filter by one property", replay(picks, {filtered}), 6.0, 0.88);
+    require(!may_hold_records("[1,2], [3,4]"), "only two positional records");
+    for (const char sep : {',', '\t', '|'}) {
+        const std::string input = "Convert these rows:\n" + repeated(40, [&](int i) {
+            const std::string left = sep == '|' ? "| " : "";
+            const std::string right = sep == '|' ? " |" : "";
+            return left + id(i) + sep + sep + amount(i) + right + "\r\n";
+        });
+        require(may_hold_records(input), "prompt table missed");
+        expect("reordered prompt fields", replay(repeated(40, reply), {input}), 7.0, 0.95);
+        expect("reversed prompt rows", replay(repeated(40, [&](int i) { return reply(39 - i); }), {input}), 7.0, 0.95);
+    }
+    const auto csv = repeated(40, [&](int i) { return id(i) + ",\"a\"\"b, " + amount(i) + "\\c\"\n"; });
+    const auto escaped = repeated(40, [&](int i) { return "{\"label\":\"a\\\"b, " + amount(i) + "\\\\c\",\"id\":" + id(i) + "},\n"; });
+    expect("quoted CSV to JSON", replay(escaped, {"a,b\nc,d\ne,f\n---\n" + csv}), 7.0, 0.95);
+    const std::string change = "a,b,c\nx,y\n" + csv;
+    expect("table after a width change", replay(escaped, {change}), 7.0, 0.95);
+}
+
 void test_lists_of_the_prompt() {
     const char* first[] = {"Ada", "Grace", "Edsger", "Barbara", "Donald", "Tony", "Niklaus"};
     const char* city[]  = {"Leeds", "Oslo", "Turin", "Basel", "Porto"};
@@ -156,6 +330,79 @@ void test_lists_of_the_prompt() {
     // The rows part from the list, and come back to it later: the columns are found again.
     const Score mixed = replay(table(40, [](int k) { return k < 20 ? k : k == 20 ? 33 : k - 1; }), {prompt});
     expect("one record out of its order", mixed, 4.4, 0.9);
+}
+
+// A list whose records name different fields takes memory by what it holds, not by records times
+// names (IC-D498).
+void test_sparse_lists() {
+    const auto spent = [](int records, bool sparse) {
+        auto sources = std::make_shared<RecordSources>();
+        sources->texts.push_back("[" +
+                                 repeated(records,
+                                          [&](int i) {
+                                              return "{\"k" + std::to_string(sparse ? i : 0) +
+                                                     "\": " + std::to_string(i) + "}, ";
+                                          }) +
+                                 "]");
+        sources->bytes = [](TokenId) { return std::string_view("item 1: 100, total=4.\n"); };
+        RecordPredictor predictor(sources);
+        requested = 0;
+        for (int i = 0; i < 5; ++i) { predictor.append(i); }
+        return requested;
+    };
+    const auto small = spent(256, true), large = spent(2048, true), same = spent(2048, false);
+    require(large < 12 * small && large < 12 * same,
+            "a sparse list of 2,048 records asked for " + std::to_string(large) +
+                " bytes, one of 256 for " + std::to_string(small) +
+                ", and 2,048 records of one field for " + std::to_string(same));
+    // Fields that some records lack are still found, and a missing one ends the draft.
+    const auto code          = [](int i) { return std::to_string((i * 7919) % 9973); };
+    const auto rest          = [](int i) { return std::to_string((i * 6101) % 8999); };
+    const std::string prompt = "[" +
+                               repeated(40,
+                                        [&](int i) {
+                                            return "{\"own" + std::to_string(i) +
+                                                   "\": 1, \"code\": " + code(i) +
+                                                   ", \"rest\": " + rest(i) + "}, ";
+                                        }) +
+                               "]";
+    expect("records with a name of their own each",
+           replay(repeated(40, [&](int i) { return "| " + code(i) + " | " + rest(i) + " |\n"; }),
+                  {prompt}),
+           6.0, 0.95);
+}
+
+// An unfinished field can span any number of tokens, including a split escape,
+// closing quote, decimal point or quoted separator. Compare every cut to a fresh read.
+void test_field_boundaries() {
+    auto source = std::make_shared<RecordSources>();
+    std::string_view bytes;
+    source->bytes = [&](TokenId token) { return token < 0 ? std::string_view{} : bytes; };
+    const auto check = [&](const std::string& reply, std::string_view expected) {
+        RecordPredictor parts(source);
+        for (std::size_t i = 0; i < reply.size(); ++i) {
+            bytes = std::string_view(reply).substr(i, 1);
+            parts.append(0);
+            bytes = std::string_view(reply).substr(0, i + 1);
+            RecordPredictor whole(source);
+            whole.append(0);
+            require(parts.predict(64) == whole.predict(64), "split field at " + std::to_string(i));
+        }
+        require(parts.predict(64).starts_with(expected), "next record after split fields: " + parts.predict(64));
+        parts.append(-1);
+        require(parts.predict(64).empty(), "partial field survived a control token");
+    };
+    check(repeated(8, [](int i) { return "{\"a\\\"b\":\"v1.3.0" + std::to_string(i) + "\",\"n\":-" + std::to_string(i) + ".75}\n"; }),
+          "{\"a\\\"b\":\"v1.3.08\",\"n\":-8.75}");
+    check(repeated(8, [](int i) { return "row " + std::to_string(i) + ",\"first, last\"  ,ok\n"; }),
+          "row 8,\"first, last\"  ,ok\n");
+    RecordPredictor reset(source);
+    const std::string long_field(1U << 20U, 'a');
+    bytes = long_field;
+    reset.append(0);
+    bytes = "x: 11\nx: 12\nx: 13\n";
+    reset.append(0);
+    require(reset.predict(8).starts_with("x: 14\n"), "reply limit did not reset the field scanner");
 }
 
 void test_no_lists() {
@@ -242,6 +489,9 @@ int main() {
     try {
         test_series();
         test_lists_of_the_prompt();
+        test_prompt_tables();
+        test_sparse_lists();
+        test_field_boundaries();
         test_no_lists();
         test_beside_copies();
     } catch (const std::exception& error) {

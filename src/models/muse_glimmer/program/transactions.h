@@ -66,6 +66,7 @@ struct Lane {
     std::uint64_t epoch  = 0;
     std::uint32_t prompt = 0;
     std::uint32_t processed  = 0; // tokens in the K/V state
+    std::uint32_t headed     = 0; // the reply's first tokens that entered it with the prompt's last call (prompt-headers), on the prompt's kernels
     std::uint32_t replay_end = 0; // a resumed lane recomputes up to here first
     std::uint32_t reused = 0;            // prompt tokens the first binding reused
     std::optional<std::uint32_t> cached; // those the request has cached across its pauses; empty: it does not use the cache
@@ -117,7 +118,7 @@ public:
     PendingBatch(PendingBatch&& other) noexcept
         : owner_(std::exchange(other.owner_, nullptr)), serial_(other.serial_), rows_(std::exchange(other.rows_, 0)),
           width_(other.width_), sequences_(other.sequences_), tokens_(other.tokens_), licensed_(other.licensed_),
-          offered_(other.offered_), failures_(other.failures_), prefill_(other.prefill_), paths_(other.paths_), timing_(other.timing_) {}
+          offered_(other.offered_), failures_(other.failures_), prefill_(other.prefill_), control_(other.control_), paths_(other.paths_), timing_(other.timing_) {}
 
     [[nodiscard]] std::size_t row_count() const noexcept { return rows_; }
     [[nodiscard]] std::span<const TokenId> tokens() const noexcept { return {tokens_.data(), rows_ * width_}; }
@@ -140,6 +141,7 @@ private:
     std::array<std::uint32_t, kMaxLanes> offered_{}; // drafts and copied tokens the row verified
     std::array<runtime::PendingRowFailure, kMaxLanes> failures_{};
     bool prefill_ = false; // a prompt's first token: its call's columns are committed already
+    std::uint32_t control_ = 0; // additional inputs before the anchor in a single-lane control call
     // A tree round: the columns of each row's accepted path, from its first one on, and what its nodes were.
     struct Paths {
         enum Mark : std::uint8_t { kCopied = 1, kArchived = 2, kSecond = 4, kSide = 8 }; // copied, from an earlier request, from another place

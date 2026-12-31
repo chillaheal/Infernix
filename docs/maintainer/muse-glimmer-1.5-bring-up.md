@@ -39,11 +39,13 @@ lane whatever the context. A wide prompt call attends to its own local rows in s
 they would overwrite rows it still reads.
 
 **KV formats.** By default (`--kv-dtype int8`) the global layers hold INT8-G64 rows: 256 codes and four FP16 scales for K and for V,
-6,864 bytes a token instead of 13,312. The local rings stay BF16, as their size does not grow with the context. Decoding expands a
-unit's codes in the tile's own shared memory. A prompt call does not expand them (fast paths `prompt-int8-scores` and `prompt-pv8`):
-the scores are integer products of the key codes with the query as int8 codes of 64 values, and the output is integer products of
-the value codes with a 64-key unit's probabilities as uint8 codes. A row's codes come from that row alone, so its bits do not
-depend on the call's width.
+6,864 bytes a token instead of 13,312. The local rings stay BF16, as their size does not grow with the context. No call expands the
+codes: the scores are integer products of the key codes with the query in fixed point, and the output is integer products of the value codes
+with a 64-key unit's probabilities in fixed point, exact in INT32. Replies, and every call under `--reproducible`, take two bytes of each: the query against the largest of
+64 values / 32,639, the probabilities, times the value scales, against the unit's largest scale / 65,535. A prompt call takes one byte (fast paths
+`prompt-int8-scores` and `prompt-pv8`). A row's codes come from that row and its keys alone, so its bits do not
+depend on the call's width. Its sums are in absolute units: a normalized query and key score at most 63 binades either way, which
+FP32 holds, so no later unit rescales what is there.
 
 The other formats (`bf16p`, `fp8`, `nvfp4`, `k8v4`, `k4v2`) use the shared codecs of rows of 128 values
 (`ops/inkling2/kv_codec.cuh`), and the attention expands them in place. `k4v2` holds rows turned by a Hadamard matrix: the query
@@ -65,7 +67,7 @@ The drafter's context is filled only near the next snapshot a request plans. One
 can so hold up to 2,048 rows of an earlier request. Filling every column instead made prompts 0.2 to 1.3 % slower (later in 33 of 36
 pairs, median 4.5 ms), and four such requests drafted exactly as well either way. It stays as it is (IC-D44).
 
-Short prompts, or short ends of cached ones, share one call (`prefill_joins`), decisions (`/v1/decide`) among them: up to 128 tokens a lane, or 256
+Short prompts, or short ends of cached ones, share one call (`prefill_joins`), decisions (`/v1/decide`) among them, unless they verify a header (`prompt-headers`, below): up to 128 tokens a lane, or 256
 where they end before position 2,176, so that the ring overwrites nothing. A lane's tokens fill as many short rows as they need and only its
 last row is padded (`program/prompt_group.h`): seven tails of 8 tokens beside one of 64 are 120 columns, not 512. Each request has a readout
 of its own. Neither choice changes a bit. After the last layer's keys and values only the rows the output head
@@ -106,8 +108,9 @@ every KV format, so the start counts as one whose prompts differ (`prompts_diffe
 `--a8-activations`, its calls run on tiles made for few columns: `nvfp4_reply_tile.cuh` has what they share with those of BF16 values, `nvfp4_terms_tile.cuh` the
 arithmetic, `nvfp4_terms_tile.h` the contract. The gate and up projection keeps every bit of the prompts' tiles; the down projection sums three slices of K apart, which
 rounds four outputs in a thousand the other way and is no less exact (`infernix_linear_nvfp4_terms_tile_test`). The residual step writes the input as the tile's records
-(`NextPlanes::Form::Records`). Rounds may also have 48 or 96 columns (`tree_call_rows`). With a drafter that takes 16 MiB more for one request and 22 for four: the graphs of those widths
-and the slices' sums.
+(`NextPlanes::Form::Records`). Rounds may also have 48 or 96 columns (`tree_call_rows`). The tiles' calls of 96 and 128
+columns take device memory of their own as they first run, 78 MiB together (50 with BF16 values), however many graphs there are; a graph itself takes about half a MiB
+(29 December 2026, `graph_bytes`, which bounds both; `infernix_muse_glimmer_graph_memory_real_test` holds it to that).
 
 **Attention.** A row's keys are folded in segments, always in the same order, so a thread block can do all of a row's segments or a
 few of them with the same result. A call of up to 16 tokens cuts every block over the SMs. A wider one does so with the blocks that do
@@ -124,6 +127,15 @@ drafter ranks 3, 7 or 15 of its block's positions, whichever pays. Where plain r
 drafter again after 2, 4, 8 and then every 16 rounds; it leaves single lanes out of a proposal in the same way. A fixed `--draft-tokens N`
 verifies chains, whose drafts go from the drafter to the call on the device.
 
+A tree reserves no node for `<|eot|>`. Its parent can already draw that token, and other continuations can use
+the column. The stop policy still decides whether to continue with another round.
+
+With one lane, startup times each tree width twice and keeps the faster measurement. Below 8,192
+tokens the first live measurement updates that estimate with the same moving average as subsequent
+rounds. A single stall can otherwise make a narrow tree look so expensive it is never tried again.
+Longer contexts still learn from their first live call. This costs one extra startup launch per tree
+width and changes no verification math.
+
 Only the lanes that can verify drafts are in the drafter's batch. A lane whose copied text or plain step promises
 nearly as much as its drafts would stays out of it. A request of one token, such as a decision, fills no drafter rows at all, except for a
 snapshot. While the host reads a round's draw, the GPU already projects its columns for the drafter (`DFlash2Drafter::project`); the keys
@@ -135,6 +147,27 @@ The drafter's own keys and values of a prompt are computed behind the first toke
 call that takes a prefix snapshot fills them first, as the snapshot holds them. Above 256 columns their projection from the target's
 outputs uses two 4-bit terms, which can change what is drafted and never what is generated. The rows of short prompts that shared a call
 enter the drafter in as few calls as hold them (`fill_contexts`).
+
+**Header drafts** (`prompt-headers`, the NVFP4 weights' default since 30 December 2026, a choice with the 8-bit ones; [measurements](#52-speed)). Nearly every reply opens its reasoning with the same three tokens, ` to`, `=self` and
+`<|message|>`, and a client sees text only behind them. The first token came from the prompt's call and the header from the next round. With this path
+the prompt's last call holds the header's tokens as three more columns and verifies them as a round verifies drafts: each column's draw is the
+target's own, with the purpose and position it has in a round, and the first that differs ends the row. The keys of a refused column lie past
+the lane's end, where the next call writes its own. The three columns take the prompt's arithmetic, so on the NVFP4 weights their MLP has 4-bit inputs
+where a reply's has the 8-bit class, and a recomputed reply gives them the prompt's kernels again (`Lane::headed`): a reply does not depend on pauses, on the
+prompt's calls or on other lanes. A request whose later draws depend on earlier ones (a grammar, penalties, a readout), whose
+reasoning is closed at once or whose reply is shorter than the header goes without, and a prompt with a header runs alone, not in a prompt group.
+
+After a control closes reasoning at `<|start|>assistant`, ordinary decode can verify the recipient in one round. On the default route the
+output session permits up to three draws here. Reopening reasoning requires at least two tokens for ` to=self` and a separate
+`<|message|>`. The frontend checks the vocabulary once at load and reduces the limit to two if one token can spell that recipient.
+The model can still choose a tool, an answer or more reasoning. The reproducible route keeps its existing limit.
+
+With one active decode row, adaptive DFlash2 and header verification, a short reasoning close can also carry the proposal
+` to=user`. The target checks it using reply arithmetic and stops at the first difference. Only the committed prefix
+enters the drafter history. Media, step constraints, penalties and a cut prompt keep their separate calls.
+When graphs are enabled without adapters or a gate, one additional graph handles the usual six columns
+(the anchor, three control tokens and two recipient tokens). It emits logits for the last three positions.
+Other control lengths use the eager call.
 
 The drafter ranks its candidates through a 2-bit copy of the output head and computes exact logits for the survivors
 (`--no-head-screens` turns that off); the drafts are the same. `--ngram-draft-tokens` also proposes text copied from the request
@@ -152,10 +185,10 @@ logits constrained and its record written on the GPU as well. It verifies no dra
 
 **Tokens do not depend on scheduling.** Every call computes a column with the same bits at any width and batch, in prompts and
 decoding alike: the terms' tiles add up a column in one order, and its scale comes from that column or its layer. So drafting, other lanes,
-preemption and how a prompt was cut or grouped do not change a request's tokens. What the prefix cache holds can: with INT8 KV a prompt's attention adds
-in integers and decoding's does not, and with the NVFP4 weights replies take two terms in the MLP and prompts one, so a cached answer's tokens can differ
+preemption and how a prompt was cut or grouped do not change a request's tokens. What the prefix cache holds can: with INT8 KV a prompt's attention takes
+one byte of the query and of the probabilities where a reply's takes two, and with the NVFP4 weights replies take two terms in the MLP and prompts one, so a cached answer's tokens can differ
 from the same tokens in a prompt. `--reproducible` computes the attention projections and the head with 16-bit activations and leaves the
-integer attention and the replies' second term out. When a paused request is recomputed, the positions after its prompt use the decode kernels again, so it continues
+prompts' one-byte attention and the replies' second term out. When a paused request is recomputed, the positions after its prompt use the decode kernels again, so it continues
 as it would have without the pause.
 
 **Prefix cache.** The shared paged cache (`runtime::paged_prefix`) with its Host and SSD tiers, and pressure relief when the
@@ -447,6 +480,10 @@ Tried and left out:
   32,768, so there is little to price.
 - A tile of 128 columns and 256 rows for the MLP's gate and up projection in rounds of 65 to 128 columns: 125 µs a layer against 94.
 - Judged from traces, not built: queueing a prompt call behind the one before it (0.15 % of a prompt).
+- Prompt calls wider than 2,048 tokens (29 December), after 27,648 tokens: 3,328 took 1.5 % less, 4,096 2.4 % and 8,192 2.2 %. The projections'
+  last waves have fewer empty places, but the power limit then lowers the clock, and a wider call holds up the other requests for longer.
+- Shorter prompt calls beside other prompts (29 December), 1,024 tokens in place of 2,048 in the README's replay of four lanes: requests that arrive
+  beside a prompt wait 156 ms on average in place of 142, and all prompts take 9 % longer.
 
 **Replies in the prefix cache, 23 December.** After a reply of up to 400 tokens that the client sends back whole, the next turn's first
 token takes 18 ms in place of 47; without its reasoning nothing changes (18 ms). Four clients with requests nobody continues: 1,714 tok/s with
@@ -468,6 +505,127 @@ sixteen rows; the tiles waited for those copies, not for the weights. The fused 
 drawn from the candidates its own top-p, top-k and min-p leave, not from all sixteen. A copy goes on after a changed line, and a file
 that was read with line numbers is a source without them.
 Left out: asking the next layer's weights into the L2 cache ahead of their use, which made rounds 2 % longer.
+
+**The prompt form of the global attention, 29 December.** A profile of the kernel over an INT8 history showed its tensor cores busy for 31 % of the
+time and 1,593 instructions a warp for every 64 keys, of which 64 were products. Three changes: the sums of `prompt-pv8` are in absolute units, so
+the accumulators are no longer rescaled at every unit; the value codes are the product's first operand, so a warp loads them once and not
+transposed into two; and a whole unit is staged with constant offsets. µs a launch, main `7fcd14346` against the new form (RTX 5090, 517.5 W,
+memory at 15,801 MHz):
+
+| Rows of the call | 256 | 1,024 | 2,048 |
+|---|---:|---:|---:|
+| From position 2,048 | 80 → 72.5 | 208 → 194 | 402 → 347 |
+| From position 26,624 | 555 → 484 | 1,720 → 1,434 | 3,000 → 2,551 |
+| From position 61,440 | 1,043 → 873 | 3,584 → 3,218 | 6,700 → 6,051 |
+
+Through `infernix-serve` (24 requests of 129 to 45,000 new tokens, two starts an arm in ABBA order) prompts took 3.1 % less time, every request
+between 1 and 6 %. The first token came 2.6 % sooner over all, but 10 % later in the class of 129 to 256 tokens (2 requests) and 2 % later in that of
+513 to 1,024 (6): the reply's first round follows other text and drafts. Decoding is unchanged (13.46 ms a round against 13.48). A prompt's
+bits change: 16 of the 24 sampled replies part from the old build's. Against FP64 the kernel's relative error past the first 8,192 keys is
+1.85e-3 to 1.99e-3, where it was 2.02e-3 to 2.09e-3.
+
+The model's quality did not move. Against the logits of `--reproducible`, on 120 windows of 4,096 tokens, the mean KL divergence is 0.7 % lower than with the
+form before (standard error of the paired difference 1.1 %) and the top choice agrees 0.03 points more often (0.055). In windows of
+32,768 tokens the KL is 0.02583 against 0.02571 and the perplexity 4.27260 against 4.27222.
+
+**The replies' global attention, night of 29 December.** Behind 28,000 tokens a drafted round of 48 columns spent as long in a global layer's attention (188 µs) as in the
+rest of the layer: every call expanded each unit's codes to BF16 and FP16 before its products. The codes now go to the INT8 tensor cores as they are, in the 16-bit class (above). Then the
+slowest CTA of a launch set its time, as some had twice the segments of others. Over a global layer a CTA now takes one segment, or
+as many short ones as its start pays for, and the card gives a free place the next. µs a launch in a drafted round's calls, `9298db52b` against the new form (RTX 5090, 517.5 W, memory at 15,801 MHz):
+
+| Columns of the round | 8 | 16 | 32 | 64 |
+|---|---:|---:|---:|---:|
+| Behind 4,096 tokens | 21.6 → 21.4 | 21.8 → 23.4 | 31.5 → 32.2 | 66.3 → 53.3 |
+| 28,672 | 45.2 → 39.3 | 76.6 → 60.8 | 137.1 → 93.1 | 324.6 → 168.8 |
+| 42,624 | 72.0 → 55.5 | 133.1 → 81.8 | 195.8 → 131.2 | 438.0 → 230.8 |
+| 61,440 | 75.1 → 59.4 | 136.1 → 91.8 | 258.0 → 153.9 | 620.7 → 304.8 |
+| 98,304 | 133.7 → 96.4 | 249.6 → 162.1 | 374.6 → 250.3 | 970.9 → 462.4 |
+
+A plain reply's one column takes 3 to 22 % less from 28,672 tokens. At 4,096 tokens some narrow calls take up to 10 % longer, 2 µs. Prompts of `--reproducible` gain too (256 rows 9 to 27 %); the
+default's prompts keep their one-byte form.
+
+Through `infernix-serve` with 15 drafts every round (`--spec dflash2 --draft-tokens 15`, so each request has 16 columns whatever its text; chains, not the default's trees), ms a round, two starts an arm in ABBA order, which differ by 0.3 % at most:
+
+| Behind | One request | Four at once |
+|---|---:|---:|
+| 4,000 tokens | 11.738 → 11.772 (+0.3 %) | 15.723 → 15.684 (−0.2 %) |
+| 28,000 | 12.401 → 12.222 (−1.4 %) | 17.772 → 17.689 (−0.5 %) |
+| 43,000 | 13.070 → 12.503 (−4.3 %) | 18.697 → 18.024 (−3.6 %) |
+| 60,000 | 13.186 → 12.769 (−3.2 %) | 20.537 → 19.371 (−5.7 %) |
+
+With the default's drafting the rounds cannot be compared so: the drafter sizes its trees by measured time, and only 5 of 16 seeded replies kept their text. There a round of one request took +1.1, −1.4 and −0.5 % behind 3,000, 28,000 and
+60,000 tokens, over rounds of other widths. Prompts and first tokens did not change (0.0 and +0.1 % over 15 requests).
+
+The replies' quality did not move. On the 300 passages of the README's comparison (74,054 positions, drafted, four requests at a time) the mean KL divergence from Meta's BF16 weights is 0.02036 against 0.02040
+(difference −0.00004, 95 % interval −0.00011 to 0.00002), and the same token is on top at 95.59 % of the positions against 95.55 % (+0.04 points, −0.01 to +0.10).
+
+Against FP64 the kernel's relative error is 1.5e-3 to 1.7e-3, as before; the oracle now takes the codes times their scales exactly, as the kernel does. The bits of `--reproducible`
+over INT8 KV change with it; they depend on the request alone, as before. Left out: a window layer's segments of one unit (5 to 11 % faster at 16 columns, 9 to 22 %
+slower at 32 and 64), and segments shared out evenly among the CTAs (above).
+
+**Header drafts** (night of 29 December, same conditions, 24 requests, one lane, two starts an arm in ABBA order). First token of text, ms:
+
+| Uncached tokens (requests) | Without | `prompt-headers` | Change |
+|---|---:|---:|---:|
+| 129-256 (2) | 67.7 | 45.0 | −33.5 % |
+| 257-512 (4) | 68.3 | 50.5 | −26.1 % |
+| 513-1,024 (6) | 97.2 | 80.9 | −16.8 % |
+| 1,025-1,535 (3) | 114.5 | 100.4 | −12.3 % |
+| 1,536-4,096 (7) | 192.4 | 176.9 | −8.1 % |
+| 11,754 and 27,648 (2) | 1,468.1 | 1,459.5 | −0.6 % |
+
+It is one round, about 16 ms, and no request lost by it. Prompts took 0.4 % longer. A round took 13.29 ms against 13.20 (+0.7 %) at more tokens a round (6.82 against
+6.29, on partly different texts: 15 of the 24 are the same).
+
+*Quality, 30 December.* The rule was written first: over the reply KL at most +3 %, KL capped at 1 a position +2 %, other top choices +0.15 points, and at the first visible token the reference's top choice at most 2 points less often. 300 passages of 518
+tokens (100 each of code, maths and chat): a prompt of 256 tokens and a reply that opens with the header, against Meta's 16-bit release in 32-bit. The path's arithmetic is a prompt that ends behind the header, so each passage was scored with the prompt ending in front of it
+and behind it, over the same 255 rows:
+
+| | `nvfp4`: without → with | 8-bit weights: without → with |
+|---|---:|---:|
+| Mean KL | 0.00738 → 0.00745, +1.0 % [+0.1, +2.1] | 0.00030 → 0.00031, +2.2 % [−2.3, +6.7] |
+| Capped KL | +0.6 % [0.0, +1.3] | +2.2 % [−2.3, +6.7], **over the limit** |
+| Same top token | 98.11 → 98.11 % | 99.65 → 99.65 % |
+| First visible token: KL | 0.0226 → 0.0282, +24 % [+15, +35] | 0.00026 → 0.00032, +26 % [+14, +39] |
+| First visible token: same top token | 86.7 → 86.3 % | 99.3 → 99.0 % |
+| The 32 tokens behind it: KL | +4.7 % [+2.3, +7.2] | +4.0 % [−1.1, +9.5] |
+
+So it is the default with the NVFP4 weights and stays a choice with the 8-bit ones. The cost is real but short: it sits in the first visible token and fades over the next ones.
+
+*Prompts that arrive together* cannot share a call when they carry a header. Different prompts sent at once, four lanes, two starts an arm in ABBA order, first token in ms, without → with:
+
+| Prompts | Tokens each | Mean | Last |
+|---:|---:|---:|---:|
+| 2 | 250 | 58 → 44 (−24 %) | 75 → 63 (−17 %) |
+| 2 | 900 | 114 → 100 (−12 %) | 151 → 138 (−9 %) |
+| 2 | 1,850 | 202 → 186 (−8 %) | 269 → 254 (−6 %) |
+| 4 | 250 | 88 → 81 (−8 %) | 119 → 136 (+14 %) |
+| 4 | 900 | 189 → 173 (−9 %) | 302 → 288 (−5 %) |
+| 4 | 1,850 | 324 → 307 (−5 %) | 523 → 507 (−3 %) |
+
+**The agentic replay before and after**, 30 December: the README's workload (four lanes, 160,000 tokens of context, seeds 42 to 44, every request answered), `nvfp4`, main `7fcd14346` against the build with
+both forms of the global attention, and the same with `--fast-path prompt-headers --gpu-awake-seconds 60`. The card's memory ran at 15,801 MHz with a power limit of 517.5 W, so these figures do not compare with the
+README's (13,801 MHz, 575 W). Means of the three seeds; in brackets the change, then each seed's:
+
+| | Before | After | With both options |
+|---|---:|---:|---:|
+| Whole workload, minutes | 4.12 | 4.14 (+0.7 %: −1.5, +9.6, −5.6) | 3.83 (−7.0 %: +0.3, −14.1, −8.0) |
+| First token, mean, s | 0.452 | 0.433 (−4.2 %: −7.4, −2.2, −3.0) | 0.392 (−13.3 %: −14.1, −14.5, −11.3) |
+| First token, median, s | 0.174 | 0.170 (−2.6 %: −13.4, +18.1, −9.8) | 0.154 (−11.9 %: −14.7, +1.5, −20.9) |
+| First token, 90 % within, s | 0.657 | 0.567 (−13.7 %: −37.1, +6.5, −4.8) | 0.459 (−30.2 %: −42.9, −28.8, −16.1) |
+| Reply speed, one request, tok/s | 356 | 335 (−6.0 %: −14.6, +14.5, −12.9) | 352 (−1.3 %: −4.2, +15.0, −11.6) |
+| Reply speed, several at once, each, tok/s | 222 | 244 (+9.9 %: +8.8, +22.9, −0.3) | 248 (+12.1 %: +12.1, +31.4, −4.7) |
+| Uncached prompts from 4,096 tokens read alone, tok/s | 11,256 | 11,774 (+4.6 %: +4.6, +5.0, +4.3) | 11,804 (+4.9 %: +4.7, +5.3, +4.6) |
+| All computed prompt tokens over prompt time, tok/s | 10,765 | 11,121 (+3.3 %: +3.2, +3.5, +3.2) | 11,532 (+7.1 %: +7.4, +7.0, +7.0) |
+| Decode, ms a request's round | 14.418 | 13.963 (−3.2 %: −4.0, −3.1, −2.3) | 14.022 (−2.7 %: −4.6, −1.5, −2.0) |
+| Tokens a round | 4.148 | 4.247 (+2.4 %) | 4.309 (+3.9 %) |
+| Reply tokens written | 46,994 | 49,860 (+6.1 %) | 42,472 (−9.6 %) |
+
+The replies are sampled: their speed follows what is written (one request alone, −15 to +15 % by seed), and the whole time follows how much. With context, tokens a round, other replies and other prompts held equal (a fit over
+the 1,140 requests of at least ten rounds) a round takes 3.8 % less [3.0, 4.6] after, and 3.5 % less [2.7, 4.4] with both options.
+
+On the README's quality passages (300 of 512 tokens, 74,054 positions, against Meta's 16-bit release in 32-bit) the build after has a mean KL of 0.03025 for prompts against the README's 0.03015 (+0.00010 [−0.00036, +0.00056]) and of
+0.02036 for replies against 0.02044 (−0.00008 [−0.00028, +0.00012]).
 
 ### 5.3 Memory
 

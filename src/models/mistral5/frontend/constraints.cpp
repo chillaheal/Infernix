@@ -13,6 +13,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <map>
+#include <optional>
+#include <string_view>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -220,16 +223,26 @@ private:
 
     // One call of any callable tool, or with open names of any other; then, when parallel, more.
     std::int32_t calls_rule(const ToolPolicy& policy) {
+        // Identical strict schemas share one JSON body. Loose calls share only within
+        // an identical ordered list of allowed names. The argument cursor belongs to the call.
+        using Body = std::pair<std::optional<std::string_view>, std::vector<std::string>>;
+        std::map<Body, std::int32_t> bodies;
+        const auto args_for = [&](const DeclaredTool& tool) {
+            const auto schema = tool.strict ? std::optional<std::string_view>(tool.parameters) : std::nullopt;
+            const auto [it, added] = bodies.try_emplace(Body{schema, tool.parameter_names});
+            if (added) { it->second = xgrammar::SubGrammarAdder::Apply(&b_, call_arguments(tool)); }
+            return it->second;
+        };
         std::vector<std::int32_t> alternatives;
         for (const DeclaredTool& tool : policy.tools) {
-            const std::int32_t args = xgrammar::SubGrammarAdder::Apply(&b_, call_arguments(tool));
+            const std::int32_t args = args_for(tool);
             alternatives.push_back(
                 b_.AddSequence({token(m_.tool_calls), b_.AddByteString(tool.name), token(m_.args), ref(args)}));
         }
         if (policy.open) {
             std::vector<std::string> declared;
             for (const DeclaredTool& tool : policy.tools) { declared.push_back(tool.name); }
-            const std::int32_t args = xgrammar::SubGrammarAdder::Apply(&b_, call_arguments(DeclaredTool{}));
+            const std::int32_t args = args_for(DeclaredTool{});
             alternatives.push_back(b_.AddSequence({token(m_.tool_calls), ref(text::open_tool_name(b_, std::move(declared))),
                                                    token(m_.args), ref(args)}));
         }

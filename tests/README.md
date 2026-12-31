@@ -222,6 +222,11 @@ restart through the prefix cache file.
 its `mtp` and `dflash2` entries) checks the same contract there: a cut ends the probing pass, pauses the lane without a
 preemption and resumes it by the cut's keys (from the root for a prompt cut in its first pass, from another request's
 cut snapshot over a shared system prefix), and the request keeps the always-on sidecar's bits.
+`infernix_mistral5_ablate_turns_real_test` (Mistral 5 Nano, the reproducible route) checks that a new user message
+reuses the conversation's cached state before the gate has read it, that a prompt dropped on the way is resumed from
+the snapshot it left, that a gate firing over cached state leaves that state to others, and that the next turn of a gated
+conversation reuses the state its adapter pass left, each reply but the last with an uncached run's
+bits; `INFERNIX_TEST_MISTRAL5_FAST=1` runs the same requests on the default route without comparing bits.
 `infernix_qwen4_ablate_real_test` (Flash-Next, the reproducible route) checks that a negligible cut keeps the
 plain run's bits on every cut path, that cuts of the last layer's lanes and of layer 0's move the first-token
 readouts, that a strong cut's decode agrees with its own prefill, and that a cut prompt reads the same bits at two
@@ -892,6 +897,11 @@ requests from the prefix cache and requires a cold run's bits; case 14, the idle
 DSpark and reproducible routes, requires the next turn to resume at the history's end with an uncached run's tokens and
 a request arriving mid-pass to be admitted within about one call (`INFERNIX_INKLING2_PREFIX_NEXT_TURN_ONLY` runs it
 alone, as `INFERNIX_INKLING2_PREFIX_SSD_ONLY` and `INFERNIX_INKLING2_PREFIX_RAM_ONLY` run theirs).
+
+`infernix_mistral5_short_prompt_assist_real_test` (GPU) needs `INFERNIX_TEST_MISTRAL5_FULL`. It compares
+the logits for 32-, 64- and 65-token prompts as the expert cache warms, on one Dense8 lane with INT8 KV
+and no prompt reuse. It checks that the CPU served misses and that expert placement actually changed.
+
 `infernix_mistral5_prefill_real_test` (GPU) compares Nano's prompt calls bit for bit. It needs
 `INFERNIX_TEST_MISTRAL5_FULL`, a full artifact with its MTP drafter and proposal head, and
 `INFERNIX_TEST_MISTRAL5_CORPUS`, a text file of at least 16,384 of its tokenizer's ids separated by white space (all
@@ -1132,7 +1142,7 @@ Mistral 5 Nano's variables:
 |---|---|---|
 | `INFERNIX_TEST_MISTRAL5_FULL`, `_ARTIFACT`, `_INDEXED`, `_HOST` | the full artifact | `mistral5` |
 | `INFERNIX_TEST_MISTRAL5_SCREENED` | the artifact stores its head screens | `mistral5.screened_heads` |
-| `INFERNIX_TEST_MISTRAL5_SLICE`, `_TIER` | a test slice (`tools/mistral5/reference/build_slices.py`, then convert) | `mistral5_slice` |
+| `INFERNIX_TEST_MISTRAL5_SLICE`, `_TIER` | the positions 4,5 slice used by the CPU-assist, ablation and LoRA slice tests (`tools/mistral5/reference/build_slices.py`, then convert) | `mistral5_slice` |
 | `INFERNIX_TEST_MISTRAL5_TEKKEN` | the checkpoint's `tekken.json` | `mistral5_tekken` |
 | `INFERNIX_TEST_MISTRAL5_CORPUS` | at least 16,384 token ids as text | `mistral5_corpus` |
 | `INFERNIX_TEST_MISTRAL5_TOKENIZER_GOLDEN` | optional: another golden file | `mistral5_tokenizer_golden` |

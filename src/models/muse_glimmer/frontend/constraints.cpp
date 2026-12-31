@@ -11,6 +11,7 @@
 #include "grammar_builder.h"
 #include "grammar_functor.h"
 #include "json_schema_converter.h"
+#include "json_schema_converter_ext.h"
 
 #include <nlohmann/json.hpp>
 
@@ -306,13 +307,13 @@ public:
     }
 
     // `content`: the JSON answer an auto choice may give instead of calls.
-    xgrammar::Grammar tool_turn(const ToolPolicy& policy, const std::optional<xgrammar::Grammar>& content) {
+    xgrammar::Grammar tool_turn(text::GrammarCompiler& compiler, const ToolPolicy& policy, const std::optional<xgrammar::Grammar>& content) {
         std::vector<std::int32_t> endings;
         if (!policy.required) {
             const std::int32_t body = content ? b_.AddRuleRef(xgrammar::SubGrammarAdder::Apply(&b_, *content)) : free_text("answer");
             endings.push_back(b_.AddSequence({opener("user"), token(kMessageBody), body}));
         }
-        if (!policy.tools.empty()) { endings.push_back(b_.AddSequence({b_.AddRuleRef(calls(policy))})); }
+        if (!policy.tools.empty()) { endings.push_back(b_.AddSequence({b_.AddRuleRef(calls(compiler, policy))})); }
         const std::int32_t ending = rule("ending", b_.AddChoices(endings));
         return finish(b_.AddSequence({lead(!policy.tools.empty() && !content), b_.AddRuleRef(ending)}));
     }
@@ -336,10 +337,25 @@ private:
         return b_.AddRepeatFromExpr("leads", b_.AddRuleRef(message), 0, -1);
     }
 
-    std::int32_t calls(const ToolPolicy& policy) {
+    std::int32_t calls(text::GrammarCompiler& compiler, const ToolPolicy& policy) {
+        // Each invocation keeps its own recipient and name. Its parameter lines depend only
+        // on the strict schema bytes (nullopt for a loose call) and always end at the same tag.
+        // All parameter grammars here use the same XML delimiter and no extra exclusions.
+        xgrammar::SubGrammarAdder::SharedRule raw{xgrammar::XMLToolCallingConverter::RawStringRule()};
+        std::map<std::optional<std::string_view>, std::int32_t> bodies;
+        const auto lines_for = [&](const DeclaredTool& tool) {
+            const auto schema = tool.strict ? std::optional<std::string_view>(tool.parameters) : std::nullopt;
+            const auto [it, added] = bodies.try_emplace(schema);
+            if (added) {
+                const auto body = tool.strict ? compiler.tool_body("muse:" + tool.parameters, [&] { return parameters(tool); })
+                                              : parameters(tool);
+                it->second = xgrammar::SubGrammarAdder::Apply(&b_, body, raw);
+            }
+            return it->second;
+        };
         std::vector<std::int32_t> alternatives;
         for (const DeclaredTool& tool : policy.tools) {
-            const std::int32_t lines = xgrammar::SubGrammarAdder::Apply(&b_, parameters(tool));
+            const std::int32_t lines = lines_for(tool);
             alternatives.push_back(
                 b_.AddSequence({opener(tool.name), token(kMessageBody),
                                 b_.AddByteString("<atem:function_calls>\n<atem:invoke name=\"" + tool.name + "\">\n"),
@@ -351,7 +367,7 @@ private:
             std::vector<std::string> taken{"self", "commentary", "user"};
             for (const DeclaredTool& tool : policy.tools) { taken.push_back(tool.name); }
             const std::int32_t name  = text::open_tool_name(b_, std::move(taken));
-            const std::int32_t lines = xgrammar::SubGrammarAdder::Apply(&b_, parameters(DeclaredTool{}));
+            const std::int32_t lines = lines_for(DeclaredTool{});
             alternatives.push_back(
                 b_.AddSequence({b_.AddByteString(" to="), b_.AddRuleRef(name), token(kMessageBody),
                                 b_.AddByteString("<atem:function_calls>\n<atem:invoke name=\""), b_.AddRuleRef(name),
@@ -400,7 +416,7 @@ std::unique_ptr<text::GrammarSession> compile_turn_grammar(text::GrammarCompiler
     for (const DeclaredTool& tool : tools->tools) {
         Json entry{{"name", tool.name}, {"strict", tool.strict}};
         if (tool.strict) {
-            entry["parameters"]   = tool.parameters;
+            entry["parameters"]   = text::tool_schema_key(tool.parameters);
             entry["source_index"] = tool.declaration_index; // failed compiles are cached with their error's place
         }
         identity["muse_tools"].push_back(std::move(entry));
@@ -413,7 +429,7 @@ std::unique_ptr<text::GrammarSession> compile_turn_grammar(text::GrammarCompiler
             answer = std::move(grammar);
         }
         try {
-            return TurnBuilder().tool_turn(*tools, answer);
+            return TurnBuilder().tool_turn(compiler, *tools, answer);
         } catch (const xgrammar::LogFatalError& error) {
             refuse_tools(std::string("Muse Glimmer tool grammar: ") + error.what());
         }

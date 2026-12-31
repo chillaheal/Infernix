@@ -54,27 +54,56 @@ void Program::start_ahead() {
 // routes too few experts to guess them, and the ring's frames come
 // out of the cache. Measured on one RTX 5090 at x8 (design §16.1).
 static std::uint32_t ahead_slots(int columns) {
-    if (columns >= 16384) { return 384; }
-    if (columns >= 4096) { return 160; }
+    if (columns >= 12288) { return 320; }
+    if (columns >= 7168) { return 256; }
+    if (columns >= 3072) { return 160; }
     if (columns >= 2048) { return 96; }
-    if (columns >= 1536) { return 64; }
+    if (columns >= kAheadPromptColumns) { return 64; }
     return 0;
 }
+
+// The same for a call whose copies follow a routed guess (RouteGuess)
+// and whose other misses the CPU shares. Below 512 columns the guess
+// took longer than its copies saved, and in wider calls the CPU has no
+// part in it lost to the ranked ones (design §16.14, §16.15).
+std::uint32_t Program::guess_slots(int columns) const noexcept {
+    if (columns < 512 || columns > std::max(cpu_prompt_columns_, kAheadPromptColumns - 1)) { return 0; }
+    return columns >= 8192 ? 288 : columns >= 4096 ? 192 : 96;
+}
+// Guessed columns above which an expert is copied: the CPU takes the
+// narrower ones, and does not take a copied one.
+constexpr std::int32_t kGuessedColumns = ops::offloaded_moe::kMixedExactColumns;
 
 // The ring for a call of `columns`, at most `room` bytes. The last 256
 // align its start inside a lease.
 std::size_t Program::ahead_bytes(int columns, std::size_t room) const {
-    const std::size_t wanted = ahead_ ? ahead_slots(columns) : 0;
+    const auto guessed = guess_slots(columns);
+    const std::size_t wanted = !ahead_ ? 0 : guessed ? guessed : ahead_slots(columns);
     const std::size_t fixed = (likely_.size() * sizeof(std::int32_t) + 255) / 256 * 256 + 256;
     if (!wanted || room <= fixed) { return 0; }
     const auto pair = 2 * ops::offloaded_moe::mxfp4_record_bytes(ops::offloaded_moe::kMistral5Shape);
     const auto slots = std::min<std::size_t>(wanted, (room - fixed) / pair);
-    return slots >= 32 ? fixed + slots * pair : 0;
+    return slots >= 16 ? fixed + slots * pair : 0;
 }
 
 // Marks each layer's best-ranked missing experts and starts their
 // copies. The residency table is already the call's.
-void Program::copy_ahead(DeviceSpan ring) {
+void Program::copy_ahead(DeviceSpan ring, int columns) {
+    if (guess_slots(columns)) {
+        std::fill(likely_.begin(), likely_.end(), std::uint8_t{1});
+        if (!guess_told_) {
+            guess_told_.emplace(device_);
+            guess_offsets_ = std::make_unique<PinnedHostBuffer>((likely_.size() / sources_.size() + 1) * sizeof(std::int32_t));
+            guess_none_.assign(likely_.size() / sources_.size(), 1);
+        }
+        guess_.emplace(RouteGuess{static_cast<std::int32_t*>(guess_offsets_->data()), *guess_told_,
+                                  [this](std::uint32_t bank, std::span<const std::int32_t> guessed) {
+            if (bank) { (void)ahead_->plan_ahead(bank, guessed, kGuessedColumns, 0); }
+            (void)ahead_->plan_layer(bank, guessed, guess_none_); // its slot table: what the guess missed is staged
+        }});
+        ahead_->begin(ring, cache_->host_table(), device_.stream, true);
+        return;
+    }
     const std::size_t slots = ahead_->slots_in(ring.bytes) / 2;
     const auto layers = static_cast<std::uint32_t>(sources_.size());
     const auto experts = static_cast<std::uint32_t>(likely_.size() / layers);
@@ -225,7 +254,8 @@ void Program::start_expert_history(const EngineOptions& o, std::string identity,
     if (cpu_assist_requested(o)) { start_cpu_assist(o, identity); }
     // Each waiting CPU merge warms the GPU's L2 cache with the next
     // block's route, then its first projection in the remaining budget.
-    if (cpu_ && !tier && plan_.lanes == 1) {
+    const bool batch = plan_.staging_slots > 32;
+    if (cpu_ && !tier && (plan_.lanes == 1 || batch)) {
         // 24 and 48 MiB measured alike and ahead of none (design §16.1).
         constexpr std::size_t kWarmBytes = 48ULL << 20;
         std::size_t bank = 0;
@@ -255,14 +285,12 @@ void Program::start_expert_history(const EngineOptions& o, std::string identity,
             }
         }
     }
-    // Full-bank prompts have the same staging geometry at every draft
-    // depth, lane count and KV storage: a prompt call holds one lane.
-    // Decode forks only in the profile its graphs were measured in.
+    // A batch with room to stage its misses in one pass computes resident experts beside the copies.
     const bool profile = plan_.lanes == 1 && o.kv_cache == KvCacheStorage::Int8Group64;
     if (cpu_ && !tier && (plan_.chunk >= 512 || profile)) {
         stage_.start();
         if (plan_.chunk >= 512) { start_ahead(); }
-        stage_.fork = profile && plan_.drafts <= 1;
+        stage_.fork = batch || (profile && plan_.drafts <= 1);
         // Every width of the drafter's rounds uses the same expert arena.
         // Extra staging is a scoped slice only on calls exceeding
         // the fixed slots. The wide prompt and verification cannot
@@ -356,6 +384,14 @@ void Program::save_expert_state(bool shutdown) noexcept {
     } catch (...) {}
 }
 
+bool Program::borrows_next() const noexcept {
+    return std::ranges::any_of(lanes_, [&](const Lane& l) {
+        const auto end = l.replay_end ? l.replay_end : l.prompt;
+        return l.active && l.processed < end &&
+               (l.replay_end ? end - l.processed : next_prompt_call(l)) > static_cast<std::uint32_t>(kResidentPromptColumns);
+    });
+}
+
 void Program::settle_experts(std::span<const std::uint8_t> live, bool goes_on) {
     // Adopt completed records first. Bound additional PCIe transfers
     // to a few per bank on decode and up to ten per bank on prefill.
@@ -369,8 +405,10 @@ void Program::settle_experts(std::span<const std::uint8_t> live, bool goes_on) {
     } else {
         // A wide prompt call routes to nearly every expert of a bank, so a promotion behind it would only trade
         // one of the next call's misses for another. That call's loan waits for the copies (0.94 GB, 37 ms at x8):
-        // they follow the prompt's last call.
-        if (goes_on && ahead_slots(columns) != 0) { budget = 0; }
+        // they follow the prompt's last call. Behind a narrower call they are made beside the prompt's short last one, whose
+        // work never enters the copy engine's queue: its uploads and results go by the SMs, and the caller has taken the
+        // snapshot first, whose partial page that call waits for.
+        if (goes_on && (ahead_slots(columns) != 0 || borrows_next())) { budget = 0; }
     }
     if (trace_) {
         auto& r = trace_round_;
