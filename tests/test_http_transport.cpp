@@ -6,9 +6,14 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #if defined(__linux__)
@@ -25,6 +30,8 @@
 namespace {
 
 using infernix::serve::ClientDisconnected;
+using infernix::serve::HeartbeatTicker;
+using infernix::serve::ImageJobProgress;
 using infernix::serve::SseTransport;
 
 int check(bool condition, const char* message) {
@@ -682,10 +689,84 @@ int test_json_object_members() {
 
 } // namespace
 
+// The ticker is the only thread that touches the wire while the handler sits inside a picture round, so an
+// exception of its own is the server's last moment: a throw that escapes a std::thread body calls
+// std::terminate, the process dies on a fastfail, and every stream the server was serving dies with it. Its
+// three producers are code the ticker does not own: the progress comment is the image module's, the stall
+// watch reads the job's own state, and the beat's write goes into the sink the server handed us. The
+// ticker's own try covers only the write and catches only ClientDisconnected, so the two producers and any
+// other exception from the write leave the thread (src/serve/http_transport.cpp, run()).
+// The production change each case fails on: narrow the thread body's try back to the write alone, and all
+// three die on std::terminate (exit code 0xc0000409 on Windows) before a single check is asked.
+int test_heartbeat_ticker_survives_a_throwing_producer() {
+    using namespace std::chrono_literals;
+    int failures = 0;
+
+    // One ticker over a transport of its own, left alive for twenty intervals of two milliseconds and then
+    // stopped and joined by the scope's end. It returns how many times the thread reached the comment
+    // producer, how many frames reached the sink, and whether the client's stream was cancelled. Reaching
+    // the return at all is the survival: an escaping throw takes the process before any of it is asked.
+    const auto run = [](std::function<std::string()> next_comment,
+                        std::function<std::shared_ptr<ImageJobProgress>()> watch,
+                        std::function<bool(const char*, std::size_t)> sink_write) {
+        std::atomic<std::size_t> comments{0};
+        std::vector<std::string> writes;
+        std::mutex writes_mutex;
+        httplib::DataSink sink;
+        sink.write = [&](const char* data, std::size_t size) {
+            if (sink_write) { return sink_write(data, size); }
+            const std::lock_guard lock(writes_mutex);
+            writes.emplace_back(data, size);
+            return true;
+        };
+        sink.is_writable = [] { return true; };
+        std::atomic<bool> cancelled{false};
+        SseTransport transport(sink, cancelled, 2ms, SseTransport::Clock::time_point{100s});
+        {
+            const HeartbeatTicker ticker(
+                transport, [&] { ++comments; return next_comment(); }, std::move(watch));
+            std::this_thread::sleep_for(40ms);
+        }
+        const std::lock_guard lock(writes_mutex);
+        return std::make_tuple(comments.load(), writes.size(), cancelled.load());
+    };
+
+    const auto note = run([]() -> std::string { throw std::runtime_error("the progress note failed"); },
+                          nullptr, nullptr);
+    failures += check(std::get<0>(note) >= 1,
+                      "the ticker never reached the progress note, so the case proved nothing of it");
+    failures += check(!std::get<2>(note),
+                      "a throwing progress note cancelled the client's stream: the ticker's own failure is "
+                      "not the peer's, and the handler is still serving its request");
+
+    const auto watch = run([] { return std::string(); },
+                           []() -> std::shared_ptr<ImageJobProgress> {
+                               throw std::runtime_error("the stall watch failed");
+                           },
+                           nullptr);
+    failures += check(std::get<0>(watch) == 0,
+                      "the comment producer ran after the stall watch threw, so the case stopped testing "
+                      "the watch: the job's state is read before anything is written");
+    failures += check(!std::get<2>(watch),
+                      "a throwing stall watch cancelled the client's stream");
+
+    const auto beat = run([] { return std::string(); }, nullptr,
+                          [](const char*, std::size_t) -> bool {
+                              throw std::runtime_error("the sink refused the beat");
+                          });
+    failures += check(std::get<1>(beat) == 0,
+                      "a beat whose write threw was counted as a frame delivered to the peer");
+    failures += check(!std::get<2>(beat),
+                      "a throwing sink write cancelled the client's stream: a beat that failed to reach the "
+                      "peer is not a client disconnect, and only that one ends the ticker");
+    return failures;
+}
+
 int main() {
     int failures = test_json_object_members() + test_ngram_identity() + test_request_label() + test_client_header_id() + test_ngram_generation() + test_sse_transport() +
                    test_sse_response_headers() + test_prompt_json_member_order() +
-                   test_schema_number_precision() + test_json_nesting();
+                   test_schema_number_precision() + test_json_nesting() +
+                   test_heartbeat_ticker_survives_a_throwing_producer();
 #if defined(__linux__) || defined(_WIN32)
     failures += test_inherited_socket_liveness();
     failures += test_exclusive_port();

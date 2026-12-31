@@ -264,48 +264,64 @@ HeartbeatTicker::~HeartbeatTicker() {
 }
 
 void HeartbeatTicker::run() {
-    for (;;) {
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            if (condition_.wait_for(lock, transport_.heartbeat_interval(),
-                                    [this] { return stopping_; })) {
-                return;
+    // The thread's own boundary, and the reason it is here: an exception that leaves this body calls
+    // std::terminate, and the process dies on the fastfail of a server killed mid-draw, taking every
+    // other stream with it. The three producers of a round are not the ticker's code: the stall watch
+    // reads the job's own state, the progress comment is the image module's, and the write reaches the
+    // sink the server handed us. The ticker's own try covers only the write and names only
+    // ClientDisconnected, so the watch, the comment, a beat the renderer refuses and a clock that
+    // throws all leave the thread. They stop it, which is what a ticker with nothing reliable left to
+    // say does: the beat keeps a picture round's quiet stream alive, and a dead server keeps nothing
+    // alive. The handler that sits inside the draw goes on serving its request, and a peer that came
+    // and went is still caught by the ClientDisconnected return on the write below.
+    try {
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (condition_.wait_for(lock, transport_.heartbeat_interval(),
+                                        [this] { return stopping_; })) {
+                    return;
+                }
             }
-        }
-        // Not poll(): its heartbeat half would write a second comment, and its writability
-        // probe cancels on a transient !is_writable, which must not abort an image round.
-        // Dead peers surface through the write below.
-        if (transport_.is_cancelled()) { return; }
-        if (watch_) {
-            // The stall watchdog: the ticker is the only observer of a job whose pipeline has wedged;
-            // setting `stalled` makes the job throw at its next step boundary (image_pipeline.cu's step
-            // lambda). The measurement starts only when the job arms its own window: the span before the
-            // first DiT step is a job loading weights, and flagging it would kill a draw that was about
-            // to run (include/infernix/image/job_progress.h, the `armed` gate).
-            if (const auto progress = watch_()) {
-                if (progress->armed.load(std::memory_order_relaxed)) {
-                    const auto elapsed_ns =
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(now_().time_since_epoch())
-                            .count() -
-                        progress->last_progress.load(std::memory_order_relaxed);
-                    if (elapsed_ns > stall_bound_.count()) {
-                        progress->stalled.store(true, std::memory_order_relaxed);
+            // Not poll(): its heartbeat half would write a second comment, and its writability
+            // probe cancels on a transient !is_writable, which must not abort an image round.
+            // Dead peers surface through the write below.
+            if (transport_.is_cancelled()) { return; }
+            if (watch_) {
+                // The stall watchdog: the ticker is the only observer of a job whose pipeline has wedged;
+                // setting `stalled` makes the job throw at its next step boundary (image_pipeline.cu's step
+                // lambda). The measurement starts only when the job arms its own window: the span before the
+                // first DiT step is a job loading weights, and flagging it would kill a draw that was about
+                // to run (include/infernix/image/job_progress.h, the `armed` gate).
+                if (const auto progress = watch_()) {
+                    if (progress->armed.load(std::memory_order_relaxed)) {
+                        const auto elapsed_ns =
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(now_().time_since_epoch())
+                                .count() -
+                            progress->last_progress.load(std::memory_order_relaxed);
+                        if (elapsed_ns > stall_bound_.count()) {
+                            progress->stalled.store(true, std::memory_order_relaxed);
+                        }
                     }
                 }
             }
-        }
-        const std::string comment = next_comment_ ? next_comment_() : std::string();
-        try {
-            // One write per interval: the progress comment replaces the standard beat, it does not
-            // join it. With nothing to say, this is the transport's own quiet-interval beat.
-            if (comment.empty()) {
-                transport_.beat();
-            } else {
-                transport_.write(comment);
+            const std::string comment = next_comment_ ? next_comment_() : std::string();
+            try {
+                // One write per interval: the progress comment replaces the standard beat, it does not
+                // join it. With nothing to say, this is the transport's own quiet-interval beat.
+                if (comment.empty()) {
+                    transport_.beat();
+                } else {
+                    transport_.write(comment);
+                }
+            } catch (const ClientDisconnected&) {
+                return;
             }
-        } catch (const ClientDisconnected&) {
-            return;
         }
+    } catch (const ClientDisconnected&) {
+        return;
+    } catch (...) {
+        return;
     }
 }
 
