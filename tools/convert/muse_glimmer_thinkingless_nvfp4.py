@@ -83,9 +83,11 @@ def _add_weights(model: Model, base: SafetensorsSource, deltas: Mapping) -> None
             delta = _patched_delta(deltas, logical)
             if delta is not None:
                 source = patched_source(base, leaf, shape, delta)
+                # Re-quantized from floating point, so the engine reads it as nvfp4.
+                format = "nvfp4"
             else:
                 source = _source_matrix(base, leaf, shape, calibrated=_is_mlp(logical))
-            format = NVFP4_MUL_FORMAT
+                format = NVFP4_MUL_FORMAT
         else:
             source = tensor_source(base, name, shape)
             format = "bf16"
@@ -153,10 +155,13 @@ def configure_recipe(model, recipe, sources):
     for group in model.required_groups:
         recipe.group(group)
     for name, parameter in model.parameters.items():
-        if parameter.direct_format != NVFP4_MUL_FORMAT or not name.startswith("text/"):
+        if parameter.direct_format not in (NVFP4_MUL_FORMAT, "nvfp4") or not name.startswith("text/"):
             continue
         is_head_or_embedding = name in ("text/token_embedding", "text/output_head")
+        # Patched matrices are re-quantized from floating point, so they take the
+        # plain nvfp4 target nvfp4_mse requires; the rest import encoded words.
         recipe.assign(
-            name, format=NVFP4_MUL_FORMAT, layout=_RG16 if is_head_or_embedding else _BLOCK_SCALE,
+            name, format="nvfp4" if name in _PATCHED_LOGICALS else NVFP4_MUL_FORMAT,
+            layout=_RG16 if is_head_or_embedding else _BLOCK_SCALE,
             method=_method_for(name), activation_policy="AllowA4" if _is_mlp(name) else "A16Only",
         )

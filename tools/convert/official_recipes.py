@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from . import muse_glimmer, muse_glimmer_assistant, muse_glimmer_nvfp4, muse_glimmer_vision
+from . import (muse_glimmer, muse_glimmer_assistant, muse_glimmer_nvfp4,
+               muse_glimmer_thinkingless_nvfp4, muse_glimmer_vision)
 from .methods import (
     cast_direct,
     cast_exact,
@@ -1202,9 +1203,20 @@ def muse_glimmer_1_5(model, recipe, sources):
         muse_glimmer_assistant.configure_drafter(model, recipe)
 
 
+def muse_glimmer_1_5_thinkingless(model, recipe, sources):
+    """The pinned NVFP4 text with the Thinkingless rank-1 adapter, and the vision tower and DFlash2 drafter when converted with it."""
+
+    muse_glimmer_thinkingless_nvfp4.configure_recipe(model, recipe, sources)
+    if "vision" in model.components:
+        muse_glimmer_vision.configure_recipe(model, recipe, sources)
+    if "dflash2" in model.components:
+        muse_glimmer_assistant.configure_drafter(model, recipe)
+
+
 RECIPES = {
     muse_glimmer.RECIPE: muse_glimmer_1_5,
     muse_glimmer_nvfp4.RECIPE: muse_glimmer_1_5,
+    muse_glimmer_thinkingless_nvfp4.RECIPE: muse_glimmer_1_5_thinkingless,
     muse_glimmer_assistant.RECIPE: muse_glimmer_assistant.configure_recipe,
     "inkling2_mini": inkling2_mini,
     "mistral5_nano": mistral5_nano,
