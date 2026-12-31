@@ -13,7 +13,7 @@ from tools.convert import muse_glimmer_nvfp4 as n
 from tools.convert import muse_glimmer_thinkingless_nvfp4 as t
 from tools.convert import thinkingless_adapter as ta
 from tools.convert.__main__ import main
-from tools.convert.methods import import_encoded, nvfp4_mse
+from tools.convert.methods import import_encoded, nvfp4_mul_mse
 
 
 def test_patched_set_is_exactly_the_adapter_layers():
@@ -34,8 +34,22 @@ def test_recipe_constants():
     "text/layers/39/attention/output",
     "text/layers/51/attention/gate",
 ])
-def test_method_for_patched_logicals_is_nvfp4_mse(logical):
-    assert t._method_for(logical) is nvfp4_mse
+def test_method_for_patched_logicals_is_nvfp4_mul_mse(logical):
+    assert t._method_for(logical) is nvfp4_mul_mse
+
+
+def test_requant_logicals_includes_group_mates_of_patched_gate():
+    class Model:
+        required_groups = [
+            tuple(f"text/layers/51/attention/{role}" for role in ("query", "key", "value", "gate")),
+            tuple(f"text/layers/52/attention/{role}" for role in ("query", "key", "value", "gate")),
+        ]
+
+    requant = t._requant_logicals(Model())
+    assert requant == set(t._PATCHED_LOGICALS) | {
+        f"text/layers/51/attention/{role}" for role in ("query", "key", "value")
+    }
+    assert not any(name.startswith("text/layers/52/") for name in requant)
 
 
 @pytest.mark.parametrize("logical", [

@@ -4,7 +4,8 @@ Thinkingless rank-1 adapter applied as a weight delta on 11 attention matrices.
 Everything else is the pinned NVFP4 serving release, imported encoded exactly
 as ``muse_glimmer_nvfp4`` does. The adapter deltas are added to the
 dequantized floating-point source of the patched matrices only, so those
-matrices are re-quantized with ``nvfp4_mse`` instead of ``import_encoded``.
+matrices (and the group-mates of a patched matrix sharing its parent) are
+re-quantized with ``nvfp4_mul_mse`` instead of ``import_encoded``.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from collections.abc import Mapping
 from math import prod
 from pathlib import Path
 
-from .methods import import_encoded, nvfp4_mse
+from .methods import import_encoded, nvfp4_mul_mse
 from .model import Model, Parameter
 from .muse_glimmer import (
     ARCHITECTURE, _architecture_text_config, _load_resources, _set_text_groups,
@@ -63,7 +64,22 @@ def _patched_delta(deltas: Mapping[str, object], logical: str):
 
 
 def _method_for(logical: str):
-    return nvfp4_mse if logical in _PATCHED_LOGICALS else import_encoded
+    return nvfp4_mul_mse if logical in _PATCHED_LOGICALS else import_encoded
+
+
+def _requant_logicals(model) -> set[str]:
+    """Patched logicals plus every member of a required group holding one.
+
+    A required group is one physical parent, so a patched member cannot take
+    a different method from its group-mates: the whole group is re-quantized
+    from floating point (dequantized, plus the delta where patched) into the
+    group's shared ``weight_scale_2`` multiplier, instead of importing the
+    source words bit-exact."""
+    requant = set(_PATCHED_LOGICALS)
+    for group in model.required_groups:
+        if any(name in requant for name in group):
+            requant.update(group)
+    return requant
 
 
 def _add_weights(model: Model, base: SafetensorsSource, deltas: Mapping) -> None:
@@ -83,11 +99,12 @@ def _add_weights(model: Model, base: SafetensorsSource, deltas: Mapping) -> None
             delta = _patched_delta(deltas, logical)
             if delta is not None:
                 source = patched_source(base, leaf, shape, delta)
-                # Re-quantized from floating point, so the engine reads it as nvfp4.
-                format = "nvfp4"
             else:
                 source = _source_matrix(base, leaf, shape, calibrated=_is_mlp(logical))
-                format = NVFP4_MUL_FORMAT
+            # Every 2-D text parent stays nvfp4_mul: the native loader requires
+            # it, and nvfp4_mul_mse re-quantizes patched (and group-mate)
+            # matrices into the source's own weight_scale_2 multiplier.
+            format = NVFP4_MUL_FORMAT
         else:
             source = tensor_source(base, name, shape)
             format = "bf16"
@@ -154,14 +171,17 @@ def configure_recipe(model, recipe, sources):
     # Do not silently split fused parents when the raw upstream coefficients disagree.
     for group in model.required_groups:
         recipe.group(group)
+    requant = _requant_logicals(model)
     for name, parameter in model.parameters.items():
-        if parameter.direct_format not in (NVFP4_MUL_FORMAT, "nvfp4") or not name.startswith("text/"):
+        if parameter.direct_format != NVFP4_MUL_FORMAT or not name.startswith("text/"):
             continue
         is_head_or_embedding = name in ("text/token_embedding", "text/output_head")
-        # Patched matrices are re-quantized from floating point, so they take the
-        # plain nvfp4 target nvfp4_mse requires; the rest import encoded words.
+        # Patched matrices and their required-group mates are re-quantized
+        # from floating point into the shared nvfp4_mul multiplier; the rest
+        # import encoded words bit-exact.
         recipe.assign(
-            name, format="nvfp4" if name in _PATCHED_LOGICALS else NVFP4_MUL_FORMAT,
+            name, format=NVFP4_MUL_FORMAT,
             layout=_RG16 if is_head_or_embedding else _BLOCK_SCALE,
-            method=_method_for(name), activation_policy="AllowA4" if _is_mlp(name) else "A16Only",
+            method=nvfp4_mul_mse if name in requant else import_encoded,
+            activation_policy="AllowA4" if _is_mlp(name) else "A16Only",
         )

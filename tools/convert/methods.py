@@ -616,6 +616,48 @@ def nvfp4_mse(request: PrepareRequest) -> PreparedMethod:
     return _nvfp4_quantized(request, quantize_nvfp4_mse, _NVFP4_MSE_DIVISOR_TARGET)
 
 
+def nvfp4_mul_mse(request: PrepareRequest) -> PreparedMethod:
+    """Re-quantize floating-point values into an ``nvfp4_mul`` BlockScale parent.
+
+    The parent keeps the inputs' shared ModelOpt ``weight_scale_2`` multiplier
+    exactly; only the E2M1 codes and E4M3FN group scales are re-chosen, by the
+    ``nvfp4_mse`` least-squared-error search at divisor ``1 / multiplier``.
+    Inputs must be floating-point sources whose encoded rows still carry the
+    multiplier (the value source itself, e.g. a dequantized matrix plus a
+    delta, has no codes of its own)."""
+    if request.target.format != "nvfp4_mul" or request.target.layout != "block_scale_k16_m128x4_v1" \
+            or len(request.target.shape) != 2:
+        raise ValueError("nvfp4_mul_mse requires an nvfp4_mul block_scale_k16_m128x4_v1 matrix target")
+    _preflight(request)
+    multiplier = None
+    for item in request.inputs:
+        if item.source.read_encoded is None:
+            raise ValueError(f"{item.parameter}: nvfp4_mul_mse needs encoded rows carrying the weight multiplier")
+        first = item.source.read_encoded(0, 1)
+        if first.format != "nvfp4_mul" or first.weight_multiplier is None:
+            raise ValueError(f"{item.parameter}: nvfp4_mul_mse needs nvfp4_mul encoded rows with a weight multiplier")
+        if multiplier is None:
+            multiplier = first.weight_multiplier
+        elif first.weight_multiplier != multiplier:
+            raise ValueError("nvfp4_mul_mse inputs need one shared weight multiplier")
+    if len(multiplier) != 4 or not valid_positive_fp32_word(struct.unpack("<I", multiplier)[0]):
+        raise ValueError("nvfp4_mul_mse: weight multiplier must be one finite positive FP32 word")
+    divisor = struct.unpack("<f", struct.pack("<f", 1.0 / struct.unpack("<f", multiplier)[0]))[0]
+    n, k = request.target.shape
+    rows = max(128, request.rows_per_chunk // 128 * 128)
+
+    def produce(output):
+        for begin in range(0, n, rows):
+            end = min(n, begin + rows)
+            values = request.values(begin * k, end * k).reshape(end - begin, k)
+            if not values.dtype.is_floating_point:
+                raise TypeError("nvfp4_mul_mse source must be floating point")
+            words = quantize_nvfp4_mse(values.to(request.device), divisor)
+            output.write_codes(begin, words.codes, words.scales, weight_multiplier=multiplier)
+
+    return request.job(produce=produce)
+
+
 METHODS: dict[str, Method] = {
     "cast_direct": cast_direct,
     "cast_exact": cast_exact,
@@ -627,4 +669,5 @@ METHODS: dict[str, Method] = {
     "import_ggml_rows": import_ggml_rows,
     "nvfp4_absmax": nvfp4_absmax,
     "nvfp4_mse": nvfp4_mse,
+    "nvfp4_mul_mse": nvfp4_mul_mse,
 }

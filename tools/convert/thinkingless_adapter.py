@@ -84,7 +84,11 @@ def patched_source_from_values(inner, leaf, shape, delta) -> LogicalSource:
             if lo < hi:
                 shifted[lo - begin:hi - begin] += delta[row, lo - row * shape[1]:hi - row * shape[1]]
         return shifted
-    return LogicalSource(shape, f"thinkingless({leaf})", read)
+    # Forward the inner encoded reader only for its weight multiplier: the
+    # delta source has no codes of its own, and nvfp4_mul_mse reads the
+    # multiplier from encoded rows.
+    encoded = getattr(inner, "read_encoded", None)
+    return LogicalSource(shape, f"thinkingless({leaf})", read, encoded)
 
 
 def patched_source(base, leaf, shape, delta) -> LogicalSource:
