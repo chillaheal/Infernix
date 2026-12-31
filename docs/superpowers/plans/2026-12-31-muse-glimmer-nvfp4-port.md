@@ -65,7 +65,7 @@ Resolution (keep ours, then theirs, in the Engine core constructor after
 
 - [x] **Step 3: commit the merge** - `b60531e27 merge: bring upstream main 572d25d6e into the image lane port`
 
-- [ ] **Step 4: prove the lane's own behaviour survived the merge**
+- [x] **Step 4: prove the lane's own behaviour survived the merge**
 
 The lane's shipped features must still be present in the merged tree, each by name:
 
@@ -84,14 +84,14 @@ resolve it before building, do not continue. (Verified on `b60531e27`: all seven
 
 ### Task 2: Build and sweep
 
-- [ ] **Step 1: full build, one run, alone** - `cmd /c ".agent\upstream-check\t79_build_all_tests.bat"`
+- [x] **Step 1: full build, one run, alone** - `cmd /c ".agent\upstream-check\t79_build_all_tests.bat"`
       Expected: `Build succeeded.` with `0 Warning(s)` and `0 Error(s)`.
-- [ ] **Step 2: CPU sweep** - `powershell -NoProfile -File ".agent\upstream-check\t82_ctest_cpu.ps1"`
+- [x] **Step 2: CPU sweep** - `powershell -NoProfile -File ".agent\upstream-check\t82_ctest_cpu.ps1"`
       Expected: `100% tests passed`, `CTEST_CPU_EXIT=0`. Muse-labelled tests that `Skipped`
       (no artifact in the build tree) are reported as skipped, not counted as passes.
-- [ ] **Step 3: source rules** - `py -3.13 -I -X utf8 tools/source_rules/check_source_rules.py check`
+- [x] **Step 3: source rules** - `py -3.13 -I -X utf8 tools/source_rules/check_source_rules.py check`
       Expected: `PASS source rules`.
-- [ ] **Step 4: seam gate** - for each of the three manifests:
+- [x] **Step 4: seam gate** - for each of the three manifests:
 
 ```bash
 py -3.13 -I -X utf8 tools/check_image_seams.py --manifest docs/maintainer/fork-only-files.md \
@@ -110,28 +110,28 @@ Expected row counts unchanged: 53, 78 074, 40.
 - Create: `C:\Users\Micke\Desktop\Infernix FlashNext\start muse glimmer nvfp4 local - auto logging.bat`
 - Model on: `start flash next local - swift15 nvfp4 auto logging.bat` (same guards, same shape)
 
-- [ ] **Step 1: write the bat** (ASCII check + every path token exists, printed from the file)
-- [ ] **Step 2: launch it in the blackout window** with the new build deployed, and prove the serve
+- [x] **Step 1: write the bat** (ASCII check + every path token exists, printed from the file)
+- [x] **Step 2: launch it in the blackout window** with the new build deployed, and prove the serve
       came up on 8888 with the Muse artifact: the health probe, the console log's model line, and one
       chat completion.
 
 ### Task 4: GPU-side verdict (blackout window, card free)
 
-- [ ] **Step 1: `--plan` runs with the card free** - the same option set as the bat, three
+- [x] **Step 1: `--plan` runs with the card free** - the same option set as the bat, three
       contexts: `524288` with the image lane, `524288` without it, `262144` with it. Record
       `fits`, `vram.kv_tokens_max`, `vram.left_bytes`, `vram.planned_bytes` from each JSON.
-- [ ] **Step 2: chat smoke** - one request at a prompt long enough to prove the 524k route is live
+- [x] **Step 2: chat smoke** - one request at a prompt long enough to prove the 524k route is live
       (a 40 000-token prompt), record tok/s and the cache-hit line.
-- [ ] **Step 3: image probes** - `/v1/images/generations` at 768x768 steps 8, then
+- [x] **Step 3: image probes** - `/v1/images/generations` at 768x768 steps 8, then
       `/v1/images/edits` with a small reference, record HTTP status, bytes, seconds, and the
       `image_job` rows (`started` then a terminal word) in `requests-muse-nvfp4.jsonl`. A refusal
       with `image_vram_insufficient` is a measured result, not a failure - report the size where it
       tips.
-- [ ] **Step 4: restore** - the window restores the serve; `py -3.13 -I -X utf8
+- [x] **Step 4: restore** - the window restores the serve; `py -3.13 -I -X utf8
       .agent/upstream-check\t98_verify_deploy.py` must print `VERIFY_DEPLOY PASS`.
 
 ### Task 5: Record and publish
 
-- [ ] **Step 1: append the STATE record** to `Infernix/.agent/STATE.md` (ASCII-checked).
+- [x] **Step 1: append the STATE record** to `Infernix/.agent/STATE.md` (ASCII-checked).
 - [ ] **Step 2: report** build, sweep, gates, plan numbers, chat and image probes, the bat's path,
       and every gap; ask the owner for the smoke approval that unlocks push, tag and PR.
