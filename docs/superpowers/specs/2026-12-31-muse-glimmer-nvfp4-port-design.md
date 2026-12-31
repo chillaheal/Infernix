@@ -62,9 +62,15 @@ that refuses a second serve, prompt enhancer start, its own prefix cache, its ow
   --log-file serve-console-muse-nvfp4.log`;
 - its own state files: `prefix-cache-muse-nvfp4-auto.bin`, `requests-muse-nvfp4.jsonl`
   with `--request-log-max-mib 256 --request-log-keep 4`;
-- image lane kept: `--image-family qwen-image-2-1 --image-artifact models\Qwen-Image-2.1-FP8-v5.infernix
-  --image-text-processor models\image-processor` plus the prompt enhancer flags, so image jobs work
-  where they fit and are refused politely where they do not;
+- image lane OFF, measured: the design proposed keeping `--image-family qwen-image-2-1
+  --image-artifact models\Qwen-Image-2.1-FP8-v5.infernix --image-text-processor models\image-processor`
+  plus the prompt-enhancer flags, and the blackout window disproved it. Every `/v1/images` request on
+  Muse answers `503 image_interlude_unsupported` ("the loaded model supports no image interlude"),
+  at 768x768, 1536x1536 and for an edit; the gate is `Engine::supports_image_interlude`
+  (`src/runtime/engine/engine.cpp:585`) asking the chat Program for the `kProgramInterlude` surface
+  (`src/runtime/engine/causal_score_core.h:58`), which only the offload Qwen families carry, so no
+  flag enables it for `muse_glimmer`. Those flags and the prompt-enhancer block are therefore not in
+  the launcher. Chat vision (`--vision`, the model's own tower) stays and is measured working.
 - dropped as Qwen-only: `--ngram-volume`, `--chat-template`, `--rope-yarn-factor`,
   `--expert-ram-mib`, `--draft-model`, `--lm-head-draft`, `--preserve-thinking`.
 
@@ -87,8 +93,14 @@ and unpins chat-side state while it draws. So at 524 288 tokens,
 large draws are expected to be refused with `image_vram_insufficient` and small ones to pass. The
 blackout window measures exactly that, with `--plan` runs (card free) for the fit numbers and real
 HTTP probes for the behaviour. The owner's priority ordering - 524k context first, image as
-nice-to-have - is what keeps 524 288 in the bat and the image lane enabled rather than trimming
-context to buy the image lane room.
+nice-to-have - is what keeps 524 288 in the bat. **What the window measured:** the static plan is
+optimistic in one way and the lane question is moot in another. With the card free, `--plan` reported
+`fits=True` on all four probes, including `--max-context 1048576` (`planned=32 429 032 192`,
+`left=277 760`), and the image lane cost the card nothing in the plan (`524288` with and without the
+lane both `planned=32 428 966 656`, `left=343 296`) because it lives in host RAM. The lane then
+proved unreachable for this model family for a reason the table cannot show - a capability gate, not a
+room problem - so the launcher carries no lane and 524 288 tokens of chat context is the delivered
+shape. The refusals were `image_interlude_unsupported`, never `image_vram_insufficient`.
 
 ## Explicitly out of scope
 
@@ -102,4 +114,11 @@ The ChatGPT route (the standing route for design judgement calls) was unusable t
 CloakBrowser starts and ChatGPT loads, but the page is signed out, so the question was answered
 from local evidence only (the engine's own `--option-table`, `--plan`, vendor docs, and the measured
 lane source). The `--plan` numbers above were taken with the daily serve holding the card and are
-therefore pessimistic; the blackout window re-runs them with the card free.
+therefore pessimistic; the blackout window re-ran them with the card free, and the re-taken numbers
+are in section 3.
+
+Still open after the window: the Muse tests carrying a GPU label were never run (the CPU sweep covers
+`cpu`, and `infernix_muse_glimmer_frontend_test` is artifact-gated and reported `Skipped`), the serve
+was probed with a handful of requests per run and never under sustained load, and answer quality
+against Meta's BF16 model is the vendor's measurement, not ours - no perplexity run and no tok/s
+benchmark of our own was taken.
