@@ -200,6 +200,15 @@ RequestJson ImageModule::run_image_job(const OpenAIImagesRequest& request,
                    std::chrono::steady_clock::now() - started)
             .count();
     };
+    // The ask goes to the file BEFORE the draw, not only with its ending. Every row below is terminal, so a
+    // serve that dies mid-draw (the 2026-12-31 11:16 crash: no image_job row for the instance at all) left no
+    // witness of the canvas it was drawing, and an operator reading the file during a two-minute draw saw
+    // nothing. This is the picture route's twin of `request_start`: an orphaned `started` with no row after
+    // it IS the finding -- in flight, or lost -- and the terminal rows keep carrying the same record's fields.
+    // `duration_ms`, `job_id` and the error half stay unset here because the ending has not happened: the
+    // formatter writes them only when they have a value (request_log.cpp:1143-1152).
+    record.outcome = "started";
+    request_log_.write_image_job(record);
     try {
         RequestJson response = service_->generate(request, unix_time_now(), artifact_url_base);
         record.outcome     = "succeeded";

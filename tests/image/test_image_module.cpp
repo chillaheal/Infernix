@@ -479,6 +479,73 @@ void test_the_rounds_run_through_the_module() {
                       "protocol that asked, with the request's own correlation id");
 }
 
+// An operator's question DURING a draw is "what is on the device right now", and the file answered it only
+// after the fact: every image_job row is written on a terminal path (openai_images_http.cpp:231, :243, :251),
+// so a serve that dies mid-draw leaves no record of the canvas it was drawing. Measured 2026-12-31 on the
+// 11:16 crash: the crashing instance had no image_job row at all, and the ask was unrecoverable. A row at the
+// start makes the in-flight draw readable while it runs, and the terminal row stays its twin: same record,
+// same ask, and the fields only an ending can fill (outcome, stage, code, duration_ms, job_id).
+void test_a_draw_in_flight_leaves_a_start_row() {
+    ScopedLog log("infernix_task_start_row.jsonl");
+    const ServeOptions options = lane_options(/*configured=*/true);
+    ConfiguredLane lane(options, log.log());
+
+    // Parked inside the family's prepare, past the route's parser and past the service's busy guard: the
+    // shape a real draw has for the whole seconds the pipeline holds it.
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool parked   = false;
+    bool released = false;
+    fake_family::state().seams.prepare =
+        [&](const infernix::image::PreparedJobRequest&)
+        -> std::expected<infernix::image::PreparedJob, infernix::image::PreparedJobFailure> {
+        std::unique_lock lock(mutex);
+        parked = true;
+        condition.notify_all();
+        condition.wait(lock, [&] { return released; });
+        return std::unexpected(infernix::image::PreparedJobFailure{
+            infernix::image::PrepareRefusal::PromptTooLong, "the lane refused this canvas"});
+    };
+
+    httplib::Response drawn;
+    std::thread worker([&] {
+        const httplib::Request request = json_request(
+            "/v1/images/generations",
+            R"({"model":"Qwen-Image-2.1-FP8-v5","prompt":"a lighthouse at dusk","size":"1024x1024","steps":30})");
+        lane.module().handle_images(request, drawn, /*require_reference=*/false, "chat-model");
+    });
+
+    Json started;
+    {
+        std::unique_lock lock(mutex);
+        const bool in_flight = condition.wait_for(lock, std::chrono::seconds(10), [&] { return parked; });
+        lock.unlock();
+        started = Json::parse(in_flight ? log.last_line() : std::string(), nullptr, false);
+        released = true;
+    }
+    condition.notify_all();
+    worker.join();
+    fake_family::state().seams.prepare = &fake_family::default_prepare;
+
+    // No duration_ms, no job_id, no error half: the row testifies to an ask the server accepted, and to
+    // nothing about an ending it has not seen.
+    failures += check(!started.is_discarded() && started.at("event") == "image_job" &&
+                          started.at("outcome") == "started" &&
+                          started.at("source") == "images_route" &&
+                          started.at("model") == "Qwen-Image-2.1-FP8-v5" &&
+                          started.at("params").at("size") == "1024x1024" &&
+                          started.at("params").at("steps") == 30 &&
+                          !started.contains("duration_ms") && !started.contains("job_id") &&
+                          !started.contains("error") && !started.contains("stage"),
+                      "a draw the pipeline is holding is in the file before it ends, with the ask it was given");
+
+    const Json terminal = Json::parse(log.last_line(), nullptr, false);
+    failures += check(drawn.status == 400 && !terminal.is_discarded() &&
+                          terminal.at("outcome") == "refused" && terminal.at("stage") == "service" &&
+                          terminal.at("params").at("size") == "1024x1024",
+                      "and the draw's own row still closes it, with the same ask in it");
+}
+
 // The chat model behind the server, in the one shape a keepalive needs: available, and silent about
 // everything else. Its bodies are copied from the loopback harness (tests/http_loopback_harness.h),
 // which this suite cannot include: the harness pulls <spdlog/logger.h>, and this target does not carry
@@ -741,6 +808,7 @@ int main() {
     test_the_lane_without_a_pipeline();
     test_the_lane_with_a_pipeline();
     test_the_rounds_run_through_the_module();
+    test_a_draw_in_flight_leaves_a_start_row();
     test_the_health_fields_on_the_wire();
 
     std::cout << (failures == 0 ? "IMAGE_MODULE_TEST: PASS" : "IMAGE_MODULE_TEST: FAIL") << " ("

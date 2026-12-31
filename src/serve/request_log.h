@@ -94,7 +94,10 @@ struct ImageJobLogRecord {
     std::vector<std::size_t> image_bytes;  // one entry per reference, sizes only
     std::string prompt_enhance;            // "off", "true" or "auto" as asked
     std::size_t prompt_bytes = 0;
-    std::string outcome;     // "succeeded", "refused", "failed" or "not_configured"
+    // "started" is written when the route hands the draw to the service and carries the ask only; the four
+    // others end the same draw. An operator pairs a `started` with the row that follows it, and one with no
+    // row after it is a draw that was in flight when this process ended.
+    std::string outcome;     // "started", "succeeded", "refused", "failed" or "not_configured"
     std::string stage;       // where it ended, when the site knows: "parse", "configured", "service"
     std::string code;        // the route's own error code on any failure
     std::string message;     // and its message, which is this server's own text
