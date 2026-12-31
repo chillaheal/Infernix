@@ -1,6 +1,6 @@
 #pragma once
 
-// The VRAM expert cache of the Qwen4 Program (docs/maintainer/qwen3_8-flash-next-design.md
+// The VRAM expert cache of the Qwen4Exp Program (docs/maintainer/qwen3_8-flash-next-design.md
 // §9): pools of device frames, each frame holding one routed expert's record, the per-layer frame
 // tables the MoE kernels read (frame or -1: read the pinned bank zero-copy), the route log of every
 // round, and the LFRU policy (expert_cache::CacheController) that decides promotions and evictions
@@ -217,6 +217,10 @@ public:
     // Bytes that may be lent now as one run: the largest of the pools' runs (backed, not lent,
     // above the quarter each pool always keeps).
     [[nodiscard]] std::uint64_t lendable_bytes() const noexcept;
+    // Whether the LLM is holding frames right now: any pool with a lease out. This is the fact
+    // lendable_bytes() == 0 cannot carry by itself -- a pool at its never-lent quarter reads the same
+    // there and is an honest answer, not a frozen one.
+    [[nodiscard]] bool any_lease_out() const noexcept;
     // The pitch of the pool a lease comes from (the one with the most lendable bytes), and its layers.
     [[nodiscard]] std::uint64_t lend_pitch() const noexcept;
     [[nodiscard]] std::uint32_t lend_layers() const noexcept;

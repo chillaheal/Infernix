@@ -622,3 +622,53 @@ infernix_add_real_group(infernix_qwen4_artifact_pass_candidate_real_test FAMILY 
   "prefill_group candidate")
 infernix_add_real_group(infernix_qwen4_artifact_pass_dflash2_real_test FAMILY qwen4 PASS artifact_pass CASES
   "resume_cold dflash2")
+
+# The image lane's coexistence suites (the yield, the interlude forwards, the production route, the
+# failure machine and the queue budget): tests/models/qwen4_exp/image_lane_tests.cmake. One line, in
+# the place the suites themselves used to occupy. Gated by INFERNIX_IMAGE (they drive the image interlude
+# through the lane; the chat-internal device-lease facade contract has its own always-built host test).
+# The lane's own file keeps its name at OurRef, in the sibling directory the manifest pins it to; the
+# tag's registration point for this family is this file, included from tests/CMakeLists.txt.
+if(INFERNIX_IMAGE)
+  include("${CMAKE_CURRENT_LIST_DIR}/../qwen4_exp/image_lane_tests.cmake")
+endif()
+
+# Two suites in tests/models/qwen4_exp/ are NOT registered here, and must not be registered until the
+# leg they test is grafted onto the compiled program. Both were registered in one round and measured:
+# the first builds, links, runs and EXITS 1 with 28 failing checks; the second does not compile (10
+# C2039/C2065 from the five uses of the two missing statics, at its :105, :118, :120, :189, :206).
+# Registering them reds the tree, so they stay in their fork registry,
+# tests/models/qwen4_exp/tests.cmake:182 and :87, which reaches no build: nothing includes that file,
+# and of the sources it names, 19 are absent (measured with
+# `grep -oE 'test_[A-Za-z0-9_]+\.(cpp|cu)' tests/models/qwen4_exp/tests.cmake | sort -u`: 28 names,
+# 9 present, 19 absent; a pattern that also matches .c/.cc/.h names one more, image_lane_tests.c, an
+# artefact of its .c branch hitting image_lane_tests.cmake). The requirements live in the manifests:
+# docs/maintainer/fork-legs-in-upstream-files.md (the row for this file) and
+# docs/maintainer/fork-only-files.md:565 and :579 (the port: line of each suite's row). This comment
+# is the pointer; those rows are the record.
+#   infernix_qwen4_exp_fast_paths_test (../qwen4_exp/test_fast_paths.cpp) - the fork's fast-path
+#     qualification table. src/models/qwen4/program/fast_paths.cpp (HEAD blob 124160 B, 1356 lines;
+#     125516 B in the working tree, CRLF) carries every enumerator the suite names and none of the
+#     fork's qualification entries. Donor src/models/qwen4_exp/program/fast_paths.cpp is 57631 B, and
+#     `git diff --no-index --stat` between the two blobs is 732 insertions / 57 deletions, 789 changed
+#     lines. The tag's own infernix_qwen4_fast_paths_test exits 0 on the same library, so this is a
+#     missing leg, not a build artifact, and this suite is the coverage of that leg: it runs the day
+#     the leg lands. Grafting it is a fast-path qualification decision under
+#     docs/maintainer/model-quality.md#6-numerical-acceptance-policy-and-fast-paths (measured on
+#     device), not a port mechanic.
+#   infernix_qwen4_exp_gate_launch_window_real_test (../qwen4_exp/test_gate_launch_window_real.cpp) -
+#     the n-gram row gate's launch window: an injected fault right after a gated round's kernel is
+#     enqueued must fail as its own class, publish the gate over zeroed rows and leave the Engine
+#     serving (an unpublished gate traps after 120 s and ends every later request). The compiled
+#     ProgramImpl has none of the guard. Occurrences at OurRef, measured with
+#     `git grep -o <token> b42fd2a07d514e5b7953ce931f5d2dd61d7a9c67 -- src | wc -l`:
+#     gate_launch_window_fault 8 (5 of them the member; the 3 inside check_gate_launch_window_fault
+#     are substring matches), gate_launch_window_stall_ns 3, check_gate_launch_window_fault 3,
+#     gate_window_log 14, stop_gate_watchdog 2, INFERNIX_TMP_GATE_TIMEOUT_MS 4 in 2 files; all six are
+#     0 in port src/. The declarations are at src/models/qwen4_exp/program/program_impl.h:459 and :463,
+#     the rethrow at :3681-3689, its two call sites at :4384 and :4696. Grafting the two statics alone
+#     would make the suite green against an engine that has no guard to test, and it would not
+#     compile: the --watchdog case needs three further fork-only pieces, the
+#     INFERNIX_TMP_GATE_TIMEOUT_MS switch (donor src/core/temporary_switches.cpp), the info-level
+#     "host window max" record it asserts at its :216 and the watchdog's "zeroed rows" recoverable
+#     error it matches at its :201.

@@ -1,4 +1,5 @@
 #include "serve/serve_options.h"
+#include "serve/image_serve_options.h"
 #include "infernix/option_table.h"
 #include "product/config/config_file.h"
 #include "product/kv_window_options.h"
@@ -141,6 +142,7 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--default-thinking-budget"},
     ServeOptionArity{"--max-thinking-budget"},
     ServeOptionArity{"--thinking-budget-message"},
+    ServeOptionArity{"--thinking-budget-policy"},
     ServeOptionArity{"--no-thinking-answer-room", false},
     ServeOptionArity{"--reasoning-loop"},
     ServeOptionArity{"--tool-loop-guard"},
@@ -176,9 +178,51 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--plan"},
 };
 
+#ifdef INFERNIX_IMAGE
+// The image lane's five options, copied from its own table in serve/image_serve_options.cpp with
+// the arity that table carries: each takes a value and none repeats. That table is the parse
+// authority and stays what the lane's parser reads; this copy is only what the accessor needs, so
+// the table agrees with the help block serve_usage_text splices in below.
+//
+// Spelled `ServeOptionArity{...}`, not `product::ConfigOption{...}`, on purpose. The two are the
+// SAME type (the alias above), so this is not a behaviour change -- it is the one spelling the
+// launcher-coverage gate can see: tests/test_launcher_option_coverage.py:29 scrapes this file for
+// `ServeOptionArity{"--flag"...}` text, and written with the expanded name these five options were
+// invisible to it. The gate therefore certified "every option infernix-serve accepts has a control
+// in the launcher's Configure form" over a table that silently omitted the whole image lane, and the
+// launcher form had no control for any of them. Both halves are fixed: these rows, and the five
+// controls in apps/launcher/web/src/pages/configure/options.ts.
+constexpr std::array kImageServeOptionArities{
+    ServeOptionArity{"--image-artifact"},
+    ServeOptionArity{"--image-family"},
+    ServeOptionArity{"--image-text-processor"},
+    ServeOptionArity{"--image-prompt-enhancer-url"},
+    ServeOptionArity{"--image-retention-days"},
+};
+
+// The upstream table with the lane's five appended: one contiguous span for the accessor, which
+// reports the whole of what this build's --help advertises and its parser accepts.
+constexpr std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()>
+merge_serve_option_arities() {
+    std::array<ServeOptionArity, kServeOptionArities.size() + kImageServeOptionArities.size()> merged{};
+    std::size_t index = 0;
+    for (const ServeOptionArity& option : kServeOptionArities) { merged[index++] = option; }
+    for (const ServeOptionArity& option : kImageServeOptionArities) { merged[index++] = option; }
+    return merged;
+}
+
+constexpr auto kServeOptionAritiesWithImage = merge_serve_option_arities();
+#endif
+
 } // namespace
 
-std::span<const product::ConfigOption> serve_option_arities() noexcept { return kServeOptionArities; }
+std::span<const product::ConfigOption> serve_option_arities() noexcept {
+#ifdef INFERNIX_IMAGE
+    return kServeOptionAritiesWithImage; // the lane's --image-* options are advertised by --help
+#else
+    return kServeOptionArities; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
+}
 
 namespace {
 
@@ -186,7 +230,35 @@ const ServeOptionArity* find_option(std::string_view name) noexcept {
     const auto found =
         std::find_if(kServeOptionArities.begin(), kServeOptionArities.end(),
                      [&](const ServeOptionArity& option) { return option.name == name; });
-    return found == kServeOptionArities.end() ? nullptr : &*found;
+    if (found != kServeOptionArities.end()) { return &*found; }
+#ifdef INFERNIX_IMAGE
+    return image_option_arity(name); // the image lane's own options: serve/image_serve_options.h
+#else
+    return nullptr; // INFERNIX_IMAGE=OFF: the plain server has no --image-* options
+#endif
+}
+
+// Reads --thinking-budget-policy into `options`. True when `arg` was that option and is now parsed,
+// false when the caller continues with its own options. `require_value` is the caller's own value
+// reader, so the diagnostic for a missing value stays the one every option gives. The four arms live
+// here, not in the chain, because the chain reached MSVC's parser limit (error C1061: compiler limit:
+// blocks nested too deeply, at the closing `else` of the chain) once the image lane's options were
+// carried; the lane's --image-* options were extracted the same way, see serve/image_serve_options.h.
+bool parse_thinking_budget_policy(const std::string& arg,
+                                  ServeOptions& options,
+                                  const std::function<const char*(const char*)>& require_value) {
+    if (arg != "--thinking-budget-policy") { return false; }
+    const std::string_view value = require_value("--thinking-budget-policy");
+    if (value == "strict") {
+        options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Strict;
+    } else if (value == "clamp") {
+        options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Clamp;
+    } else if (value == "ignore") {
+        options.thinking_budget_policy = infernix::ThinkingBudgetPolicy::Ignore;
+    } else {
+        throw std::invalid_argument("--thinking-budget-policy must be strict, clamp or ignore");
+    }
+    return true;
 }
 
 // infernix-serve's --config: top-level keys and the [serve] table; [cli] is infernix's.
@@ -498,6 +570,10 @@ std::string serve_usage_text(const char* argv0) {
            "                             --thinking-budget-message \"Time to stop thinking. I must "
            "act\n"
            "                             now:\")\n"
+           "  --thinking-budget-policy M strict (default), clamp, or ignore: how a request whose\n"
+           "                             thinking budget cannot fit its output capacity is handled;\n"
+           "                             strict rejects it (HTTP 400), clamp lowers the budget to\n"
+           "                             fit, ignore runs it with no thinking budget\n"
            "  --reasoning-loop MODE      off (default), stop or conclude: every 512 thinking\n"
            "                             tokens, check whether 25% of the last 2,000 words\n"
            "                             repeat 12-word passages seen 3 times, or 50% with\n"
@@ -945,6 +1021,9 @@ std::string serve_usage_text(const char* argv0) {
            "                             trace to FILE (offloaded experts only)\n"
            "  --response-store-max-records N Responses-state record cap (default 1024)\n"
            "  --response-store-max-mib N      Responses-state byte cap in MiB (default 256)\n"
+#ifdef INFERNIX_IMAGE
+           + image_help_text() + // the image lane's options: serve/image_serve_options.h
+#endif
            "  --log-stats-interval-ms N  throughput-log interval in ms\n"
            "                             (default 5000; 0 disables)\n"
            "  --log-colours on|off       colour the console stats lines (default off; on\n"
@@ -1113,6 +1192,15 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
             return arguments[i].c_str();
         };
         if (find_option(arg) == nullptr) { throw std::invalid_argument("unknown argument: " + arg); }
+#ifdef INFERNIX_IMAGE
+        // The image lane owns its four options, value checks and diagnostics alike:
+        // serve/image_serve_options.h. Nothing else is accepted before it, as before.
+        if (parse_image_option(arg, options, require_value, parse_nonnegative_int)) { continue; }
+#endif
+        // --thinking-budget-policy is read outside the chain as well, in the same one-line form as the
+        // lane's image options: the chain is at the compiler's nesting limit once the lane is carried,
+        // so every option added to serve joins this section, never the chain.
+        if (parse_thinking_budget_policy(arg, options, require_value)) { continue; }
         // Options parsed outside the chain below: MSVC refuses an if/else-if chain nested more than 128 deep (C1061).
         if (arg == "--dynamic-lora" || arg == "--ablation-gate") {
             auto& path = arg == "--dynamic-lora" ? conditional.adapter : conditional.gate;
@@ -1977,6 +2065,11 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
         throw std::invalid_argument("--reasoning-effort cannot be combined with --no-thinking");
     }
     if (no_thinking) { options.enable_thinking = false; }
+#ifdef INFERNIX_IMAGE
+    // The lane's own pairing rule, answered by serve/image_serve_options.cpp: an image artifact with
+    // no family named is a startup error, never a server that answers 503 to every picture request.
+    validate_image_options(options);
+#endif
     return options;
 }
 

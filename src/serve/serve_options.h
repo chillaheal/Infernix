@@ -174,6 +174,27 @@ struct ServeOptions {
     std::uint32_t media_preprocess_threads = 0;
     std::size_t response_store_max_records = kDefaultResponseStoreRecords;
     std::size_t response_store_max_bytes   = kDefaultResponseStoreBytes;
+    // --image-artifact PATH: the .infernix image artifact served by the synchronous
+    // POST /v1/images/generations. Empty => the route answers 503 image_generation_not_configured.
+    std::string image_artifact_path;
+    // --image-family NAME: which picture family the image artifact is. Required together with
+    // --image-artifact: there is no guess. --help lists the families this build can run; any
+    // other name, or a missing value, is a startup error rather than a 503.
+    std::string image_family;
+    // --image-text-processor PATH: the HF Qwen3-VL processor directory (tokenizer.json,
+    // tokenizer_config.json, chat_template.jinja) behind the raw-prompt text tower. Empty =>
+    // the route keeps answering 503 image_generation_not_configured.
+    std::string image_text_processor_path;
+    // --image-prompt-enhancer-url HOST:PORT: the loopback address of the family's prompt-enhancer
+    // sidecar (tools/prompt_enhancer/pe_worker.py, Qwen/Qwen-Image-2.1-PE-I2I). Empty => prompt_enhance
+    // keeps answering 503 image_prompt_enhancer_unavailable. Loopback only: the sidecar receives the
+    // request's raw pictures and wants about 20 GB of the card, so it is never reachable off this
+    // machine -- a routable host here is refused at parse rather than silently trusted.
+    std::string image_prompt_enhancer_url;
+    // --image-retention-days N: how long a generated picture stays on disk and its URL answers. The
+    // URL is the only handle a chat reply hands out, so this is the length of time a picture is
+    // promised; after it the file is swept and the route answers 404. 0 keeps every picture forever.
+    int image_retention_days = 14;
     int device                             = 0;
     KvCacheStorage kv_cache                = KvCacheStorage::BFloat16;
     bool kv_cache_auto                     = true; // no --kv-dtype: the model's default (EngineOptions::kv_cache_auto)
@@ -226,6 +247,9 @@ struct ServeOptions {
     // End-of-thinking message fed to the model when it hits the thinking budget; empty
     // preserves the model's built-in control suffix.
     std::string thinking_budget_message;
+    // --thinking-budget-policy strict|clamp|ignore: how a request whose thinking budget cannot fit
+    // its output capacity is handled (strict default rejects it with HTTP 400).
+    infernix::ThinkingBudgetPolicy thinking_budget_policy = infernix::ThinkingBudgetPolicy::Strict;
     // --reasoning-loop off|stop|conclude: the reasoning-loop guard for thinking requests without a
     // token constraint (off by default).
     infernix::ReasoningLoopAction reasoning_loop = infernix::ReasoningLoopAction::Off;

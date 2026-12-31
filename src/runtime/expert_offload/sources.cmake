@@ -10,6 +10,7 @@ target_sources(infernix_model_loading PRIVATE
 )
 
 target_sources(infernix_model_runtime PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/device_lease.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/drafter_pool.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/elastic_frames.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/elastic_kv.cpp"
@@ -30,6 +31,7 @@ add_library(infernix_expert_offload_cache STATIC
   "${CMAKE_CURRENT_LIST_DIR}/cpu_rate_reference.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/expert_cache.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/expert_state.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/expert_profile.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/host_tier.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/placement.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/route_predictor.cpp")

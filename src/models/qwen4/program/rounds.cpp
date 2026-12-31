@@ -32,6 +32,7 @@ bool ProgramImpl::prefill_excludes(SequenceHandle sequence) const {
 }
 
 PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence, runtime::TokenMaskProvider* masks) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     const GrammarScope grammar(*this, masks);
     const auto start  = Clock::now();
     wait_ns_          = 0;
@@ -319,6 +320,7 @@ PrefillProgress ProgramImpl::prefill_progress(Lane& lane, std::uint32_t index, s
 
 PendingBatch ProgramImpl::decode(std::span<const SequenceHandle> sequences, std::span<const runtime::RoundBudget> budgets,
                         runtime::TokenMaskProvider* masks) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     const GrammarScope grammar(*this, masks);
     const auto start = Clock::now();
     wait_ns_         = 0;
@@ -635,6 +637,7 @@ runtime::ExecutionTiming ProgramImpl::append_forced(std::span<const SequenceHand
                                            std::uint32_t stride,
                                            std::span<const std::optional<std::uint32_t>> splits,
                                            runtime::ExecutionTiming* failed_timing) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     runtime::ExecutionTimingRecorder timing(runtime::ExecutionTimingPhase::Submit, failed_timing);
     if (stride == 0 || tokens.size() != static_cast<std::size_t>(stride) * sequences.size() ||
         splits.size() != sequences.size()) {
@@ -688,6 +691,7 @@ runtime::ExecutionTiming ProgramImpl::append_forced(std::span<const SequenceHand
 }
 
 CommitResult ProgramImpl::commit(PendingBatch&& pending, std::span<const runtime::CommitDecision> decisions) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     const auto start = Clock::now();
     if (ContractAccess::owner(pending) != this || ContractAccess::transaction(pending) != pending_transaction_ ||
         pending_transaction_ == 0) {
@@ -825,6 +829,7 @@ void ProgramImpl::release_finished(SequenceHandle sequence) noexcept {
 }
 
 FinishResult ProgramImpl::finish_lane(SequenceHandle sequence, bool release_lane) noexcept {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     FinishResult out;
     try {
         const auto index = lane_of(sequence);
@@ -894,6 +899,7 @@ FinishResult ProgramImpl::finish_lane(SequenceHandle sequence, bool release_lane
 }
 
 AbortResult ProgramImpl::abort(SequenceHandle sequence) noexcept {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     AbortResult out;
     try {
         const auto index = lane_of(sequence);

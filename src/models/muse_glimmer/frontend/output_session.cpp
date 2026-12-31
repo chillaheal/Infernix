@@ -506,6 +506,12 @@ void OutputSession::validate_generation_capacity(std::uint32_t effective_output_
     }
 }
 
+std::uint32_t OutputSession::thinking_capacity_room_tokens() const noexcept {
+    if (impl_ == nullptr || !impl_->settings.thinking_close) { return 0U; }
+    return impl_->settings.thinking_open_tokens +
+           static_cast<std::uint32_t>(impl_->settings.thinking_close->size()) + 1U;
+}
+
 bool OutputSession::constrained() const noexcept { return impl_ && impl_->grammar; }
 runtime::ReasoningBan OutputSession::reasoning_ban() const noexcept {
     if (!impl_ || impl_->state.finished || impl_->state.phase != Phase::Reasoning || impl_->settings.thinking.end_turn_in_thinking) {

@@ -1,5 +1,5 @@
 {
-  "families": ["qwen3_5", "qwen4", "inkling2", "mistral5", "muse_glimmer"],
+  "families": ["qwen3_5", "qwen4", "qwen4_exp", "inkling2", "mistral5", "muse_glimmer"],
   "reasons": {
     "frontend": "Qwen4 (Qwen3.8-Flash-Next, Qwen4-35B-A3B) runs the Qwen3.5 chat frontend: its template, prompt preparation, tool calls and output session, and the prefix block keys over its prepared prompts.",
     "vision": "Qwen4 runs the Qwen3.5 vision tower, its config, parameters, weight stream and control, unchanged.",
@@ -24,6 +24,10 @@
     {"file": "src/models/qwen4/program/program_impl.h", "include": "models/qwen3_5/execution/vision_weight_stream.h", "reason": "vision"},
     {"file": "src/models/qwen4/program/program_impl.h", "include": "models/qwen3_5/program/vision_control.h", "reason": "vision"},
     {"file": "src/models/qwen4/program/vision_window.h", "include": "models/qwen3_5/config.h", "reason": "vision"},
-    {"file": "src/models/qwen4/program/vision_window.h", "include": "models/qwen3_5/execution/vision_tower.h", "reason": "vision"}
+    {"file": "src/models/qwen4/program/vision_window.h", "include": "models/qwen3_5/execution/vision_tower.h", "reason": "vision"},
+    {"file": "src/models/qwen4_exp/config.h", "include": "models/qwen3_5/config.h", "reason": "vision"},
+    {"file": "src/models/qwen4_exp/execution/parameters.h", "include": "models/qwen3_5/execution/parameters.h", "reason": "vision"},
+    {"file": "src/models/qwen4_exp/model.h", "include": "models/qwen3_5/frontend/resources.h", "reason": "frontend"},
+    {"file": "src/models/qwen4_exp/model.h", "include": "models/qwen3_5/load/vision_overlay.h", "reason": "vision"}
   ]
 }

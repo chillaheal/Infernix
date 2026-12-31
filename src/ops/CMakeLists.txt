@@ -65,3 +65,17 @@ include("${CMAKE_CURRENT_LIST_DIR}/softmax_attention/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/sparse_moe/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/speculative_tree/sources.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/wide_residual/sources.cmake")
+
+# The image lane's four DiT/VAE ops. They live in their own target (not infernix_ops) because their only
+# consumers are the image lane's CUDA forwards and DiT suites, both gated by INFERNIX_IMAGE: switching the
+# lane OFF leaves nothing that reaches these symbols. Each sources.cmake adds to infernix_image_ops.
+if(INFERNIX_IMAGE)
+  add_library(infernix_image_ops STATIC)
+  infernix_internal_includes(infernix_image_ops)
+  infernix_cuda_archive(infernix_image_ops)
+  target_link_libraries(infernix_image_ops PUBLIC infernix_core)
+  include("${CMAKE_CURRENT_LIST_DIR}/attn_dit_joint/sources.cmake")
+  include("${CMAKE_CURRENT_LIST_DIR}/dit_adaln/sources.cmake")
+  include("${CMAKE_CURRENT_LIST_DIR}/rope_c64/sources.cmake")
+  include("${CMAKE_CURRENT_LIST_DIR}/vae_decoder/sources.cmake")
+endif()

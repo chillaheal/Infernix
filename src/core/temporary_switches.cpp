@@ -90,6 +90,33 @@ constexpr Registration kSwitches[] = {
     // Diagnostic (2026-10-29): =<MB/s>; the artifact read queues (core/direct_read_queue.cpp) hold each finished read
     // until a device of that rate would have delivered it, to measure the SSD tier on a slower drive. Same bits.
     {"INFERNIX_TMP_SSD_MBPS", Scope::All, Kind::Value, "2026-10-29"},
+
+    // The scheduler's decode share (runtime/engine/engine_core.h, decode_share_from_environment): a
+    // prefill unit's share of decode batches and the remaining tokens below which it stops. Same bits.
+    {"INFERNIX_TMP_DECODE_SHARE", Scope::Every, Kind::Value, "2026-10-25"},
+    {"INFERNIX_TMP_DECODE_SHARE_MIN_TOKENS", Scope::Every, Kind::Value, "2026-10-25"},
+    // TEMPORARY (2026-12-28): =1 refuses an image job whose weight cache cannot be page-locked, on the
+    // probe's number, before the chat's submit door closes (serve/image_generation_service.cpp, the strict
+    // gate; the loan is runtime/expert_offload/device_lease.cpp's host pin lease and the family's price is
+    // models/qwen_image/image_pipeline.cu's host_block_cache_bytes). A pageable cache is the same picture
+    // with a block loop that cannot overlap its uploads: measured 204.8 s of a 231.3 s job on the deployed
+    // card against 40 s pinned. Unset (the default) serves the job and lets the interlude's own line report
+    // what the loan delivered. Chat bits untouched: this answers a picture request, never a token.
+    {"INFERNIX_TMP_IMAGE_PIN_STRICT", Scope::All, Kind::Flag, "2026-12-28"},
+    // Flash-Next: each block's attention-half inject folded into the MLP half's fused mixer reads
+    // (ops::hyper_connection_inject_mix; models/qwen4_exp/execution/forward.cpp; candidates sec. 7.3 D6).
+    // Same bits.
+    {"INFERNIX_TMP_HC_INJECT_FOLD", Scope::Qwen4, Kind::Flag, "2026-10-25"},
+    // Flash-Next QSA layers: the output gate applied in the attention's split merge instead of a separate
+    // sigmoid_mul launch (ops/qsa/qsa.cu merge_kernel; candidates sec. 7.3 D7). Same bits.
+    {"INFERNIX_TMP_QSA_GATE_MERGE", Scope::Qwen4, Kind::Flag, "2026-10-25"},
+    // Flash-Next eager prefill chunks: the shared expert on its side stream beside the routed experts,
+    // as in decode (models/qwen4_exp/execution/forward.cpp; candidates W18). Same bits.
+    {"INFERNIX_TMP_SHARED_SIDE_PREFILL", Scope::Qwen4, Kind::Flag, "2026-10-25"},
+    // Flash-Next QSA layers: the [13952,2560] group projection (Q8 Dense8, MXFP8 FP4-Local) writes its query,
+    // gate, key, value and index parts directly, without the [13952,T] result and its split_rows copy
+    // (ops::linear_qsa_group; models/qwen4_exp/execution/forward.cpp; candidates sec. 7 D7). Same bits.
+    {"INFERNIX_TMP_QSA_GROUP_DIRECT", Scope::Qwen4, Kind::Flag, "2026-10-25"},
 };
 constexpr std::size_t kCount = std::size(kSwitches);
 

@@ -361,6 +361,7 @@ void ProgramImpl::report_cache_layers() noexcept {
 }
 
 void ProgramImpl::apply_vram_target(bool idle) {
+    ProgramImpl::LlmEntryScope entry{*this}; // one of the five entries Program::maintain() runs (see drain_llm_frontier)
     if (idle && kv_idle_due() &&
         std::all_of(lanes_.begin(), lanes_.end(), [](const Lane& l) { return l.phase == Phase::Free; })) {
         kv_busy(); // one attempt per idle period: blocks without host copies may still hold the top

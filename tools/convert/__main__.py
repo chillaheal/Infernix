@@ -260,6 +260,12 @@ def main(argv=None):
         "a BF16 volume (tools.flash_next.ngram_bf16) binds the unquantized table, checked against the checkpoint's",
     )
     parser.add_argument(
+        "--expert-profile",
+        type=Path,
+        help="Qwen4: embed this routing profile (python -m tools.expert_cache_replay.profile) "
+        "as the pack's expert_profile resource, seeding the expert cache's warm start",
+    )
+    parser.add_argument(
         "--gguf",
         type=Path,
         action="append",
@@ -504,6 +510,8 @@ def main(argv=None):
                     drafter=sources["dflash2"] if "dflash2" in components else None,
                 )
                 table_of = lambda: qwen4.ngram_table(base, model.config)
+            if args.expert_profile is not None:
+                qwen4.attach_expert_profile(model, args.expert_profile)
             # The volume id ties the separately placed n-gram volume to this artifact.
             if args.ngram_reuse is not None:
                 if args.ngram_out is not None:
@@ -524,6 +532,8 @@ def main(argv=None):
         else:
             if args.ngram_out is not None:
                 raise ValueError("--ngram-out applies only to Qwen4 sources")
+            if args.expert_profile is not None:
+                raise ValueError("--expert-profile applies only to Qwen4Exp sources")
             if args.ngram_reuse is not None:
                 raise ValueError("--ngram-reuse applies only to Qwen4 sources")
             if gguf_store is not None:
@@ -596,6 +606,8 @@ def main(argv=None):
             provenance["override"] = args.override
         if args.proposal:
             provenance["ranking"] = str(args.ranking)
+        if args.expert_profile is not None:
+            provenance["expert_profile"] = str(args.expert_profile)
         if args.token_rank:
             provenance["token_rank"] = args.token_rank.name
         if args.screen_heads:

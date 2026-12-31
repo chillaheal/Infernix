@@ -19,6 +19,7 @@
 #include "models/qwen4/expert_offload.h"
 #include "models/qwen4/execution/fast_path_flags.h"
 #include "infernix/types.h"
+#include "infernix/image/yield_types.h" // ImageYieldProbe / ImageInterludeContext for the interlude API
 #include "runtime/contract/execution.h"
 #include "runtime/contract/program_features.h"
 #include "runtime/contract/request.h"
@@ -734,6 +735,22 @@ public:
     // stays free. `trim_host_tier` (an automatic Host tier): the first maintenance after the start gives back what
     // keeps less than the reserve available.
     void start_ram_resize(std::uint64_t reserve_bytes, bool trim_host_tier);
+
+    // The image interlude's submit door, read by the Engine loop before it starts any execution
+    // work: closed while the Program quiesces for (or runs) an interlude, and permanently closed
+    // when Degraded (a failed restoration -- process restart is the recovery unit).
+    [[nodiscard]] bool submit_door_open() const noexcept;
+    [[nodiscard]] bool interlude_degraded() const noexcept;
+
+    // Worker-side image-interlude preemption handshake (see program_impl.h). Under the closed submit door
+    // the Engine loop pauses every Prefill lane until the residency ring is back -- so a pending image
+    // yield will not freeze the expert pool -- then acks the epoch. The Program polls the ack before it
+    // quiesces; it never infers quiescence from the frontier alone.
+    [[nodiscard]] bool interlude_preempt_outstanding() const noexcept;
+    [[nodiscard]] std::uint64_t interlude_preempt_epoch() const noexcept;
+    void signal_interlude_quiesced(std::uint64_t epoch) noexcept;
+    [[nodiscard]] bool interlude_yieldable() noexcept;
+
     Program(const Program&)            = delete;
     Program& operator=(const Program&) = delete;
 
@@ -894,9 +911,98 @@ public:
     [[nodiscard]] MemorySummary memory_summary() const noexcept;
     void reset_memory_peaks() noexcept {}
 
+    // LLM<->image VRAM coexistence (production driver over the interlude methods the device tests
+    // qualified): ONE interlude in flight, and nothing waits behind this gate -- a concurrent caller
+    // gets "another interlude is already in flight", which the serving layer answers with 429. Closes
+    // the LLM submit door, drains every LLM stream within `drain_deadline_ms` and invalidates the
+    // captured graphs (Quiesced), yields physical VRAM toward the image job's `target_bytes` plus a
+    // `margin_bytes` kept below the headroom (Leased), creates the image's dedicated CUDA stream, runs
+    // `job` with the LLM unable to execute (it receives the ImageInterludeContext: the bytes actually
+    // freed and that stream, and allocates the image's scratch in the freed region), then destroys the
+    // stream, restores the pools and reopens the door (Running) BEFORE returning success. The stream is
+    // blocking, so the legacy default stream orders against it and image work submitted on either
+    // route stays sequenced. The three CUDA-failure outcomes:
+    //  - drain deadline: the quiesce is unwound to Running (nothing was moved yet), the job throws
+    //    and the Engine stays healthy;
+    //  - `job` throws but the restoration succeeds: the pools are restored, the door reopens, and
+    //    the job's own exception propagates -- job failed, Engine healthy;
+    //  - the restoration itself fails (or the yield half-moved the pools and threw): the door STAYS
+    //    closed, the Program is Degraded until process restart, and the thrown error names BOTH the
+    //    job failure and the restoration failure. Success is never published before the
+    //    restoration is confirmed.
+    // A job reporting false still restores everything. Returns the bytes freed.
+    // `host_pin_bytes` is the page-lock the job needs for its DiT block cache: the interlude asks the
+    // chat model's expert tier to LEND that much for the duration of the draw (the tier keeps its
+    // floor, gives back least valuable chunks first, and is asked only for the shortfall over the room
+    // the machine already has free), and pays it back in chunks after the job and before the door
+    // reopens. 0 asks for nothing: a model whose experts stay resident, or a lane that priced no
+    // cache, draws exactly as it did before the loan existed.
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms = 60000,
+                                      std::uint64_t host_pin_bytes = 0);
+
+    // The loan's return is not part of this interface: the interlude pays the debt itself, behind its
+    // own closed door (its restore step drives ProgramImpl::pump_one_growth_chunk, which owns the whole
+    // grow cycle, and the RAM monitor finishes a remainder the door's deadline left). Chat therefore
+    // resumes at the page-locked expert capacity it had before the picture, with nothing for a caller to
+    // pump and no public knob to leave half-run.
+
+    // Whether a job wanting `target_bytes` (plus `margin_bytes`) would fit: the pure yield plan over
+    // the live pools plus the device's own free bytes, with nothing quiesced, drained or unmapped.
+    // Legal while serving, and from outside an interlude (which holds the VRAM lock it reads).
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const;
+
 private:
     std::unique_ptr<detail::ProgramImpl> impl_;
 };
+
+namespace testing {
+// LLM<->image VRAM coexistence: drive the live Program's one-shot yield for a coexistence test (Engine
+// holds no Program accessor). has_image_yield_program(): a Program is loaded to yield from.
+// yield_image_vram frees physical VRAM toward the image job's need (bytes, plus a margin kept below the
+// headroom), returns what it actually released, and sets `lease` to the token release_image_vram gives
+// back to the pools. 0 bytes freed leaves `lease` null (nothing to restore).
+[[nodiscard]] bool has_image_yield_program() noexcept;
+std::uint64_t yield_image_vram(std::uint64_t target_bytes, std::uint64_t margin_bytes, std::uintptr_t& lease);
+void release_image_vram(std::uintptr_t lease);
+
+// Execution interlude quiescence (coexistence track): drive the live Program's quiesce state machine for a
+// test. begin_image_quiesce() closes the LLM submit door, drains every LLM stream, and invalidates every
+// captured CUDA graph, leaving the Program Quiesced; it returns the new execution epoch (0 if no Program is
+// loaded). end_image_quiesce() reopens the door and returns to Running. image_interlude_state() reports the
+// state as an int (0 Running, 1 Quiescing, 2 Quiesced, 3 Leased, 4 Degraded; -1 no Program). A Degraded
+// interlude keeps the submit door closed forever: the restoration could not be confirmed, so the process
+// is the recovery unit (the Engine stays up for diagnostics, device admission never reopens).
+// image_interlude_graphs_inert()
+// is true when every decode/verify/mtp graph executable is reset. image_interlude_submit_open() reports the door.
+std::uint64_t begin_image_quiesce();
+void end_image_quiesce();
+int image_interlude_state() noexcept;
+[[nodiscard]] bool image_interlude_graphs_inert() noexcept;
+[[nodiscard]] bool image_interlude_submit_open() noexcept;
+// Fault injection for the failure-trichotomy device test: the next `checks`-th release_from_yield
+// throws before touching the pools (simulating an uncertain restoration). 0 disarms.
+void set_image_restore_fault(std::uint32_t checks) noexcept;
+// Fault injection for the soft restoration path: the next `checks`-th KV remap stops one chunk short,
+// exactly what a driver out of physical memory leaves behind. 0 disarms.
+void set_kv_remap_fault(std::uint32_t checks) noexcept;
+// The elastic KV pool's limit in pages, so a test can see a remap shortfall the Engine reports only in
+// its diagnostics. 0 when no Program is loaded.
+std::uint32_t kv_backed_pages() noexcept;
+// Takes the elastic KV pool to at least `pages` through the same growth a long request drives, and leaves
+// it there, so a test can certify the yield's KV term and the restoration's shortfall. Throws when the
+// pool cannot reach that size. A test-only view of a state a held long context leaves: pages backed,
+// nothing in flight.
+void kv_hold_pages(std::uint32_t pages);
+// The host pin lease, for a coexistence test: the page-locked host bytes the expert tier holds NOW (its
+// pinned size, which is what a DiT block cache competes with) and the bytes it still OWES the image lane
+// after a returned loan, which the interlude pays back in chunks behind the closed submit door. Both 0
+// when no Program is loaded, so a test can tell "nothing to lend" from "the tier is at full size".
+std::uint64_t host_pin_pinned_bytes() noexcept;
+std::uint64_t host_pin_debt_bytes() noexcept;
+} // namespace testing
 
 // The common EngineCore is instantiated once for this model.
 struct RuntimeTypes {

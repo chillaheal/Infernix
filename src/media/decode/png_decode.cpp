@@ -282,6 +282,126 @@ ImageInfo png_image_info(std::span<const std::uint8_t> bytes, std::uint64_t max_
     return ImageInfo{.width = parse.header.width, .height = parse.header.height};
 }
 
+// Decode a non-interlaced PNG into raw RGBA8, the same streaming scanline path as decode_png (the
+// ScanlineInflater and unfilter_row, so no whole-image inflate). Alpha is the fourth channel and is
+// never composited: types 4 and 6 take their alpha sample, a palette entry takes its tRNS alpha (255
+// without one), and types 0 and 2 are opaque except at their tRNS key. The image-VAE reference path
+// consumes the alpha directly, which is why decode_png's RGB output (that composites onto white) is
+// not enough. Same container support, budgets and error contract as decode_png.
+RgbaImage decode_png_rgba(std::span<const std::uint8_t> bytes, std::uint64_t max_decoded_pixels) {
+    if (!is_png(bytes)) { invalid("not a png image"); }
+    Parse parse;
+    parse_chunks(bytes, parse, {});
+    const int width      = parse.header.width;
+    const int height     = parse.header.height;
+    const int bit_depth  = parse.header.bit_depth;
+    const int color_type = parse.header.color_type;
+    const int samples    = samples_per_pixel(color_type);
+    if (samples == 0) { invalid("png has an unsupported color type"); }
+    if (color_type == 3 && parse.palette.rgb.empty()) {
+        invalid("png palette image is missing its PLTE chunk");
+    }
+    const std::uint64_t pixels = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+    if (pixels > max_decoded_pixels) {
+        throw Error(ErrorKind::BudgetExceeded, "decoded media pixels exceed processor limit");
+    }
+    const int bytes_per_sample = bit_depth >= 8 ? bit_depth / 8 : 1;
+    const std::uint64_t row_bits = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(samples) *
+                                   static_cast<std::uint64_t>(bit_depth);
+    if (row_bits == 0) { invalid("png row width is invalid"); }
+    if (row_bits > 32ULL * 1024ULL * 1024ULL) {
+        throw Error(ErrorKind::BudgetExceeded, "png row width exceeds the decode buffer limit");
+    }
+    const int row_bytes = static_cast<int>((row_bits + 7) / 8);
+    const int bpp       = std::max(1, samples * bytes_per_sample);
+
+    auto raw_value = [&](const std::uint8_t* row, int x, int s) -> std::uint32_t {
+        if (bit_depth >= 8) {
+            const std::uint8_t* base = row + static_cast<std::size_t>(x) * static_cast<std::size_t>(samples) *
+                                                 bytes_per_sample +
+                                       static_cast<std::size_t>(s) * bytes_per_sample;
+            if (bit_depth == 16) {
+                return (static_cast<std::uint32_t>(base[0]) << 8) | static_cast<std::uint32_t>(base[1]);
+            }
+            return base[0];
+        }
+        const int bitpos     = (x * samples + s) * bit_depth;
+        const int byte       = bitpos >> 3;
+        const int shift      = 7 - (bitpos & 7) - (bit_depth - 1);
+        const std::uint8_t b = row[byte];
+        return (static_cast<int>(b) >> shift) & ((1 << bit_depth) - 1);
+    };
+
+    RgbaImage out;
+    out.width  = width;
+    out.height = height;
+    out.rgba.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    std::uint8_t* px         = out.rgba.data();
+    const Transparency& t    = parse.transparency;
+    std::vector<std::uint8_t> previous(static_cast<std::size_t>(row_bytes), 0),
+        current(static_cast<std::size_t>(row_bytes));
+    std::vector<std::uint8_t> filtered(static_cast<std::size_t>(row_bytes) + 1);
+    ScanlineInflater stream(parse.idat);
+    for (int y = 0; y < height; ++y) {
+        stream.read(filtered.data(), filtered.size());
+        unfilter_row(filtered[0], filtered.data() + 1, previous.data(), current.data(), row_bytes, bpp);
+        const std::uint8_t* row = current.data();
+        for (int x = 0; x < width; ++x) {
+            std::uint8_t r = 0, g = 0, b = 0, a = 255;
+            switch (color_type) {
+                case 0: {
+                    const std::uint32_t v = raw_value(row, x, 0);
+                    r = g = b = to8(v, bit_depth);
+                    if (t.present) { a = v == t.key[0] ? 0 : 255; }
+                    break;
+                }
+                case 2: {
+                    r = to8(raw_value(row, x, 0), bit_depth);
+                    g = to8(raw_value(row, x, 1), bit_depth);
+                    b = to8(raw_value(row, x, 2), bit_depth);
+                    if (t.present) {
+                        a = raw_value(row, x, 0) == t.key[0] && raw_value(row, x, 1) == t.key[1] &&
+                                    raw_value(row, x, 2) == t.key[2]
+                                ? 0
+                                : 255;
+                    }
+                    break;
+                }
+                case 3: {
+                    const std::uint32_t idx = raw_value(row, x, 0);
+                    if (idx >= parse.palette.rgb.size()) {
+                        invalid("png palette index is out of range");
+                    }
+                    r = parse.palette.rgb[idx][0];
+                    g = parse.palette.rgb[idx][1];
+                    b = parse.palette.rgb[idx][2];
+                    // The tRNS alpha is the pixel's real alpha here, not a composite hint.
+                    if (t.present) { a = idx < t.palette_alpha.size() ? t.palette_alpha[idx] : 255; }
+                    break;
+                }
+                case 4:
+                    r = g = b = to8(raw_value(row, x, 0), bit_depth);
+                    a         = to8(raw_value(row, x, 1), bit_depth);
+                    break;
+                case 6:
+                    r = to8(raw_value(row, x, 0), bit_depth);
+                    g = to8(raw_value(row, x, 1), bit_depth);
+                    b = to8(raw_value(row, x, 2), bit_depth);
+                    a = to8(raw_value(row, x, 3), bit_depth);
+                    break;
+            }
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = a;
+            px += 4;
+        }
+        previous.swap(current);
+    }
+    stream.finish();
+    return out;
+}
+
 Image decode_png(std::span<const std::uint8_t> bytes, std::uint64_t max_decoded_pixels, bool keep_alpha,
                  const std::function<void()>& checkpoint) {
     if (!is_png(bytes)) { invalid("not a png image"); }

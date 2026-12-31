@@ -78,10 +78,21 @@ private:
     nlohmann::json live_timings_json() const;
 
     struct StreamedCall {
+        // The Engine's number for this call. It is what a delta is matched by: the Engine numbers a
+        // turn's calls from zero and restarts that numbering every continuation round, so it is
+        // neither this list's position nor the number the client reads.
+        std::uint32_t engine_index = 0;
+        // The number this message gives the call, counting only the calls it publishes. A call the
+        // server runs for itself (the image tool) stays in this list -- the terminal outcome counts
+        // it, and the result's calls are matched against it by position -- but it earns no index and
+        // no chunk. The rule that says which name is the server's own is the lane's:
+        // serve/image_chat_hook.h's chat_image_tool_hidden.
+        std::uint32_t published_index = 0;
+        bool hidden                   = false;
         std::string id;
         std::string name;
         std::string arguments;
-        bool complete = false;
+        bool complete                 = false;
     };
 
     OpenAIChatResponseIdentity identity_;
@@ -94,6 +105,9 @@ private:
     std::uint32_t cached_tokens_            = 0;
     std::uint32_t last_progress_tokens_     = 0;
     std::uint64_t last_progress_elapsed_ns_ = 0;
+    // The next `index` this message publishes. Hidden calls never take one, so the numbers a client
+    // reads stay 0, 1, 2 ... whatever the Engine numbered between them.
+    std::uint32_t next_published_index_     = 0;
     bool include_usage_                     = false;
     bool timings_per_token_                 = false;
     bool return_progress_                   = false;

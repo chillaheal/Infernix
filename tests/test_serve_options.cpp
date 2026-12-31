@@ -850,6 +850,38 @@ int main() {
         (void)parse({"infernix-serve", "model.ninfer", "--thinking-budget-message", ""});
     } catch (const std::invalid_argument&) { empty_thinking_message_rejected = true; }
     failures += check(empty_thinking_message_rejected, "empty --thinking-budget-message accepted");
+    // Clamp ar en fork-leg: basen har ingen policy alls, sa den maste sta i hjalpen, i
+    // aritetstabellen, i kedjan och i TOML-lasningen (--config laser sina nycklar genom aritet).
+    failures += check(defaults.thinking_budget_policy == infernix::ThinkingBudgetPolicy::Strict,
+                      "the thinking budget policy is not strict by default");
+    const ServeOptions clamp_budget =
+        parse({"infernix-serve", "model.ninfer", "--thinking-budget-policy", "clamp",
+               "--thinking-budget-message", "Stop thinking now."});
+    failures += check(clamp_budget.thinking_budget_policy ==
+                          infernix::ThinkingBudgetPolicy::Clamp,
+                      "--thinking-budget-policy clamp did not parse");
+    failures += check(clamp_budget.thinking_budget_message == "Stop thinking now.",
+                      "--thinking-budget-message did not parse with the policy");
+    for (const char* policy : {"strict", "clamp", "ignore"}) {
+        const std::string message = std::string("--thinking-budget-policy ") + policy +
+                                    " was refused";
+        failures += check(parse_error({"infernix-serve", "model.ninfer",
+                                       "--thinking-budget-policy", policy}).empty(),
+                          message.c_str());
+    }
+    bool unknown_thinking_policy_rejected = false;
+    try {
+        (void)parse({"infernix-serve", "model.ninfer", "--thinking-budget-policy", "clampish"});
+    } catch (const std::invalid_argument&) { unknown_thinking_policy_rejected = true; }
+    failures += check(unknown_thinking_policy_rejected,
+                      "--thinking-budget-policy accepted a name outside the enum");
+    bool policy_listed = false;
+    for (const infernix::product::ConfigOption& option : serve_option_arities()) {
+        if (option.name == "--thinking-budget-policy") { policy_listed = true; break; }
+    }
+    failures += check(policy_listed,
+                      "--thinking-budget-policy is not in the arity table, so --help and "
+                      "parsing disagree");
 
     bool empty_model_id_rejected = false;
     try {

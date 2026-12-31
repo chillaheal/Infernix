@@ -575,6 +575,66 @@ public:
         }
     }
 
+    // The image interlude dispatches over the std::variant of started families (not a raw family pointer),
+    // so the lease API reaches every core the same way: the one core that is live -- the generation core,
+    // or the scoring core of an Engine that is scoring -- answers, and an EngineCore<CausalScoreCore> of an
+    // instance type whose Program carries the door/preempt/drain surface (its kProgramInterlude concept)
+    // replies, while the qwen3_5 cores and a moved-from Engine do not. A family added to the variant is
+    // dispatched by the same visit -- no per-model special case here.
+    [[nodiscard]] bool supports_image_interlude() const noexcept {
+        return std::visit(
+            []<class Started>(const Started& started) -> bool {
+                if constexpr (std::is_same_v<Started, std::monostate>) {
+                    return false;
+                } else if (started.generation) {
+                    return started.generation->supports_image_interlude();
+                } else if (started.scoring) {
+                    return started.scoring->supports_image_interlude();
+                } else {
+                    return false;
+                }
+            },
+            model);
+    }
+    std::uint64_t run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                      const std::function<bool(const ImageInterludeContext&)>& job,
+                                      std::uint64_t drain_deadline_ms,
+                                      std::uint64_t host_pin_bytes) {
+        return std::visit(
+            [&](auto& started) -> std::uint64_t {
+                using Started = std::remove_cvref_t<decltype(started)>;
+                if constexpr (std::is_same_v<Started, std::monostate>) {
+                    throw std::logic_error("Engine is moved from");
+                } else if (started.generation) {
+                    return started.generation->run_image_interlude(target_bytes, margin_bytes, job,
+                                                                    drain_deadline_ms, host_pin_bytes);
+                } else if (started.scoring) {
+                    return started.scoring->run_image_interlude(target_bytes, margin_bytes, job,
+                                                                drain_deadline_ms, host_pin_bytes);
+                } else {
+                    throw std::logic_error("Engine is moved from");
+                }
+            },
+            model);
+    }
+    [[nodiscard]] ImageYieldProbe probe_image_yield(std::uint64_t target_bytes,
+                                                    std::uint64_t margin_bytes) const {
+        return std::visit(
+            [&](auto& started) -> ImageYieldProbe {
+                using Started = std::remove_cvref_t<decltype(started)>;
+                if constexpr (std::is_same_v<Started, std::monostate>) {
+                    throw std::logic_error("Engine is moved from");
+                } else if (started.generation) {
+                    return started.generation->probe_image_yield(target_bytes, margin_bytes);
+                } else if (started.scoring) {
+                    return started.scoring->probe_image_yield(target_bytes, margin_bytes);
+                } else {
+                    throw std::logic_error("Engine is moved from");
+                }
+            },
+            model);
+    }
+
     CallerDevice restore_caller; // first: destroyed after everything else (~Impl)
     EngineOptions options;
     DeviceContext device;
@@ -737,6 +797,24 @@ EnginePlan Engine::plan(EngineOptions engine_options) {
 Engine::~Engine()                            = default;
 Engine::Engine(Engine&&) noexcept            = default;
 Engine& Engine::operator=(Engine&&) noexcept = default;
+
+bool Engine::supports_image_interlude() const noexcept {
+    return impl_ != nullptr && impl_->supports_image_interlude();
+}
+
+std::uint64_t Engine::run_image_interlude(std::uint64_t target_bytes, std::uint64_t margin_bytes,
+                                          const std::function<bool(const ImageInterludeContext&)>& job,
+                                          std::uint64_t drain_deadline_ms,
+                                          std::uint64_t host_pin_bytes) {
+    if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
+    return impl_->run_image_interlude(target_bytes, margin_bytes, job, drain_deadline_ms,
+                                      host_pin_bytes);
+}
+
+ImageYieldProbe Engine::probe_image_yield(std::uint64_t target_bytes, std::uint64_t margin_bytes) const {
+    if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
+    return impl_->probe_image_yield(target_bytes, margin_bytes);
+}
 
 PreparedPrompt Engine::prepare(PromptInput input, const PreparationControl& control) const {
     nvtx::ScopedRange prepare_range(nvtx::Name::FrontendPrepare, nvtx::Category::Runtime);

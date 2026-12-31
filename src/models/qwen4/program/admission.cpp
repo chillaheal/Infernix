@@ -98,6 +98,7 @@ std::vector<SourceCandidate> ProgramImpl::hybrid_sources(const RequestBasePlan& 
 
 BindingReservation ProgramImpl::start_binding(const RequestBasePlan& base, runtime::LaneId destination,
                                      const SourceCandidate& source, ResumeState* resume) {
+    ProgramImpl::LlmEntryScope entry{*this}; // counted so the interlude's drain sees this body (drain_llm_frontier)
     if (source.hybrid == nullptr) { throw std::logic_error("Qwen4: a binding source carries no quote"); }
     if (resume != nullptr && resume->impl_ == nullptr) { throw std::logic_error("Qwen4: a resume carries no state"); }
     const QuoteImpl& q = *source.hybrid;

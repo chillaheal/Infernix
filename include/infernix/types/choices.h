@@ -99,6 +99,13 @@ enum class HybridHostStatePrecision : std::uint8_t { Fp32, Fp24, Bf16 };
 // a test's warm-up repetitions, or its measured ones.
 enum class RouteTracePhase : std::uint32_t { Prime = 0, Warmup = 1, Measured = 2 };
 
+// How a request whose thinking budget cannot fit its remaining output capacity is handled.
+enum class ThinkingBudgetPolicy : std::uint8_t {
+    Strict, // reject the request (HTTP 400)
+    Clamp,  // lower the thinking budget so the open thinking phase still fits
+    Ignore, // run with no thinking budget (unbounded model-origin thinking)
+};
+
 // Where Qwen3.8-Flash-Next's n-gram table lives while serving.
 enum class NgramResidency : std::uint8_t {
     Auto,   // the whole table in RAM when the RAM ledger still keeps every expert resident, else Volume

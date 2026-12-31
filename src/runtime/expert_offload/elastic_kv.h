@@ -69,6 +69,21 @@ public:
 
     // Maps (and zeroes) the region's chunks pages [0, pages) need; false when the device has none.
     [[nodiscard]] bool map(std::uint32_t pages, cudaStream_t stream);
+    // With `stop_one_chunk_short`, map every needed chunk but the highest and report failure: what a
+    // driver short of physical memory leaves behind (each chunk below the failed one backed, none above
+    // it). The image interlude's soft-restoration device test arms it through the Program, which owns the
+    // fault counter; the chunk loop it injects into is this class's since 12.29 took the region out of
+    // ProgramImpl, so the hook comes with the loop.
+    [[nodiscard]] bool map(std::uint32_t pages, cudaStream_t stream, bool stop_one_chunk_short);
+    // Unmaps every chunk pages [0, pages) does not need and republishes the grown flag, the way shrink()
+    // does at its own target. The image lane's interlude yields the KV region down to a page count the
+    // lease chose (below where shrink() would stop, and with the frames given to the picture, not back to
+    // this pool), so it drives the two steps itself and needs the region's chunks reached here: they are
+    // this class's, not the Program's, since 12.29 took the VmmRange out of ProgramImpl.
+    void unmap_above(std::uint32_t pages);
+    // A restore that maps the region back outside grow() (the lane's interlude re-mapping after a yield)
+    // publishes the grown flag here, so the idle shrink still sees an above-base pool.
+    void set_grown(bool value) noexcept { grown_.store(value); }
     // Raises the pool's backed pages so `need` pages are free, the memory from `frames` (ElasticFrames::fund): to the
     // next growth unit, or where that does not fit to the fewest pages the request needs. `synchronize` ends the device
     // work that may read the frames given up; `return_leases` (optional) gives back frames a prompt borrowed, tried once

@@ -1124,6 +1124,7 @@ ProgramImpl::ProgramImpl(const execution::Parameters& parameters, DeviceContext&
             diagnostic(line, DiagnosticLevel::Debug);
         }
         tier_ = std::make_unique<HostExpertTier>(*records, std::move(tier));
+        publish_host_pin_room(); // the gate's first reading, before any RAM maintenance has run
         // What the tier did not take (another size, more than it pins) is released before anything else is
         // page-locked, so the Program ends with the memory a start without the host would hold.
         if (options_.expert_slot_pool) { options_.expert_slot_pool->release_idle(); }

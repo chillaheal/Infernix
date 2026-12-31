@@ -66,6 +66,21 @@ ElasticKv::ElasticKv(int device, DeviceKVPagePoolLayout layout, std::size_t regi
 
 bool ElasticKv::map(std::uint32_t pages, cudaStream_t stream) { return map_kv_chunks(range_, chunks(pages), stream); }
 
+bool ElasticKv::map(std::uint32_t pages, cudaStream_t stream, bool stop_one_chunk_short) {
+    auto need = chunks(pages);
+    // The lane's map_kv stopped the loop one chunk short when its fault was armed, and only for a region
+    // of more than one chunk; a single-chunk map was never faulted. Same rule, on the chunk that goes last.
+    if (stop_one_chunk_short && need.size() > 1) {
+        for (std::size_t c = need.size(); c-- > 0;) {
+            if (!need[c]) { continue; }
+            need[c] = 0;
+            (void)map_kv_chunks(range_, need, stream);
+            return false;
+        }
+    }
+    return map_kv_chunks(range_, need, stream);
+}
+
 bool ElasticKv::grow(DeviceKVPagePool& pool, std::uint32_t need, ElasticFrames& frames, cudaStream_t stream,
                      const std::function<void()>& synchronize, const std::function<void()>& return_leases) {
     const std::uint32_t capacity = pool.capacity_pages();
@@ -204,6 +219,16 @@ void ElasticKv::shrink(DeviceKVPagePool& pool, ElasticFrames& frames, cudaStream
     report_("KV pool shrank to " + std::to_string(target) + " pages; expert cache " + std::to_string(before) + " -> " +
                 std::to_string(frames.frames()) + " frames",
             DiagnosticLevel::Debug);
+}
+
+void ElasticKv::unmap_above(std::uint32_t pages) {
+    // The same walk shrink() makes, at the lease's target and without the frames given back: the picture
+    // took that memory, so it is the lane's release that returns it, not this pool's grow().
+    const auto need = chunks(pages);
+    for (std::size_t c = 0; c < need.size(); ++c) {
+        if (need[c] == 0 && range_.mapped(c)) { range_.unmap(c); }
+    }
+    grown_.store(pages > base_pages_);
 }
 
 bool ElasticKv::idle_due() const noexcept {

@@ -1447,7 +1447,19 @@ std::uint32_t HostExpertTier::fill_room(const std::function<bool(std::uint32_t)>
 }
 
 std::uint64_t HostExpertTier::shrinkable_bytes() const {
-    std::uint64_t bytes = static_cast<std::uint64_t>(unpinned_count_ - unpinned_decommitted_.size()) * store_.record_bytes();
+    std::uint64_t pinned = 0;
+    const std::uint64_t records = shrinkable_split(pinned);
+    return records + pinned;
+}
+
+std::uint64_t HostExpertTier::shrinkable_pinned_bytes() const {
+    std::uint64_t pinned = 0;
+    (void)shrinkable_split(pinned);
+    return pinned;
+}
+
+std::uint64_t HostExpertTier::shrinkable_split(std::uint64_t& pinned) const {
+    pinned = 0;
     // The chunks shrink would retire, in its order: each with those before it.
     std::vector<std::uint32_t> retiring;
     std::uint64_t active = tier_.config().slots - tier_.retired();
@@ -1462,9 +1474,11 @@ std::uint64_t HostExpertTier::shrinkable_bytes() const {
             continue;
         }
         active -= chunk.slots;
-        bytes += chunk.bytes;
+        pinned += chunk.bytes;
     }
-    return bytes;
+    // The records term, last: the decommits shrink bills its byte budget on before it reaches the chunks
+    // above, and which therefore buys no page-lock room at all.
+    return static_cast<std::uint64_t>(unpinned_count_ - unpinned_decommitted_.size()) * store_.record_bytes();
 }
 
 std::uint64_t HostExpertTier::growable_bytes() const noexcept {

@@ -398,6 +398,16 @@ public:
     // What shrink could give back now (every unpinned record and the chunks it would retire) and what a growth could
     // take back (the retired chunks and the decommitted records).
     [[nodiscard]] std::uint64_t shrinkable_bytes() const;
+    // Of that, the page-locked part: the pinned chunks shrink can retire above Options::min_slots. The unpinned
+    // records give back no page-locked room (they are pageable memory the driver owns), so a caller that prices
+    // room in the page-lock budget must never use the number above on its own.
+    [[nodiscard]] std::uint64_t shrinkable_pinned_bytes() const;
+    // THE LANE'S ACCESSOR, and the cheapest of the three: ONE walk of the shrink order yields the records term
+    // (returned) and the pinned chunks the image lane's loan price is built from (`pinned`). The two accessors
+    // above are its projections, kept for their own callers; taking them as a pair walks the shrink order and
+    // builds every retirement plan twice (per chunk: five vectors and a scan of each class's free list and
+    // victim heaps).
+    [[nodiscard]] std::uint64_t shrinkable_split(std::uint64_t& pinned) const;
     [[nodiscard]] std::uint64_t growable_bytes() const noexcept;
     // The largest pinned chunk: the least a growth must allow to pin any retired chunk.
     [[nodiscard]] std::uint64_t largest_chunk_bytes() const noexcept;

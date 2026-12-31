@@ -3,6 +3,7 @@
 #include "serve/anthropic_messages.h"
 #include "serve/http_stream_driver.h"
 #include "serve/http_transport.h"
+#include "serve/image_chat_hook.h"
 #include "serve/server_tools.h"
 
 #include <atomic>
@@ -204,6 +205,22 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
     const AnthropicMessagesRequest& request = state->request;
 
     const std::uint64_t req_id = ++request_seq_;
+    // The image lane, in the one pointer this server keeps of it. The tool this request is offered, the
+    // rounds a picture answer needs, the witness line a chat draw is filed under and the URL the answer
+    // has to quote are all the lane's -- one class, attached once, in plugins/image/serve/image_module.h --
+    // and this handler reaches them through serve/image_chat_hook.h, one call per site. Null is the lane's
+    // own answer that this process draws no picture, and every door gives it.
+    ImageModule* const image = image_;
+    // The prefix a picture's URL is built from, read off this request's own Host so the address resolves
+    // for the client that asked, and the id a chat draw's witness line is filed under. Taken once, here: a
+    // streaming provider runs after this handler has returned, and no longer has the request to read them
+    // from.
+    const std::string picture_url_base    = artifact_url_base(req, options_);
+    const std::string picture_correlation = std::to_string(req_id);
+    // The two doors below take the generation by reference: the tool is appended to it, and the rounds
+    // re-render it. This handler's own `request` is a const reference (the tag made it so, and nothing in
+    // it writes), so the lane's two calls name the state's own copy directly. One object either way.
+    inject_chat_image_tool(image, state->request.generation);
     RequestLogMetadata metadata{.http_request_id        = request_id,
                                 .model                  = request.model,
                                 .stream                 = request.stream,
@@ -214,13 +231,20 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                 .proxy_id               = client_header_id(req, "x-infernix-proxy-id")};
     const GenerationConsumerMode consumer_mode =
         request.stream ? GenerationConsumerMode::Streaming : GenerationConsumerMode::Aggregate;
+    // Every round of one request is one HTTP request: the same observation wiring, and the same
+    // request log, so a round the server runs itself stays part of this request.
+    // Captured by value because a streaming provider runs after this handler has returned.
+    const auto make_observation = [this, req_id, http_request_id = metadata.http_request_id] {
+        return infernix::GenerationObservationOptions{
+            .phase_timings = true,
+            .scheduling    = scheduling_observer(req_id, http_request_id),
+            .first_token   = first_token_observer(),
+            .progress      = progress_observer(req_id),
+        };
+    };
     PreparedRequest prepared;
     try {
-        prepared = service_->prepare(request.generation, consumer_mode,
-                                     {.phase_timings = true,
-                                      .scheduling    = scheduling_observer(req_id, metadata.http_request_id),
-                                      .first_token   = first_token_observer(),
-                                      .progress      = progress_observer(req_id)},
+        prepared = service_->prepare(request.generation, consumer_mode, make_observation(),
                                      [&req] { return client_disconnected(req); });
     } catch (const ApiException& exception) {
         const ApiError error = normalize_anthropic_error(exception.error());
@@ -275,6 +299,29 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                                    [&](const GenerationOutcome& outcome) {
                                        return identify_anthropic_tool_calls(outcome, request.tool_searches);
                                    });
+            if (chat_image_round_needed(image, state->final_outcome)) {
+                auto pictures = run_chat_image_rounds(
+                    image, state->request.generation, std::move(state->final_outcome),
+                    [&] {
+                        // A new round takes over this request's generation, and with it the lifetime
+                        // that keeps media alive until the response is written.
+                        prepared = service_->prepare(request.generation, consumer_mode,
+                                                     make_observation(),
+                                                     [&req] { return client_disconnected(req); });
+                        return service_->run(prepared, nullptr,
+                                             [&req] { return client_disconnected(req); });
+                    },
+                    picture_url_base, "anthropic_messages", picture_correlation);
+                state->final_outcome       = std::move(pictures.answer);
+                state->final_outcome.text += chat_image_missing_url_suffix(
+                    image, state->final_outcome.text, pictures);
+                // The segment's calls follow its generation, and any call the answer now carries is a
+                // client call.
+                state->final_calls   = identify_anthropic_tool_calls(state->final_outcome,
+                                                                    request.tool_searches);
+                state->final_results = std::vector<std::optional<RequestJson>>(
+                    state->final_calls.size());
+            }
         } catch (const ApiException& exception) {
             const ApiError error = normalize_anthropic_error(exception.error());
             lifecycle->failure(make_generation_request_failure(error));
@@ -355,7 +402,8 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
         prepare_sse_response(res);
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, stream, encoder, lifecycle, state,
+            [this, stream, encoder, lifecycle, state, image, picture_url_base, picture_correlation,
+             make_observation,
              continuation_preparer](std::size_t, httplib::DataSink& sink) -> bool {
                 if (stream->started.exchange(true, std::memory_order_acq_rel)) {
                     sink.done();
@@ -399,6 +447,39 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                             render_and_write(transport, [&] { return encoder->segment(segment); });
                         },
                         [&](const GenerationOutcome& outcome) { return encoder->identify_calls(outcome); });
+                    if (chat_image_round_needed(image, state->final_outcome)) {
+                        // The lane says what the silence while a picture is drawn carries on the wire.
+                        // A picture round streams nothing of its own: its start would open a second
+                        // message inside the streamed one, and its text reaches the client as the
+                        // answer's tail.
+                        // The ticker is also the stall watchdog's only observer: only this thread can see
+                        // that the job stopped reporting, and only the lane knows when that means a wedge
+                        // (serve/image_job_progress.h, armed by the family's device step).
+                        HeartbeatTicker ticker(
+                            transport,
+                            [image]() -> std::string { return chat_image_progress_note(image); },
+                            [image]() -> std::shared_ptr<ImageJobProgress> {
+                                return chat_image_watch_progress(image);
+                            });
+                        auto pictures = run_chat_image_rounds(
+                            image, state->request.generation, std::move(state->final_outcome),
+                            [&] {
+                                stream->prepared = service_->prepare(
+                                    state->request.generation, GenerationConsumerMode::Streaming,
+                                    make_observation(), [&] { return transport.poll(); });
+                                StreamSink quiet;
+                                quiet.is_cancelled = [&] { return transport.poll(); };
+                                return service_->run(stream->prepared, &quiet);
+                            },
+                            picture_url_base, "anthropic_messages", picture_correlation);
+                        state->final_outcome       = std::move(pictures.answer);
+                        state->final_outcome.text += chat_image_missing_url_suffix(
+                            image, state->final_outcome.text, pictures);
+                        // The segment's calls follow its generation.
+                        state->final_calls   = encoder->identify_calls(state->final_outcome);
+                        state->final_results = std::vector<std::optional<RequestJson>>(
+                            state->final_calls.size());
+                    }
                 } catch (...) {
                     return end_failed_stream_generation(*lifecycle, normalize_anthropic_error,
                                                         anthropic_internal_error, send_error);

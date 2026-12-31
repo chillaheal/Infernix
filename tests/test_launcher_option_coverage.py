@@ -10,6 +10,18 @@ fails here, so the launcher keeps offering everything the server can do.
 The form's limits, list values and defaults are repeated in fixtures/launcher_option_limits.json: this
 test holds the form to it, test_option_matrix.cpp the server.
 
+The scrape is by TEXT, so it only sees a row written the way the regex expects: the server's
+tables are `ServeOptionArity{"--flag", ...}` rows in src/serve/serve_options.cpp and
+`product::ConfigOption{"--flag", ...}` rows in the image lane's own table in
+src/serve/image_serve_options.cpp. Five options were invisible to this gate for exactly that
+reason (they were spelled `product::ConfigOption{...}` in serve_options.cpp, where that name is
+an alias of ServeOptionArity - serve_options.cpp:36 - so the behaviour was right and the row was
+unreadable), so the scrape is no longer trusted on its own: for each table, every `--flag` literal
+inside that table's own braces is read structurally and must appear in the scraped result, and
+each scraped row is checked by its own test (`test_option_row_is_covered`, one per row) instead of
+only by a set difference over the whole table. A row the regexes stop matching is now a red test,
+not a green run over a shrunken table.
+
 Run with pytest, or directly: python tests/test_launcher_option_coverage.py
 """
 
@@ -20,23 +32,81 @@ import re
 import sys
 from pathlib import Path
 
+try:  # pytest gives the per-row cases their own names; the direct runner below needs no pytest.
+    import pytest
+except ModuleNotFoundError:
+    pytest = None
+
 ROOT = Path(__file__).resolve().parent.parent
 SERVE_OPTIONS = ROOT / "src" / "serve" / "serve_options.cpp"
+IMAGE_SERVE_OPTIONS = ROOT / "src" / "serve" / "image_serve_options.cpp"
 FORM_OPTIONS = ROOT / "apps" / "launcher" / "web" / "src" / "pages" / "configure" / "options.ts"
 FORM_ARGS = ROOT / "apps" / "launcher" / "web" / "src" / "lib" / "args.ts"
 LIMITS = ROOT / "tests" / "fixtures" / "launcher_option_limits.json"
 LAUNCHER = ROOT / "src" / "launcher" / "launcher.cpp"
 
 
+def _kind(takes_value: str | None, repeatable: str | None) -> str:
+    return "switch" if takes_value == "false" else "repeatable" if repeatable == "true" else "value"
+
+
+def _scrape(text: str, row_re: str) -> dict[str, str]:
+    """Flag -> kind for every row the regex reads anywhere in the file. The server's rows live in
+    two tables in one file (the upstream table and the lane's five, merged at
+    serve_options.cpp:205), so the file is scanned whole and the per-table census below is what
+    proves the scan missed nothing."""
+    return {match.group(1): _kind(match.group(2), match.group(3))
+            for match in re.finditer(row_re, text)}
+
+
+def _require_table_census(text: str, opener: str, table: dict[str, str], row_re: str, expect: int) -> None:
+    """Every --flag literal inside one table's own braces must be in the scraped result.
+
+    This is the check the old `len(table) > 100` could not make: a row written in a spelling the
+    regex does not read left the table silently, the count stayed high, and the gate certified a
+    shrunken table. That is exactly how the five --image-* options were invisible until commit
+    fef8a9d3c re-spelled them.
+    """
+    start = text.index(opener)
+    end = text.index("};", start)
+    region = text[start:end]
+    assert region.count("ServeOptionArity{") + region.count("ConfigOption{") >= expect, (
+        f"{opener}: the table was not found (only {len(region)} lines of text)"
+    )
+    missed = sorted(set(re.findall(r'"(--[a-z0-9-]+)"', region)) - set(table))
+    assert not missed, (
+        f"{opener}: {len(missed)} row(s) of the table are not scraped by the gate's regex, so the "
+        f"gate is blind to them and would certify a table without them: {missed}. Give them the "
+        f"spelling the regex reads ({row_re}) or teach the regex this one."
+    )
+
+
 def serve_options() -> dict[str, str]:
-    """Flag -> "switch", "value" or "repeatable", from the server's ServeOptionArity table
+    """Flag -> "switch", "value" or "repeatable", from the server's ServeOptionArity tables
     ({flag}, {flag, takes a value} or {flag, takes a value, repeatable})."""
+    row_re = r'ServeOptionArity\{"(--[a-z0-9-]+)"(?:,\s*(true|false))?(?:,\s*(true|false))?\}'
     text = SERVE_OPTIONS.read_text(encoding="utf-8")
-    table = {}
-    for match in re.finditer(r'ServeOptionArity\{"(--[a-z0-9-]+)"(?:,\s*(true|false))?(?:,\s*(true|false))?\}', text):
-        flag, takes_value, repeatable = match.groups()
-        table[flag] = "switch" if takes_value == "false" else "repeatable" if repeatable == "true" else "value"
+    table = _scrape(text, row_re)
     assert len(table) > 100, "serve_options.cpp: the ServeOptionArity table was not found"
+    _require_table_census(text, "constexpr std::array kServeOptionArities{", table, row_re, 100)
+    _require_table_census(text, "constexpr std::array kImageServeOptionArities{", table, row_re, 5)
+    return table
+
+
+def image_serve_options() -> dict[str, str]:
+    """Flag -> kind, from the image lane's own arity table in src/serve/image_serve_options.cpp.
+
+    The parser reaches these through image_option_arity() (serve_options.cpp:234), so they are part
+    of what infernix-serve accepts; the --help/coverage table is the copy in serve_options.cpp, so
+    a row whose two copies disagree is a real defect and test_lane_arity_row_matches_the_serve_table
+    says so.
+    """
+    row_re = r'ConfigOption\{"(--[a-z0-9-]+)"(?:,\s*(true|false))?(?:,\s*(true|false))?\}'
+    text = IMAGE_SERVE_OPTIONS.read_text(encoding="utf-8")
+    table = _scrape(text, row_re)
+    assert len(table) >= 5, "image_serve_options.cpp: the lane's arity table was not found"
+    _require_table_census(text, "constexpr std::array<product::ConfigOption, 5> kImageServeOptionArities{",
+                          table, row_re, 5)
     return table
 
 
@@ -211,14 +281,110 @@ def test_every_tooltip_states_its_default() -> None:
     assert not silent, f"controls whose tooltip does not state the default: {silent}"
 
 
+def _row_failures(flag: str, kind: str) -> list[str]:
+    """Everything wrong with one scraped row of the server's table. Empty means the row is covered."""
+    serve = serve_options()
+    form = form_controls()
+    launcher = string_list(FORM_OPTIONS, "LAUNCHER_FLAGS")
+    known_switches = string_list(FORM_ARGS, "KNOWN_SWITCHES")
+    problems = []
+    if flag not in serve:
+        problems.append(f"{flag}: not in the server's table at all")
+        return problems
+    if serve[flag] != kind:
+        problems.append(f"{flag}: the table says {kind}, the scrape says {serve[flag]}")
+    in_form, in_launcher = flag in form, flag in launcher
+    if not in_form and not in_launcher:
+        problems.append(f"{flag}: no control in options.ts and not in LAUNCHER_FLAGS")
+        return problems
+    if in_form and in_launcher:
+        problems.append(f"{flag}: both a control and a launcher-set flag")
+    if not in_form:
+        return problems
+    control = form[flag]
+    if control == "field":
+        return problems
+    expected = {"switch": "switch", "list": "repeatable"}.get(control, "value")
+    if serve[flag] != expected:
+        problems.append(f"{flag}: a {control} control, but the server's option is a {serve[flag]} one")
+    if control == "switch" and flag not in known_switches:
+        problems.append(f"{flag}: a switch missing from KNOWN_SWITCHES in args.ts")
+    return problems
+
+
+def _lane_row_failures(flag: str, kind: str) -> list[str]:
+    """Everything wrong with one row of the image lane's arity table, which the parser reads as
+    its own copy of the arity the --help table and this gate read from serve_options.cpp."""
+    lane = image_serve_options()
+    serve = serve_options()
+    problems = []
+    if flag not in lane:
+        problems.append(f"{flag}: not in the lane's table")
+        return problems
+    if lane[flag] != kind:
+        problems.append(f"{flag}: the lane's table says {kind}, the scrape says {lane[flag]}")
+    if flag not in serve:
+        problems.append(
+            f"{flag}: a row of the lane's table that infernix-serve's own table does not carry, "
+            "so --help and the launcher never see it"
+        )
+    elif serve[flag] != lane[flag]:
+        problems.append(
+            f"{flag}: the lane's table says {lane[flag]}, serve_options.cpp says {serve[flag]} "
+            "-- the parser and --help disagree"
+        )
+    problems += _row_failures(flag, lane[flag])
+    return problems
+
+
+def test_option_row_is_covered(flag: str, kind: str) -> None:
+    """One test per scraped row of the server's arity table: the row is real, the launcher form
+    has a control for it (or the launcher sets it), and that control's kind matches the arity."""
+    failures = _row_failures(flag, kind)
+    assert not failures, "; ".join(failures)
+
+
+def test_lane_arity_row_matches_the_serve_table(flag: str, kind: str) -> None:
+    """One test per row of the image lane's own arity table: the row is real, the copy in
+    serve_options.cpp has it with the SAME arity (the parser reads one copy, --help and this gate
+    read the other), and it is covered by a control."""
+    failures = _lane_row_failures(flag, kind)
+    assert not failures, "; ".join(failures)
+
+
+# One pytest case per scraped row, so a single row's problem is named on its own line and a
+# shrunken scrape cannot hide behind a green set difference over the whole table.
+ROW_TESTS = {
+    "test_option_row_is_covered": (test_option_row_is_covered, lambda: sorted(serve_options().items())),
+    "test_lane_arity_row_matches_the_serve_table": (
+        test_lane_arity_row_matches_the_serve_table,
+        lambda: sorted(image_serve_options().items()),
+    ),
+}
+if pytest is not None:
+    for _name, (_func, _rows) in ROW_TESTS.items():
+        globals()[_name] = pytest.mark.parametrize("flag,kind", _rows())(globals()[_name])
+
+
 if __name__ == "__main__":
     failures = 0
     for name, check in list(globals().items()):
-        if name.startswith("test_") and callable(check):
+        if name.startswith("test_") and callable(check) and name not in ROW_TESTS:
             try:
                 check()
                 print(f"ok    {name}")
             except AssertionError as error:
                 failures += 1
                 print(f"FAIL  {name}: {error}")
+    for name, (func, rows) in ROW_TESTS.items():
+        rows_failed = 0
+        for flag, kind in rows():
+            try:
+                func(flag, kind)
+            except AssertionError as error:
+                rows_failed += 1
+                failures += 1
+                print(f"FAIL  {name}[{flag}]: {error}")
+        print(f"ok    {name} ({len(rows())} rows)" if not rows_failed else
+              f"      {name}: {rows_failed} of {len(rows())} rows failed")
     sys.exit(1 if failures else 0)
