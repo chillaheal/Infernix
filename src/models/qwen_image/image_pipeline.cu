@@ -497,7 +497,7 @@ std::uint64_t predicted_peak_bytes_for(const DiTWeights& dit, const VaeWeights& 
     // top-level arm and the slot arm need nothing from here: the closed form dit_top_level_max_object_bytes is
     // the dims' own shapes, which bind_dit refuses any container that stores otherwise, and ONE CopyLane slot
     // is one Buf of the whole block plan, so image_block_bytes IS the allocation the reservation has to clear.
-    ResidentLedger for_peak{.block_slot_bytes = image_block_bytes(dit.dims),
+    infernix::image::ResidentLedger for_peak{.block_slot_bytes = image_block_bytes(dit.dims),
         .vae_decoder_max_operand_bytes = vae_decoder_max_operand_bytes(vae.topology),
         .dit_max_object_bytes = dit.max_object_bytes, .dit_max_block_object_bytes = dit.max_block_object_bytes};
     const ImageDeviceNeedRequest req{
@@ -648,7 +648,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
     // same plane (they were bound from the same artifact or they were not), and a topology nobody read
     // -- every field zero -- would otherwise divide the geometry by nothing and convolve zero-wide
     // tensors.
-    const VaeTopology& topo = vae.topology;
+    const infernix::image::VaeTopology& topo = vae.topology;
     if (topo.latent_channels == 0 || topo.spatial_downscale == 0 || topo.denorm_elements == 0 ||
         topo.denorm_elements != topo.latent_channels || topo.weight_resident_bytes == 0 ||
         topo.mid_stage.channels_out == 0 || topo.up_stages.size() != kQwenImageVaeUpBlocks ||
@@ -1562,7 +1562,7 @@ GeneratedImage run_image_job(artifact::Reader& reader, const DiTWeights& dit, co
                             "vae/decoder.mid_block.resnets." + std::to_string(r) + ".", false, true);
         }
         for (std::size_t b = 0; b < topo.up_stages.size(); ++b) {
-            const VaeStage& stage = topo.up_stages[b];
+            const infernix::image::VaeStage& stage = topo.up_stages[b];
             const std::string pre = "vae/decoder.up_blocks." + std::to_string(b) + ".";
             vx = vg.dup_up(vx, static_cast<int>(stage.channels_in), static_cast<int>(stage.channels_out), Hh,
                            Ww, kQwenImageVaeUpBlockTemporal[b], stage.doubles_side, pre);
@@ -1625,7 +1625,7 @@ EncodedReference encode_reference_image(artifact::Reader& reader, const VaeWeigh
     // graph share, and the encoder's geometry is not a claim the image route adopts (disclosed). That
     // literal lives where it is bound, in image_weights.cpp's bind_image_vae under the marker
     // "RETAINED COMPILED LITERAL", which says the same thing at the other end of this route.
-    const VaeTopology& topo = vae.topology;
+    const infernix::image::VaeTopology& topo = vae.topology;
     constexpr std::size_t kEncoderLatentRows = 128; // [mean | logvar]: twice the plane this route samples
     if (topo.latent_channels == 0 || topo.spatial_downscale == 0 || topo.denorm_elements == 0 ||
         topo.denorm_elements != topo.latent_channels || topo.weight_resident_bytes == 0 ||

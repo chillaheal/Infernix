@@ -7,8 +7,8 @@
 // takes are read off one object and cannot drift apart; the arrays are plain payloads the family's
 // execute adapter hands to the pipeline.
 
+#include "infernix/image/family_facts.h"
 #include "infernix/image/job_progress.h"
-#include "models/qwen_image/image_device_need.h"
 
 #include <atomic>
 #include <chrono>
@@ -131,10 +131,10 @@ struct PreparedJobRequest {
 // and the suite writes it, which is what lets the refusals, the token accounting and the forwarding be
 // qualified without a card. Nothing here is a value a family is allowed to guess.
 struct FamilyArtifactFacts {
-    infernix::models::qwen_image::DiTDims dit{};
-    infernix::models::qwen_image::VisionLaneDims vision{};
-    infernix::models::qwen_image::VaeTopology vae{};
-    infernix::models::qwen_image::ResidentLedger resident{};
+    infernix::image::DiTDims dit{};
+    infernix::image::VisionLaneDims vision{};
+    infernix::image::VaeTopology vae{};
+    infernix::image::ResidentLedger resident{};
     std::vector<float> latents_mean;   // [image_in] the VAE's own per-channel latent mean
     std::vector<float> latents_std;    // [image_in] and std, read together with the topology
     // The bytes the DiT block host cache page-locks for one draw, read from the artifact by
@@ -151,10 +151,10 @@ struct PreparedJob {
     PreparedJobRequest request;
 
     // The artifact's own answers, read host-side before any VRAM is yielded.
-    infernix::models::qwen_image::DiTDims dit{};
-    infernix::models::qwen_image::VisionLaneDims vision{};
-    infernix::models::qwen_image::VaeTopology vae{};
-    infernix::models::qwen_image::ResidentLedger resident{};
+    infernix::image::DiTDims dit{};
+    infernix::image::VisionLaneDims vision{};
+    infernix::image::VaeTopology vae{};
+    infernix::image::ResidentLedger resident{};
 
     // The two renders the host step produced, kept for the device step: the tower forwards exactly the
     // ids that were counted, so the sequence the job is priced on and the sequence it runs are one

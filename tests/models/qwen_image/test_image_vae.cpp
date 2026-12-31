@@ -367,7 +367,7 @@ int main() {
         // this canvas (image_device_need, image_device_need.h). A change to the reader, to the shipped
         // document, to the code-owned stage counts, or to the ledger's decode term fails this suite.
         {
-            const qi::VaeTopology topo = infernix::tests::qwen_image::qwen_image_2_1_topology();
+            const infernix::image::VaeTopology topo = infernix::tests::qwen_image::qwen_image_2_1_topology();
             std::size_t bad = 0;
             auto eq = [&](const char* name, long long got, long long want) {
                 const bool ok = (got == want);
@@ -410,13 +410,13 @@ int main() {
             // upsampled input, the conv output beside it, the duplicated shortcut at the add), and the
             // tail holds the 4-wide full-resolution frame. Stated from THIS file's own graph, so the two
             // sides are independent; the direction is the one the ledger is certified in.
-            qi::DiTDims dims{};
+            infernix::image::DiTDims dims{};
             dims.layers = 32; dims.heads = 32; dims.head_dim = 128; dims.hidden = 4096;
             dims.intermediate = 12288; dims.image_in = 64; dims.image_out = 64; dims.context_in = 4096;
-            const qi::ResidentLedger ledger =
+            const infernix::image::ResidentLedger ledger =
                 infernix::tests::qwen_image::shipped_resident_ledger(dims, topo);
             qi::ImageDeviceNeedRequest req{qi::ImageGeometry::derive(128, 128), dims,
-                                           0, 0, 0, qi::kImageResidentBlocks, 0, qi::VisionLaneDims{},
+                                           0, 0, 0, qi::kImageResidentBlocks, 0, infernix::image::VisionLaneDims{},
                                            0, 0, topo, ledger};
             const qi::ImageDeviceNeed need = qi::image_device_need(req);
             std::size_t widest_live = 0;

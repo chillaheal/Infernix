@@ -83,8 +83,8 @@ const infernix::image::FamilyConstants& family_constants() {
 // (tests/models/qwen_image/test_image_dit_weights.cpp: 32 blocks x 32 heads x 128 = 4096 wide, MLP 3x,
 // 64-dim packed image io, context 4096). Named once so a term's test states the geometry it prices
 // without restating the artifact row by row.
-qi::DiTDims shipped_dims() {
-    qi::DiTDims d;
+infernix::image::DiTDims shipped_dims() {
+    infernix::image::DiTDims d;
     d.layers       = 32;
     d.heads        = 32;
     d.head_dim     = 128;
@@ -96,14 +96,14 @@ qi::DiTDims shipped_dims() {
     return d;
 }
 
-qi::DiTDims test_dims() { return shipped_dims(); }
+infernix::image::DiTDims test_dims() { return shipped_dims(); }
 
-qi::VisionLaneDims test_vision() {
+infernix::image::VisionLaneDims test_vision() {
     // The shipped vision_config (image-edit/NOTES-M0.md, read off the artifact's component config):
     // depth 27, hidden 1152, out_hidden 4096 == the text tower's hidden, patch 16, temporal 2,
     // spatial_merge 2. The intermediate width is the ViT MLP's; the ledger only ever multiplies it by
     // the patch count, so any plausible width exercises the same code path here.
-    qi::VisionLaneDims v;
+    infernix::image::VisionLaneDims v;
     v.hidden       = 1152;
     v.intermediate = 4304;
     v.head_dim     = 72;
@@ -119,8 +119,8 @@ qi::VisionLaneDims test_vision() {
 // committed copy of the checkpoint's own vae/config.json, with the resident calibration stamped the way
 // bind_image_vae stamps it (tests/models/qwen_image/vae_topology_fixture.h). It is a reference on the
 // request, so nothing below can price a job against a copy that drifted from the artifact's.
-const qi::VaeTopology& shipped_topology() {
-    static const qi::VaeTopology topology = qt::qwen_image_2_1_topology();
+const infernix::image::VaeTopology& shipped_topology() {
+    static const infernix::image::VaeTopology topology = qt::qwen_image_2_1_topology();
     return topology;
 }
 
@@ -131,8 +131,8 @@ const qi::VaeTopology& shipped_topology() {
 // top-level uploads, image_block_bytes for the slot (with the FP8 RowScale scale planes), the committed
 // topology's stamped decoder bytes, the encoder operand table the binder binds from -- plus the tower
 // figure and the measured residue stamp, both owned by the artifact-backed suite.
-qi::ResidentLedger shipped_resident() {
-    qi::ResidentLedger r = qt::shipped_resident_ledger(shipped_dims(), shipped_topology());
+infernix::image::ResidentLedger shipped_resident() {
+    infernix::image::ResidentLedger r = qt::shipped_resident_ledger(shipped_dims(), shipped_topology());
     // Printed once, every field, bytes and MiB: when the certified row moves, this is the line that says
     // which field of the inventory moved it. Nothing in this suite prices a job without going through
     // here, so it is always present at a failing run.
@@ -161,14 +161,14 @@ qi::ResidentLedger shipped_resident() {
 
 qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uint32_t neg,
                                 std::uint32_t ref, std::uint32_t vision_tokens, bool with_vision,
-                                const qi::ResidentLedger* resident = nullptr) {
+                                const infernix::image::ResidentLedger* resident = nullptr) {
     // Designated aggregate initialization, in declaration order: the request's last TWO members are
     // references with no default, so a field-by-field construction that forgot one would not even be a
     // legal way to ask the question -- every row must say which artifact's decoder, and which artifact's
     // binding's inventory, it is pricing. The inventory is a named object of this scope for the same
     // reason: the request refers to it, and a temporary in the initializer would be gone by the time the
     // row asks the ledger for its price.
-    const qi::ResidentLedger ledger = resident != nullptr ? *resident : shipped_resident();
+    const infernix::image::ResidentLedger ledger = resident != nullptr ? *resident : shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(side, side),
         .dims            = test_dims(),
@@ -178,7 +178,7 @@ qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uin
         // The shipped route's resident-slot count is the header's single constant (bundle B fas 2).
         .blocks_resident = qi::kImageResidentBlocks,
         .vision_tokens   = vision_tokens,
-        .vision          = with_vision ? test_vision() : qi::VisionLaneDims{},
+        .vision          = with_vision ? test_vision() : infernix::image::VisionLaneDims{},
         // Every row here carries ONE reference, so the plane the tower will be handed is that reference's
         // own patch count -- which is what ref_tokens already is (a latent token is one 16x16 tile, the
         // same count src/serve derives it from). A multi-reference row declares its widest plane itself;
@@ -196,7 +196,7 @@ qi::ImageDeviceNeed need_struct(std::uint32_t side, std::uint32_t text, std::uin
 }
 
 std::uint64_t need_of(std::uint32_t side, std::uint32_t text, std::uint32_t neg, std::uint32_t ref,
-                      const qi::ResidentLedger* resident = nullptr) {
+                      const infernix::image::ResidentLedger* resident = nullptr) {
     return need_struct(side, text, neg, ref, 0, false, resident).total();
 }
 
@@ -314,7 +314,7 @@ constexpr std::uint64_t kGoldenT2I768Bytes = 5201476992ULL; // this test's own r
 // (image_device_util.h:495-499 and the gate at :456-458). The ledger billed codes only, so a
 // resident block was under-priced by every scale plane -- 6 roles' worth, ~26 MiB per slot.
 static void test_block_bytes_include_scale_planes() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate, hd = dims.head_dim;
     const std::uint64_t want = 4ULL * d * d + 3ULL * mlp * d          // codes
                              + (4ULL * d + 2ULL * mlp + d) * 2ULL     // one BF16 scale per row
@@ -338,13 +338,13 @@ static void test_block_bytes_include_scale_planes() {
 // or one the ledger quietly stops reading, fails HERE rather than showing up as an OOM 17 minutes
 // into a draw.
 static void test_resident_ledger_is_additive() {
-    const qi::ResidentLedger zero; // the all-zero inventory: nothing declared
+    const infernix::image::ResidentLedger zero; // the all-zero inventory: nothing declared
     const std::uint64_t base = need_of(768, 32, 0, 0, &zero);
     constexpr std::uint64_t kProbe = 1ULL << 30; // 1 GiB, a figure no term rounds away
-    std::uint64_t qi::ResidentLedger::* const fields[] = {
-        &qi::ResidentLedger::dit_top_level_bytes, &qi::ResidentLedger::block_slot_bytes,
-        &qi::ResidentLedger::vae_decoder_bytes,   &qi::ResidentLedger::vae_encoder_bytes,
-        &qi::ResidentLedger::text_tower_bytes,    &qi::ResidentLedger::unmodeled_bytes,
+    std::uint64_t infernix::image::ResidentLedger::* const fields[] = {
+        &infernix::image::ResidentLedger::dit_top_level_bytes, &infernix::image::ResidentLedger::block_slot_bytes,
+        &infernix::image::ResidentLedger::vae_decoder_bytes,   &infernix::image::ResidentLedger::vae_encoder_bytes,
+        &infernix::image::ResidentLedger::text_tower_bytes,    &infernix::image::ResidentLedger::unmodeled_bytes,
     };
     const char* const names[] = {"dit_top_level_bytes", "block_slot_bytes", "vae_decoder_bytes",
                                  "vae_encoder_bytes", "text_tower_bytes", "unmodeled_bytes"};
@@ -357,9 +357,9 @@ static void test_resident_ledger_is_additive() {
     // ledger used to carry, and this line is where it shows up.
     const std::uint64_t slots = qi::kImageResidentBlocks;
     for (std::size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        const bool per_slot = fields[i] == &qi::ResidentLedger::block_slot_bytes;
+        const bool per_slot = fields[i] == &infernix::image::ResidentLedger::block_slot_bytes;
         const std::uint64_t want = per_slot ? slots * kProbe : kProbe;
-        qi::ResidentLedger inv;
+        infernix::image::ResidentLedger inv;
         inv.*fields[i] = kProbe;
         const std::uint64_t more = need_of(768, 32, 0, 0, &inv);
         check(more - base == want, "each inventoried byte is billed exactly once",
@@ -371,11 +371,11 @@ static void test_resident_ledger_is_additive() {
     }
     // The whole inventory at once: six fields billed together are the sum of six single billings, so
     // no term is folded into another and the ledger has no double-counted corner.
-    qi::ResidentLedger all;
+    infernix::image::ResidentLedger all;
     std::uint64_t sum = 0;
     for (std::size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        const bool per_slot = fields[i] == &qi::ResidentLedger::block_slot_bytes;
-        qi::ResidentLedger one;
+        const bool per_slot = fields[i] == &infernix::image::ResidentLedger::block_slot_bytes;
+        infernix::image::ResidentLedger one;
         one.*fields[i] = kProbe;
         sum += need_of(768, 32, 0, 0, &one) - base;
         all.*fields[i] = kProbe;
@@ -394,7 +394,7 @@ static void test_resident_ledger_is_additive() {
     // EXACTLY NOTHING, while still reaching the peak's arm, which is what the second half of the check
     // demands: a field that was neither billed nor armed would be a field nobody reads.
     {
-        qi::ResidentLedger only;
+        infernix::image::ResidentLedger only;
         only.vae_decoder_max_operand_bytes = kProbe;
         const auto hi = need_struct(768, 32, 0, 0, 0, false, &only);
         const auto lo = need_struct(768, 32, 0, 0, 0, false, &zero);
@@ -430,15 +430,15 @@ static void test_resident_ledger_is_additive() {
     // test_peak_reservation_is_claimed_by_the_site_that_wins drives both shapes, and
     // test_every_peak_winner_has_a_site is the gate that refuses an arm that lost its way to a site.
     {
-        std::uint64_t qi::ResidentLedger::* const arms[] = {
-            &qi::ResidentLedger::dit_max_object_bytes,
-            &qi::ResidentLedger::dit_max_block_object_bytes,
+        std::uint64_t infernix::image::ResidentLedger::* const arms[] = {
+            &infernix::image::ResidentLedger::dit_max_object_bytes,
+            &infernix::image::ResidentLedger::dit_max_block_object_bytes,
         };
         const qi::PeakClaimSite sites[] = {qi::PeakClaimSite::kWeightObject,
                                            qi::PeakClaimSite::kBlockObject};
         const char* const arm_names[] = {"dit_max_object_bytes", "dit_max_block_object_bytes"};
         for (std::size_t i = 0; i < 2; ++i) {
-            qi::ResidentLedger only;
+            infernix::image::ResidentLedger only;
             only.*arms[i] = kProbe;
             const auto hi = need_struct(768, 32, 0, 0, 0, false, &only);
             const auto lo = need_struct(768, 32, 0, 0, 0, false, &zero);
@@ -464,7 +464,7 @@ static void test_resident_ledger_is_additive() {
 // the ledger's OWN block_slot_bytes -- never by re-deriving image_block_bytes at the point of
 // multiplication, which is how a calibration and a derivation learn to disagree.
 static void test_resident_term_is_the_inventory_plus_the_slots() {
-    const qi::ResidentLedger inv = shipped_resident();
+    const infernix::image::ResidentLedger inv = shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = shipped_dims(),
@@ -789,7 +789,7 @@ struct EncoderMoments {
 // the artifact's own pixels-per-latent-row, so the upload cannot be priced at a side the decoder does not
 // use.
 [[nodiscard]] std::uint64_t latent_upload_bytes(std::uint32_t side, std::uint32_t latent_channels,
-                                                const qi::VaeTopology& topo) {
+                                                const infernix::image::VaeTopology& topo) {
     const auto geo = qi::ImageGeometry::derive(side, side);
     check(geo.hl * topo.spatial_downscale == geo.height &&
               geo.wl * topo.spatial_downscale == geo.width,
@@ -865,7 +865,7 @@ struct CfgNegativeStages {
 // the rope term already bills, and nothing else. Breaking change: a pipeline that frees d_pe_neg/d_txt_neg
 // after the txt_in front end, or an admission that stops reserving them.
 static void test_cfg_negative_text_stages_are_billed() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden;
     constexpr std::uint32_t kSide = 768, kTp = 512;
     const auto no_cfg = need_struct(kSide, kTp, 0, 0, 0, false);
@@ -956,7 +956,7 @@ static void test_edit_route_layout_arrays_are_billed() {
 // (image_pipeline.cu:1064-1071) and live beside the joint sequence's buffers the entire time. Breaking
 // change: a seventh s2-wide buffer in the time embedder, or d_mod widened.
 static void test_time_embedder_front_end_is_billed() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
     constexpr std::uint32_t kSide = 512, kText = 200;
     const std::uint64_t s = qi::ImageGeometry::derive(kSide, kSide).tokens + kText;
@@ -985,12 +985,12 @@ static void test_time_embedder_front_end_is_billed() {
 // decode that frees d_vae before the graph runs (the term would then have to follow it), or a stage plane
 // added to VaeGraph.
 static void test_final_latent_upload_is_billed() {
-    const qi::DiTDims dims = shipped_dims();
-    const qi::VaeTopology& topo = shipped_topology();
+    const infernix::image::DiTDims dims = shipped_dims();
+    const infernix::image::VaeTopology& topo = shipped_topology();
     constexpr std::uint32_t kSide = 768, kText = 200;
     const auto geo = qi::ImageGeometry::derive(kSide, kSide);
     std::uint64_t hl = geo.hl, wl = geo.wl;
-    const auto planes = [](const qi::VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
+    const auto planes = [](const infernix::image::VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
         return static_cast<std::uint64_t>(stage.planes) * stage.channels_out * sh * sw *
                qi::kImageElementBytes;
     };
@@ -1025,7 +1025,7 @@ static void test_final_latent_upload_is_billed() {
 // inverse. Its weights are Task 1's text_tower_bytes; its activations were nobody's. Breaking change: a
 // plane added to the tower's live set, or the tower moved out of the interlude.
 static void test_prompt_text_tower_activations_are_billed() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden, cin = dims.image_in;
     constexpr std::uint32_t kSide = 512, kText = 200;
     const std::uint64_t target = qi::ImageGeometry::derive(kSide, kSide).tokens;
@@ -1066,7 +1066,7 @@ static void test_prompt_text_tower_activations_are_billed() {
 // 96*H*W*2 -- was reserved by nobody. Breaking change: a plane added to the encoder's dresnet/att window,
 // an encoder that keeps the input pixels alive, or a reference geometry the admission did not price.
 static void test_reference_vae_encode_is_billed() {
-    const qi::VaeTopology& topo = shipped_topology();
+    const infernix::image::VaeTopology& topo = shipped_topology();
     constexpr std::uint32_t kSide = 768, kRef = 4096U, kVis = 1024U, kNonPad = 32U;
     const auto edit = need_struct(kSide, kNonPad + kVis, 0, kRef, kVis, true);
     const std::uint64_t want = reference_encode_live(kRef, topo.spatial_downscale);
@@ -1345,7 +1345,7 @@ struct SingleAlloc {
 // (tests/models/qwen_image/vae_topology_fixture.h, shipped_resident_ledger) fills the billing fields and the
 // decode graph's peak bound, and the binder's high-water marks are the binding's, not the fixture's -- so the
 // rows below fill the two fields from these restatements and say so where they do it.
-std::uint64_t expected_dit_max_block_object_bytes(const qi::DiTDims& dims) {
+std::uint64_t expected_dit_max_block_object_bytes(const infernix::image::DiTDims& dims) {
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate, hd = dims.head_dim;
     const auto fp8 = [](std::uint64_t rows, std::uint64_t cols) { return rows * cols + rows * 2ULL; };
     std::uint64_t widest = 2ULL * hd * qi::kImageElementBytes;  // the two BF16 head norms, stored as they sit
@@ -1355,7 +1355,7 @@ std::uint64_t expected_dit_max_block_object_bytes(const qi::DiTDims& dims) {
     return widest;
 }
 
-std::uint64_t expected_dit_max_object_bytes(const qi::DiTDims& dims) {
+std::uint64_t expected_dit_max_object_bytes(const infernix::image::DiTDims& dims) {
     const std::uint64_t block = expected_dit_max_block_object_bytes(dims);
     const std::uint64_t top   = qt::expected_dit_max_top_level_object_bytes(dims);
     return block > top ? block : top;
@@ -1375,7 +1375,7 @@ std::uint64_t expected_dit_max_object_bytes(const qi::DiTDims& dims) {
 // query below is the table's own public door -- host code, no device, no launch -- so the class cannot
 // come back as a build that looks delivered.
 void test_the_lane_fp8_problems_are_registered_in_the_ops_table() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     struct LaneProblem { const char* what; std::int32_t rows; std::int32_t cols; };
     // The four products the lane's FP8 weights occupy: the DiT's three dense projections, and the
     // Qwen3-VL text tower's k_proj/v_proj, [num_key_value_heads 8 x head_dim 128, hidden] = [1024, 4096]
@@ -1425,7 +1425,7 @@ void test_the_lane_fp8_problems_are_registered_in_the_ops_table() {
 // the up chain performs, and the joint-sequence shapes the pipeline's own buffers have. The pair (this list,
 // predicted_peak) is the check: two independent accounts of the same buffers.
 std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_t text) {
-    const qi::DiTDims dims    = shipped_dims();
+    const infernix::image::DiTDims dims    = shipped_dims();
     const std::uint64_t d     = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
     const qi::ImageGeometry g = qi::ImageGeometry::derive(side, side);
     const std::uint64_t all_img = g.hl * g.wl;
@@ -1526,7 +1526,7 @@ std::vector<SingleAlloc> t2i_single_allocations(std::uint32_t side, std::uint32_
 // handover a gate now that a block slot (218,194,432 bytes) outwidens an 8,480-row sMlp plane.
 static void test_the_cert_device_scopes_print_their_billed_terms() {
     constexpr std::uint64_t MiB = 1024ULL * 1024ULL;
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
 
     // ---- the certified edit request the three scopes run under ----
     const auto edit = need_struct(768, 1024, 0, 4096, 1024, true);
@@ -1574,7 +1574,7 @@ static void test_the_cert_device_scopes_print_their_billed_terms() {
     // table, one prompt-tower layer's roles, and for the ViT the one resident account its unnamed merger and
     // prelude operands have). The cert refuses the scope when its measured high-water outruns that, and the
     // printed line beside it is what shows the strict figure underneath.
-    const qi::ResidentLedger ledger = shipped_resident();
+    const infernix::image::ResidentLedger ledger = shipped_resident();
     // Each "streamed weights" figure below is a ledger account the admission already bills, used as the
     // CEILING over what the scope uploads while it runs -- never a hand-written byte count. Two of them are
     // exact (the encoder's operand table, and the prompt tower's resident operands); the ViT's unnamed merger
@@ -1726,7 +1726,7 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
               std::to_string(certified.vae_peak / MiB) + " MiB of decode planes");
     // The winning stage, read off the artifact's own decoder table the same way the ledger walks it: the
     // stage whose single plane is the widest, and how many of them the graph keeps live at once.
-    const qi::VaeTopology& topo = shipped_topology();
+    const infernix::image::VaeTopology& topo = shipped_topology();
     const qi::ImageGeometry g768 = qi::ImageGeometry::derive(768, 768);
     std::uint32_t winning_planes = 0;
     std::uint64_t winning_plane = 0;
@@ -1787,7 +1787,7 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
     // lane asked the driver for a slot 9,789,952 bytes wider, unbilled by the peak and unobserved by the
     // guard at the site. The row below it is the shape where the loop's plane still wins the max, which is the
     // gate that keeps the LOOP's handover live; losing it quietly would be the other half of the same defect.
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t e_d   = dims.hidden, e_mlp = dims.intermediate;
     const std::uint64_t e_smax = 32ULL + 8192ULL + qi::ImageGeometry::derive(256, 256).tokens;
     const std::uint64_t e_smlp = e_smax * e_mlp * qi::kImageElementBytes;
@@ -1877,7 +1877,7 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
 
     // The accessor the serve and the pipeline call is the field the cert reads: one implementation, so the
     // price the admission books cannot drift from the reservation the job takes.
-    const qi::ResidentLedger ledger = shipped_resident();
+    const infernix::image::ResidentLedger ledger = shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = test_dims(),
@@ -1886,7 +1886,7 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
         .ref_tokens      = 0,
         .blocks_resident = qi::kImageResidentBlocks,
         .vision_tokens   = 0,
-        .vision          = qi::VisionLaneDims{},
+        .vision          = infernix::image::VisionLaneDims{},
         .reference_lanes   = 0U,
         .reference_patches = 0U,
         .vae               = shipped_topology(),
@@ -1919,7 +1919,7 @@ static void test_predicted_peak_is_the_largest_single_allocation() {
 static void test_predicted_peak_covers_the_bytes_the_job_uploads() {
     constexpr std::uint32_t kText = 32; // the certified row's kept prompt rows
     const std::uint64_t MiB = 1024ULL * 1024ULL;
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
 
     // The two buffers the review named, pinned by their own products before anything else: if either figure
     // moves, the row below stops being the review's case and this line says so rather than quietly testing a
@@ -2004,7 +2004,7 @@ static void test_predicted_peak_covers_the_bytes_the_job_uploads() {
     // here, from the restatements above). Arming the pair has to be FREE on the certified shapes: the slot
     // that wins both rows is wider than either figure, take() is a strict max, and the arms are a max and not
     // an addend. Every golden in this file is unchanged because of this check, and this is where that is shown.
-    qi::ResidentLedger weighted = shipped_resident();
+    infernix::image::ResidentLedger weighted = shipped_resident();
     weighted.dit_max_object_bytes       = obj;
     weighted.dit_max_block_object_bytes = role;
     const auto cert_w   = need_struct(768, kText, 0, 0, 0, false, &weighted);
@@ -2066,7 +2066,7 @@ static void test_peak_reservation_is_claimed_by_the_site_that_wins() {
     const auto certified = need_struct(768, 32, 0, 0, 0, false);
     const auto edit      = need_struct(256, 32 + 1024, 0, 8192, 1024, true);
     const auto long_joint = need_struct(256, 32 + 1024 + 784, 0, 8192, 1024, true);
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t e_smax = 32ULL + 8192ULL + qi::ImageGeometry::derive(256, 256).tokens;
     const std::uint64_t l_smax = 32ULL + 784ULL + 8192ULL + qi::ImageGeometry::derive(256, 256).tokens;
     const std::size_t loop_plane =
@@ -2339,7 +2339,7 @@ static void test_peak_reservation_is_claimed_by_the_site_that_wins() {
     // is total() minus one slot, so the term the slot's bytes are billed by is restatable here as the six
     // billed fields plus kImageResidentBlocks slots -- which is the identity the check below holds the ledger
     // to, and the reason the reservation is one of the billed slots rather than a seventh buffer beside them.
-    const qi::ResidentLedger led = shipped_resident();
+    const infernix::image::ResidentLedger led = shipped_resident();
     const std::uint64_t billed_slots =
         static_cast<std::uint64_t>(qi::kImageResidentBlocks) * static_cast<std::uint64_t>(slot_bytes);
     // ResidentLedger::total() is the six billed fields, one block slot among them, and inventory_bytes() is
@@ -2366,9 +2366,9 @@ static void test_peak_reservation_is_claimed_by_the_site_that_wins() {
 // layer's canvas walk) is owed. A route that adds work must never be priced below the bytes that work
 // allocates, read straight off the sites above.
 static void test_the_ledger_is_monotone_in_the_work_it_adds() {
-    const qi::DiTDims dims = shipped_dims();
+    const infernix::image::DiTDims dims = shipped_dims();
     const std::uint64_t d = dims.hidden;
-    const qi::VaeTopology& topo = shipped_topology();
+    const infernix::image::VaeTopology& topo = shipped_topology();
     constexpr std::uint32_t kSide = 768, kRef = 4096U, kVis = 1024U, kNonPad = 32U;
     const std::uint64_t target = qi::ImageGeometry::derive(kSide, kSide).tokens;
     const std::uint64_t s_pos  = kNonPad + kRef + target;
@@ -2833,17 +2833,17 @@ static void test_every_peak_winner_has_a_site() {
     // The arms deliberately WITHOUT a site (the tail's drms/fin pair at final_planes, the rope table, the sD
     // and velocity planes, the layout arrays, the latent the decode is handed) are not in this table on
     // purpose: if one of them ever won the max, the site would be kNone and the row below would fail.
-    const qi::DiTDims dims = shipped_dims();
-    const qi::ResidentLedger led = shipped_resident();
+    const infernix::image::DiTDims dims = shipped_dims();
+    const infernix::image::ResidentLedger led = shipped_resident();
     // The binder's two weight-object fields, filled the way compute_resident_ledger fills them off a bound
     // artifact (DiTWeights::max_object_bytes / max_block_object_bytes; the fixture's ledger builder prices the
     // billing fields and the decode graph's bound only). A sweep that left them zero would price a ledger no
     // CUDA caller ever hands the pipeline, and the two newest arms would be tested by their absence -- exactly
     // the shape this gate exists to refuse. The restatements are from the roles' shapes, never from the ledger.
-    qi::ResidentLedger weighted = led;
+    infernix::image::ResidentLedger weighted = led;
     weighted.dit_max_object_bytes       = expected_dit_max_object_bytes(dims);
     weighted.dit_max_block_object_bytes = expected_dit_max_block_object_bytes(dims);
-    const qi::VaeTopology& topo = shipped_topology();
+    const infernix::image::VaeTopology& topo = shipped_topology();
     const auto target_of = [&](std::uint32_t side) {
         return qi::ImageGeometry::derive(side, side).tokens;
     };
@@ -2967,7 +2967,7 @@ static void test_every_peak_winner_has_a_site() {
          "the widest single role of a streamed block, above every plane and every slot of the row", false},
     };
     for (const auto& a : new_arms) {
-        qi::ResidentLedger led2 = shipped_resident();
+        infernix::image::ResidentLedger led2 = shipped_resident();
         // The arm under test is the one the caller declares; the other is left at zero, which is what a CUDA
         // caller that carries only that figure does (predicted_peak_bytes_for fills both from one binding, and
         // a ledger that declares one of them prices one arm -- the pairing is the binder's, not the lane's).
@@ -3550,7 +3550,7 @@ int main() {
     check(need_of(2048, 200, 0, 0) > 3ULL * shipped_topology().weight_resident_bytes,
           "the growing terms carry the large sizes");
 
-    const qi::ResidentLedger one_slot_ledger = shipped_resident();
+    const infernix::image::ResidentLedger one_slot_ledger = shipped_resident();
     const qi::ImageDeviceNeedRequest req{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = test_dims(),
@@ -4026,7 +4026,7 @@ int main() {
                 vision     += patches / 4U;
             }
             // Named, because the request refers to the inventory and this row prices several of them.
-            const qi::ResidentLedger ledger = shipped_resident();
+            const infernix::image::ResidentLedger ledger = shipped_resident();
             const qi::ImageDeviceNeedRequest req{
                 .geometry          = qi::ImageGeometry::derive(768, 768),
                 .dims              = test_dims(),
@@ -4130,13 +4130,13 @@ int main() {
         // A lane whose plane nobody named is a lane that cannot be reserved: the same fail-closed stance
         // check_vae_topology takes against an unstamped calibration. Refused at the host boundary, with
         // words that name what is missing.
-        const auto refused_lane = [](qi::VisionLaneDims dims, std::uint32_t patches,
+        const auto refused_lane = [](infernix::image::VisionLaneDims dims, std::uint32_t patches,
                                      std::uint32_t lanes) -> std::string {
             // The request's last two members are references with no default, so this row -- which asks
             // only the request-shape question -- has to name an inventory too. A named object of this
             // scope, exactly as need_struct above does it: the request refers to it, and a temporary in
             // the initializer would be gone before the check reads it.
-            const qi::ResidentLedger ledger = shipped_resident();
+            const infernix::image::ResidentLedger ledger = shipped_resident();
             const qi::ImageDeviceNeedRequest req{
                 .geometry          = qi::ImageGeometry::derive(768, 768),
                 .dims              = test_dims(),
@@ -4156,7 +4156,7 @@ int main() {
         const std::string no_plane = refused_lane(test_vision(), 0U, 0U);
         check(!no_plane.empty() && no_plane.find("reference") != std::string::npos,
               "a vision lane with no declared reference plane is refused, not billed as nothing");
-        check(refused_lane(qi::VisionLaneDims{}, 0U, 0U).empty(),
+        check(refused_lane(infernix::image::VisionLaneDims{}, 0U, 0U).empty(),
               "a text-to-image job declares no lane and is refused nothing");
         check(refused_lane(test_vision(), kSquare, 1U).empty(),
               "a declared edit lane passes the request check");

@@ -39,7 +39,7 @@ namespace infernix::tests::qwen_image {
 // The one path a guard may take a VAE topology from. Never a fallback value: an unreadable or refusing
 // document is a hard failure of the guard, because a guard that silently drew its own decoder geometry
 // would certify nothing.
-[[nodiscard]] inline infernix::models::qwen_image::VaeTopology qwen_image_2_1_topology() {
+[[nodiscard]] inline infernix::image::VaeTopology qwen_image_2_1_topology() {
 #ifndef INFERNIX_SOURCE_DIR
     throw std::runtime_error(
         "the VAE topology comes from the committed artifact document, which this target cannot locate: "
@@ -62,7 +62,7 @@ namespace infernix::tests::qwen_image {
     if (!topology.has_value()) {
         throw std::runtime_error("the committed VAE document is refused by the reader: " + topology.error());
     }
-    infernix::models::qwen_image::VaeTopology out = *topology;
+    infernix::image::VaeTopology out = *topology;
     // Computed, not stamped from a constant: the bytes of the decoder operands the binding binds, read
     // off the operand table the topology describes. bind_image_vae stamps the same account from the bound
     // objects' geometries (bound_decoder_device_bytes), and test_image_resident_ledger.cpp is what proves
@@ -109,7 +109,7 @@ namespace infernix::tests::qwen_image {
 // checks nothing, so this is the closed form compute_resident_ledger has to agree with, and
 // tests/models/qwen_image/test_image_resident_ledger.cpp is what makes it agree on the real container.
 [[nodiscard]] inline std::uint64_t expected_dit_top_level_bytes(
-    const infernix::models::qwen_image::DiTDims& dims) {
+    const infernix::image::DiTDims& dims) {
     namespace qi = infernix::models::qwen_image;
     const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
     const std::uint64_t ctx = dims.context_in;
@@ -140,7 +140,7 @@ namespace infernix::tests::qwen_image {
 // tests/models/qwen_image/test_image_resident_ledger.cpp checks against the bound objects' geometries on
 // the shipped container (the same two-accounts check image_block_bytes gets for a block slot).
 [[nodiscard]] inline std::uint64_t expected_dit_max_top_level_object_bytes(
-    const infernix::models::qwen_image::DiTDims& dims) {
+    const infernix::image::DiTDims& dims) {
     namespace qi = infernix::models::qwen_image;
     const std::uint64_t d = dims.hidden, cin = dims.image_in, cout = dims.image_out;
     const std::uint64_t ctx = dims.context_in;
@@ -190,11 +190,11 @@ inline constexpr std::uint64_t kShippedTextTowerBytes = 815674624ULL;
 // planes), the committed topology's stamped decoder bytes, the encoder operand table the binder binds from
 // -- except the tower, above. The slot is a FIELD, not part of the inventory: the admission bills it once
 // per resident slot, so a route with kImageResidentBlocks slots pays for exactly that many.
-[[nodiscard]] inline infernix::models::qwen_image::ResidentLedger shipped_resident_ledger(
-    const infernix::models::qwen_image::DiTDims& dims,
-    const infernix::models::qwen_image::VaeTopology& topology) {
+[[nodiscard]] inline infernix::image::ResidentLedger shipped_resident_ledger(
+    const infernix::image::DiTDims& dims,
+    const infernix::image::VaeTopology& topology) {
     namespace qi = infernix::models::qwen_image;
-    qi::ResidentLedger r;
+    infernix::image::ResidentLedger r;
     r.dit_top_level_bytes = expected_dit_top_level_bytes(dims);
     r.block_slot_bytes    = qi::image_block_bytes(dims);
     r.vae_decoder_bytes   = topology.weight_resident_bytes;

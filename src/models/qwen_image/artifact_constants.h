@@ -48,6 +48,7 @@
 // Host-only code: the readers are called while the artifact is bound, before any quiesce, yield, CUDA
 // allocation or partially initialised model state.
 
+#include "infernix/image/family_facts.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -102,59 +103,6 @@ inline constexpr std::uint32_t kQwenImageVaeMidBlockResnets   = kQwenImageVaeRes
 // is a silent divergence of exactly the class this lane refuses everywhere else.
 inline constexpr std::array<bool, kQwenImageVaeUpBlocks> kQwenImageVaeUpBlockTemporal{
     true, true, true, false, false};
-
-// One stage of the artifact's VAE decoder chain, as the binding builds it from the artifact's own
-// "vae" component config and as BOTH of its consumers read it: image_pipeline.cu runs these channel
-// widths and image_device_need.h charges for exactly the same ones. There is no second copy -- the
-// header array and the two channel literals this record replaced are gone, and an artifact that
-// declares a chain this build does not run is refused by read_vae_topology rather than drawn with
-// another family's geometry.
-struct VaeStage {
-    std::uint32_t channels_in  = 0; // the channels the bound conv takes in
-    std::uint32_t channels_out = 0; // ... and the ones it writes out
-    // The code's live-buffer inventory at this stage, in whole [channels_out, side, side] planes: the
-    // count is read off image_pipeline.cu, not off the artifact, because it is what THIS build
-    // allocates. `att` keeps the qkv buffer (3C), its attention output (C) and the still-live input
-    // (C) at the spatial_attn call (:207-222); `dup_up` holds the upsampled input, the duplicated
-    // shortcut and the conv output at the DOUBLED resolution (:252-264); `dresnet` holds its input,
-    // shortcut and two conv outputs (:161-192). A stage whose inventory changes changes the ledger's
-    // peak with it, which is why the number lives with the stage instead of beside it.
-    std::uint32_t planes       = 0;
-    bool doubles_side          = false; // the stage works at the doubled side after its upsample
-
-    friend bool operator==(const VaeStage&, const VaeStage&) = default;
-};
-
-// The image route's decoder geometry, read FROM the artifact's "vae" component config by
-// read_vae_topology and verified against every bound decoder weight by check_vae_topology
-// (src/models/qwen_image/image_weights.cpp) before the binding returns. Zero in any field means NEVER
-// READ: the only producer is read_vae_topology (plus the code-owned calibration the family's binding
-// stamps below), and an image job refuses an unread set before it allocates anything.
-//
-// Nothing here may fall back to a compiled value: an artifact that says nothing about its decoder must
-// not be decoded with the decoder of another family, and the ledger must not reserve bytes for planes
-// the graph never allocates. The shipped family's values -- the 1152-channel deepest level halving to
-// 144, the 64-wide latent, the 16x downscale, the 64 per-channel statistics -- are what the live
-// artifact declares and what tests/convert/fixtures/qwen_image_vae_config.json carries; the guards read
-// them through this reader rather than pinning them here.
-struct VaeTopology {
-    std::uint32_t latent_channels   = 0; // the artifact's z_dim: the latent plane the DiT's image_in is
-    std::uint32_t spatial_downscale = 0; // the artifact's scale_factor_spatial: pixels per latent row
-    VaeStage mid_stage{};                // the deepest level: two resnets and one attention, no doubling
-    std::vector<VaeStage> up_stages;     // the decoder's up blocks, deepest first: the graph AND the ledger
-    std::uint32_t final_channels    = 0; // the last stage's width plus the artifact's out_channels
-    std::uint32_t denorm_elements   = 0; // the per-channel latent mean/std the route normalizes with
-    // The bytes this build holds resident for the decode, COMPUTED: the device footprint of the decoder
-    // operands the binding bound, read off their stored geometries. read_vae_topology leaves it zero --
-    // only the binding can answer for the bytes of objects it has bound -- and bind_image_vae stamps the
-    // computed figure once the roles exist; check_vae_topology refuses a topology that never got the
-    // stamp, because an admission decision taken from a zero allowance would refuse nothing at all.
-    // It is the decoder's half of the resident inventory, and the ledger's vae_decoder_bytes field is the
-    // same function over the same references (image_weights.h: bound_decoder_device_bytes).
-    std::uint64_t weight_resident_bytes = 0;
-
-    friend bool operator==(const VaeTopology&, const VaeTopology&) = default;
-};
 
 } // namespace infernix::models::qwen_image
 
@@ -243,7 +191,7 @@ namespace infernix::models::qwen_image {
 //
 // VaeTopology::weight_resident_bytes is deliberately left zero: it is a calibration of this build, not
 // a declaration of the checkpoint's.
-[[nodiscard]] std::expected<VaeTopology, std::string> read_vae_topology(const nlohmann::json& config);
+[[nodiscard]] std::expected<infernix::image::VaeTopology, std::string> read_vae_topology(const nlohmann::json& config);
 
 } // namespace infernix::models::qwen_image
 #endif // INFERNIX_IMAGE_READS_ARTIFACT_CONSTANTS

@@ -17,9 +17,8 @@
 // THE PRODUCTION renderer, packer and forwarder against the genuine processor's own tensors, which is
 // only evidence if it drives the function the route drives.
 
+#include "infernix/image/family_facts.h"
 #include "infernix/image/job_types.h"
-#include "models/qwen_image/image_weights.h"
-#include "models/qwen_image/text_tower.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -84,7 +83,7 @@ struct VisionPatchGeometry {
 [[nodiscard]] std::vector<std::uint16_t> pack_vision_patches(const ReferenceVisionPlane& plane,
                                                               const VisionPatchGeometry& geometry);
 [[nodiscard]] std::vector<std::uint16_t> pack_vision_patches(const ReferenceVisionPlane& plane,
-                                                              const models::qwen_image::VisionDims& dims);
+                                                              const infernix::image::VisionDims& dims);
 
 // The processor's in-place expansion of the template's one <|image_pad|> per reference: pad #i
 // becomes tokens_per_image[i] copies, in template order. Throws when the ids do not carry exactly
@@ -102,10 +101,10 @@ make_tower_reference_prompt_renderer(const std::string& processor_dir);
 // The edit route's device halves, counterpart to make_tower_prompt_embeds_provider. Both lazy-bind
 // and share one tower, embedding table and vision bind with the t2i provider for the same artifact
 // path; both must run inside the interlude.
-[[nodiscard]] std::function<models::qwen_image::ConditionedVision(const ReferenceVisionPlane& plane)>
+[[nodiscard]] std::function<infernix::image::ConditionedVision(const ReferenceVisionPlane& plane)>
 make_tower_vision_rows_provider(const std::string& image_artifact_path);
 [[nodiscard]] std::function<ConditionedPromptEmbeds(const RenderedPrompt& rendered,
-                                                    const models::qwen_image::ConditionedVision& vision)>
+                                                    const infernix::image::ConditionedVision& vision)>
 make_tower_conditioned_embeds_provider(const std::string& image_artifact_path);
 
 // The text-to-image route's device half: an ALREADY RENDERED prompt (prepare rendered it on the host,

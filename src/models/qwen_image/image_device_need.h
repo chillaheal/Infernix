@@ -17,6 +17,7 @@
 // artifact cannot answer for -- the LLM restore during the interlude, the allocator's pool retention
 // -- is the ledger's one measured stamp, unmodeled_bytes, documented where it is set.
 
+#include "infernix/image/family_facts.h"
 #include "models/qwen_image/image_job.h"
 #include "models/qwen_image/image_weights.h"
 
@@ -155,7 +156,7 @@ enum class PeakClaimSite : unsigned char {
 // mlp_down at [hidden,intermediate]) then had its scale plane unaccounted -- (4*d + 2*mlp + d) rows, two
 // bytes each, ~88 KiB per slot at the shipped shape, per slot. It is billed here because the device
 // allocates it, and it is the term the resident block account was under-priced by.
-[[nodiscard]] constexpr std::uint64_t image_block_bytes(const DiTDims& dims) noexcept {
+[[nodiscard]] constexpr std::uint64_t image_block_bytes(const infernix::image::DiTDims& dims) noexcept {
     const std::uint64_t d = dims.hidden, mlp = dims.intermediate;
     const std::uint64_t codes  = 4ULL * d * d + 3ULL * mlp * d;
     const std::uint64_t scales = (4ULL * d + 2ULL * mlp + d) * kImageElementBytes; // one per FP8 row
@@ -184,7 +185,7 @@ enum class PeakClaimSite : unsigned char {
 // rows * 2, not its stored size and not its element count: the same expression object_device_bytes gives
 // (image_device_util.h:495-500) and the same one the fixture restates independently
 // (tests/models/qwen_image/vae_topology_fixture.h, expected_dit_max_top_level_object_bytes).
-[[nodiscard]] constexpr std::uint64_t dit_top_level_max_object_bytes(const DiTDims& dims) noexcept {
+[[nodiscard]] constexpr std::uint64_t dit_top_level_max_object_bytes(const infernix::image::DiTDims& dims) noexcept {
     const std::uint64_t d    = dims.hidden;
     const std::uint64_t cin  = dims.image_in;
     const std::uint64_t cout = dims.image_out;
@@ -287,20 +288,6 @@ inline constexpr std::uint32_t kVaeEncoderQuantRows   = 128;  // [mean | logvar]
 // VaeStage::planes (how many full [C,H,W] planes the route holds live at a stage), is documented where
 // it is set: it is a measurement of image_pipeline.cu's att()/dup_up()/dresnet(), not a claim of the
 // checkpoint's.
-
-// The bound ViT's shape, as far as the ledger needs it: enough to derive the streamed block's roles
-// and the eleven live planes of vision_tower.cu rather than hardcode a number. All zero (or hidden
-// zero) means no vision lane -- the certified text-to-image route -- and the vision term is then
-// exactly zero, byte for byte.
-struct VisionLaneDims {
-    std::uint32_t hidden      = 0; // ViT hidden width (1152 in the shipped config)
-    std::uint32_t intermediate = 0; // the ViT MLP's inner width
-    std::uint32_t head_dim    = 0;
-    std::uint32_t patch       = 0; // patch size in pixels (16)
-    std::uint32_t temporal    = 0; // frames per patch (2)
-    std::uint32_t merge       = 0; // spatial_merge_size (2): merge*merge patches make one merged row
-    std::uint32_t out_hidden  = 0; // the merger's output width == the text tower's hidden
-};
 
 // The worst legal reference plane the ViT can ever be fed -- DERIVED here rather than asserted, because
 // it is the number the ledger below BILLS the lane at (image_device_need() multiplies vision_peak by it)
@@ -452,7 +439,7 @@ inline void require_patches_within_vision_ledger(std::uint64_t patches_count) {
 // reserves nothing for weights that then occupy the device.
 struct ImageDeviceNeedRequest {
     ImageGeometry geometry;             // the target image's snapped geometry
-    DiTDims       dims;                 // the bound DiT's dimensions
+    infernix::image::DiTDims       dims;                 // the bound DiT's dimensions
     std::uint32_t text_tokens     = 0;  // kept prompt rows, the <|image_pad|> rows included
     std::uint32_t negative_tokens = 0;  // negative-prompt rows (0 without true CFG), same form
     std::uint32_t ref_tokens      = 0;  // reference-image latent tokens ahead of the target
@@ -462,7 +449,7 @@ struct ImageDeviceNeedRequest {
     // sequence is therefore non-pad text + ref + target: passing the VLM length together with
     // ref_tokens would count those rows twice (for a portrait reference, ~1014 rows too many).
     std::uint32_t   vision_tokens = 0;
-    VisionLaneDims  vision;             // zero == no vision lane, and the vision term is then zero
+    infernix::image::VisionLaneDims  vision;             // zero == no vision lane, and the vision term is then zero
     // The edit route only, and the pair that says what the ViT lane is CHARGED for. The tower runs the
     // references one at a time into the same live set (src/models/qwen_image/vision_tower.cu sizes every
     // plane from the caller's count), so the lane costs the WIDEST of the planes this job will hand it --
@@ -482,7 +469,7 @@ struct ImageDeviceNeedRequest {
     // reference, so the caller cannot hand in a copy that drifted from the bound one, and it has no
     // default: every construction site must say which artifact's topology it is pricing, and a job whose
     // binding never ran cannot be admitted at all.
-    const VaeTopology& vae;
+    const infernix::image::VaeTopology& vae;
     // The resident inventory the SAME artifact's binding reported (ResidentLedger above): the bytes the
     // lane keeps on the device for the whole job, per bound object. A reference with no default, on the
     // precedent of `vae` directly above and for the same reason: the caller cannot hand in a copy that
@@ -496,7 +483,7 @@ struct ImageDeviceNeedRequest {
     // a named lvalue, so no request in the tree refers to a ledger that died with the expression that made
     // it. Together with `vae` these are the artifact's two answers an admission may reserve against; a job
     // whose binding never ran has neither, and cannot build one.
-    const ResidentLedger& resident;
+    const infernix::image::ResidentLedger& resident;
 };
 
 struct ImageDeviceNeed {
@@ -895,13 +882,13 @@ struct ImageDeviceNeed {
     // high-water at 2016 (12295 MiB, image_device_bytes_peak()) sits under the max() figure's vae term
     // alone (13395), and the corrected channels_out figure keeps the total above the measured peak plus
     // the 512 MiB reservation floor on every certified row (min clearance 1217 MiB at 2048).
-    const auto stage_bytes = [](const VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
+    const auto stage_bytes = [](const infernix::image::VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
         return static_cast<std::uint64_t>(stage.planes) * stage.channels_out * sh * sw * kImageElementBytes;
     };
     // One plane of the same stage: the stage's `planes` buffers are allocated one at a time, so this is
     // the single largest allocation the stage makes, and the widest one on the whole route at a big
     // canvas (the deployed 2304 MiB at 2048 is the {288-channel} stage's plane at the full canvas).
-    const auto stage_plane_bytes = [](const VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
+    const auto stage_plane_bytes = [](const infernix::image::VaeStage& stage, std::uint64_t sh, std::uint64_t sw) {
         return static_cast<std::uint64_t>(stage.channels_out) * sh * sw * kImageElementBytes;
     };
     need.vae_peak = stage_bytes(req.vae.mid_stage, hl, wl);

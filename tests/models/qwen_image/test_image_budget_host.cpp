@@ -110,14 +110,14 @@ int main() {
     // The production geometry, the production topology and the production resident inventory. The
     // request's references must outlive image_device_need(), so both are bound to names, as every host
     // suite in this lane does.
-    const qi::VaeTopology topo = [] {
+    const infernix::image::VaeTopology topo = [] {
         try {
             return tq::qwen_image_2_1_topology();
         } catch (const std::exception& error) {
             std::printf("  topology FAIL (%s)\n", error.what());
             std::printf("IMAGE_BUDGET_HOST_TEST: FAIL\n");
             std::fflush(stdout);
-            return qi::VaeTopology{};
+            return infernix::image::VaeTopology{};
         }
     }();
     if (topo.up_stages.empty()) {
@@ -125,7 +125,7 @@ int main() {
         std::fflush(stdout);
         return 1;
     }
-    qi::DiTDims dims{};
+    infernix::image::DiTDims dims{};
     dims.layers = 32;
     dims.heads = 32;
     dims.head_dim = 128;
@@ -135,7 +135,7 @@ int main() {
     dims.image_out = static_cast<std::uint32_t>(CIN);
     dims.context_in = static_cast<std::uint32_t>(D);
     dims.eps = 1e-6F;
-    const qi::ResidentLedger ledger = tq::shipped_resident_ledger(dims, topo);
+    const infernix::image::ResidentLedger ledger = tq::shipped_resident_ledger(dims, topo);
 
     // Representative joint sequences, each realized as a REAL canvas plus the prompt rows that fill it
     // to the joint length: the T=72 oracle probe (a 128x128 canvas, 8 text rows), a 256x256 draw with
@@ -159,7 +159,7 @@ int main() {
         const qi::ImageGeometry g = qi::ImageGeometry::derive(r.h_px, r.w_px);
         const std::uint64_t S = static_cast<std::uint64_t>(g.tokens) + r.text;
         const qi::ImageDeviceNeedRequest req{g, dims, r.text, 0, 0, qi::kImageResidentBlocks,
-                                             0, qi::VisionLaneDims{}, 0, 0, topo, ledger};
+                                             0, infernix::image::VisionLaneDims{}, 0, 0, topo, ledger};
         const qi::ImageDeviceNeed need = qi::image_device_need(req);
 
         // (A) NEVER UNDER-PRICE, TERM BY TERM: the ledger's dit_activations against this file's model of
@@ -222,7 +222,7 @@ int main() {
     const std::uint64_t all_blocks = 32ULL * one_slot;
     const qi::ImageGeometry g4096 = qi::ImageGeometry::derive(1024, 1024);
     const qi::ImageDeviceNeedRequest req4096{g4096, dims, 0, 0, 0, qi::kImageResidentBlocks,
-                                             0, qi::VisionLaneDims{}, 0, 0, topo, ledger};
+                                             0, infernix::image::VisionLaneDims{}, 0, 0, topo, ledger};
     const qi::ImageDeviceNeed need4096 = qi::image_device_need(req4096);
     const std::uint64_t prod_step_4096 =
         need4096.dit_activations + need4096.rope_and_tables +

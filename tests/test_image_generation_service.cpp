@@ -195,10 +195,10 @@ using RendererSeam          = std::function<RenderedPrompt(const std::string&)>;
 using ReferenceRendererSeam = std::function<RenderedPrompt(const std::string&,
                                                            const std::vector<std::uint64_t>&)>;
 using EmbedsSeam            = std::function<std::vector<std::uint16_t>(const RenderedPrompt&)>;
-using DimsSeam              = std::function<infernix::models::qwen_image::DiTDims()>;
-using VisionSeam            = std::function<infernix::models::qwen_image::VisionLaneDims()>;
-using TopologySeam          = std::function<infernix::models::qwen_image::VaeTopology()>;
-using LedgerSeam            = std::function<infernix::models::qwen_image::ResidentLedger()>;
+using DimsSeam              = std::function<infernix::image::DiTDims()>;
+using VisionSeam            = std::function<infernix::image::VisionLaneDims()>;
+using TopologySeam          = std::function<infernix::image::VaeTopology()>;
+using LedgerSeam            = std::function<infernix::image::ResidentLedger()>;
 using ExecutorSeam          = std::function<FinishedPicture(const PreparedJob&)>;
 
 // The whole of the family's device step, for the few cases that are about the PROGRESS HANDLE the service
@@ -227,7 +227,7 @@ EmbedsSeam fixed_provider() {
 // The dimensions the need is built from: the shipped Qwen-Image recipe's numbers, without an artifact.
 DimsSeam fixed_dims() {
     return [] {
-        infernix::models::qwen_image::DiTDims dims;
+        infernix::image::DiTDims dims;
         dims.layers       = 32;
         dims.heads        = 32;
         dims.head_dim     = 128;
@@ -242,7 +242,7 @@ DimsSeam fixed_dims() {
 // The ViT lane's shape for the ledger's vision term -- the shipped vision_config, without an artifact.
 VisionSeam fixed_vision() {
     return [] {
-        infernix::models::qwen_image::VisionLaneDims v;
+        infernix::image::VisionLaneDims v;
         v.hidden       = 1152;
         v.intermediate = 4304;
         v.head_dim     = 72;
@@ -270,7 +270,7 @@ VisionSeam fixed_vision() {
 // a job as unconfigured -- which is itself a case below, the one at the unconfigured service.
 TopologySeam fixed_vae_topology() {
     return [] {
-        static const infernix::models::qwen_image::VaeTopology topology =
+        static const infernix::image::VaeTopology topology =
             infernix::tests::qwen_image::qwen_image_2_1_topology();
         return topology;
     };
@@ -291,8 +291,8 @@ TopologySeam fixed_vae_topology() {
 // shape, which is what production builds, is one of the seams of the case after those.
 LedgerSeam fixed_resident_ledger() {
     return [] {
-        static const infernix::models::qwen_image::ResidentLedger ledger = [] {
-            const infernix::models::qwen_image::DiTDims dims = fixed_dims()();
+        static const infernix::image::ResidentLedger ledger = [] {
+            const infernix::image::DiTDims dims = fixed_dims()();
             return infernix::tests::qwen_image::shipped_resident_ledger(
                 dims, infernix::tests::qwen_image::qwen_image_2_1_topology());
         }();
@@ -512,7 +512,7 @@ int main() {
         fake_family::reset();
         fake_family::state().seams.vision = nullptr;
         fake_family::state().seams.reference_renderer = nullptr;
-        fake_family::state().seams.resident_ledger = [] { return infernix::models::qwen_image::ResidentLedger{}; };
+        fake_family::state().seams.resident_ledger = [] { return infernix::image::ResidentLedger{}; };
         ImageGenerationService service(make_deps(std::make_unique<FakeRunner>(), store, {}));
         check(service.is_configured(),
               "a service whose resident provider answers zero is configured: is_configured() is a query");
@@ -556,22 +556,22 @@ int main() {
             LedgerSeam   ledger   = fixed_resident_ledger();
             switch (seam.which) {
                 case Seam::Decoder:
-                    topology = [&artifact_prose] -> qi::VaeTopology {
+                    topology = [&artifact_prose] -> infernix::image::VaeTopology {
                         throw std::runtime_error(artifact_prose);
                     };
                     break;
                 case Seam::DiT:
-                    dims = [&artifact_prose] -> qi::DiTDims {
+                    dims = [&artifact_prose] -> infernix::image::DiTDims {
                         throw std::runtime_error(artifact_prose);
                     };
                     break;
                 case Seam::Vision:
-                    vision = [&artifact_prose] -> qi::VisionLaneDims {
+                    vision = [&artifact_prose] -> infernix::image::VisionLaneDims {
                         throw std::runtime_error(artifact_prose);
                     };
                     break;
                 case Seam::ResidentLedger:
-                    ledger = [&artifact_prose] -> qi::ResidentLedger {
+                    ledger = [&artifact_prose] -> infernix::image::ResidentLedger {
                         throw std::runtime_error(artifact_prose);
                     };
                     break;
@@ -2596,8 +2596,8 @@ int main() {
         // tests/test_image_device_need.cpp -- this is the second reading, not a copy of the first).
         const auto peak_at = [](std::uint32_t w, std::uint32_t h) {
             namespace qi = infernix::models::qwen_image;
-            const qi::DiTDims dims = fixed_dims()();
-            const qi::VaeTopology vae = infernix::tests::qwen_image::qwen_image_2_1_topology();
+            const infernix::image::DiTDims dims = fixed_dims()();
+            const infernix::image::VaeTopology vae = infernix::tests::qwen_image::qwen_image_2_1_topology();
             const qi::ImageGeometry geom = qi::ImageGeometry::derive(h, w);
             const std::uint64_t d = dims.hidden, mlp = dims.intermediate, cin = dims.image_in;
             // The certified row of this file's renderer: 8 ids, 4 drop rows -> 4 kept prompt rows, no
@@ -2642,7 +2642,7 @@ int main() {
             // three are single allocations the reservation has to clear -- on a small canvas they ARE the peak.
             // Restated from the independent accounts, as every other take() above is: the fixture's closed form
             // for the top-level operand, the ledger's own figures for a slot and for the decode operand table.
-            const qi::ResidentLedger resident =
+            const infernix::image::ResidentLedger resident =
                 infernix::tests::qwen_image::shipped_resident_ledger(dims, vae);
             // The ledger's closed form and this suite's independent one are checked together, so the arm this
             // file restates and the arm admission books cannot be two lists that drifted apart.

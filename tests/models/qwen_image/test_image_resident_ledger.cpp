@@ -109,7 +109,7 @@ int main() {
         const TextTowerWeights tower = bind_text_encoder(binder);
         (void)std::move(binder).finish();
 
-        const ResidentLedger ledger = compute_resident_ledger(reader, dit, vae, tower);
+        const infernix::image::ResidentLedger ledger = compute_resident_ledger(reader, dit, vae, tower);
 
         std::cout << "resident ledger for " << path.string() << ":\n";
         report("dit_top_level_bytes", ledger.dit_top_level_bytes);
@@ -133,7 +133,7 @@ int main() {
         // (b) The eight resident top-level uploads plus d_tnorm, priced from the dims by the closed form
         // the pipeline's allocation sites imply (image_pipeline.cu:1004-1011, image_pipeline.cu:846-847). This is the
         // independent account: it walks the shapes, not the bound references.
-        const DiTDims& d = dit.dims;
+        const infernix::image::DiTDims& d = dit.dims;
         const std::uint64_t want_top =
             bf16_bytes(d.hidden, d.image_in) +                       // img_in
             fp8_bytes(d.hidden, d.context_in) +                      // txt_in_in

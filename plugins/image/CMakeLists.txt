@@ -6,9 +6,12 @@
 # case in that switch: there is no registry, no discovery, and no name read at run time.
 #
 # The includes are PUBLIC because the serving code and the suites that link this library include
-# infernix/image/family.h, whose value types name the model layer's own records (the DiT shape, the
-# decoder topology, the resident inventory) so that a job's price and its device work read one
-# artifact. The family's own headers stay private to this directory.
+# infernix/image/family.h, whose value types (the DiT shape, the decoder topology, the resident
+# inventory) are the seam's own records in include/infernix/image/family_facts.h, namespace
+# infernix::image, so that a job's price and its device work read one artifact. The model layer
+# includes that header, never the reverse: the include area may not include models, so the records
+# live on the seam side and the model layer aliases them. The family's own headers stay private to
+# this directory.
 add_library(infernix_image_plugin STATIC
   families/qwen_image_2_1.cpp
   families/qwen_image_2_1_tower.cpp

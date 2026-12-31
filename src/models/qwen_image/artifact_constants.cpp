@@ -705,7 +705,7 @@ std::expected<DitRopeAxes, std::string> read_dit_rope_axes(const nlohmann::json&
     return out;
 }
 
-std::expected<VaeTopology, std::string> read_vae_topology(const nlohmann::json& config) {
+std::expected<infernix::image::VaeTopology, std::string> read_vae_topology(const nlohmann::json& config) {
     if (!config.is_object()) {
         return std::unexpected(std::string(kVaeDocument) +
                                "is not a JSON object, so the decoder topology cannot be read from the artifact");
@@ -861,14 +861,14 @@ std::expected<VaeTopology, std::string> read_vae_topology(const nlohmann::json& 
     // at or above kVaeLargestPlausibleValue (2^20) -- a single declaration, never a product -- and every
     // width in `widths` was bounded to kLargestStorableChannels just above, by the same argument the
     // product needs and a single bounded value does not.
-    VaeTopology out;
+    infernix::image::VaeTopology out;
     out.latent_channels   = static_cast<std::uint32_t>(latent_channels);
     out.spatial_downscale = static_cast<std::uint32_t>(scale_factor_spatial);
-    out.mid_stage = VaeStage{static_cast<std::uint32_t>(widths.front()),
+    out.mid_stage = infernix::image::VaeStage{static_cast<std::uint32_t>(widths.front()),
                              static_cast<std::uint32_t>(widths.front()), kVaeMidStagePlanes, false};
     for (std::size_t b = 0; b < kVaeUpBlocks; ++b) {
         const std::int64_t channels_in = (b == 0) ? widths.front() : widths[b - 1];
-        out.up_stages.push_back(VaeStage{static_cast<std::uint32_t>(channels_in),
+        out.up_stages.push_back(infernix::image::VaeStage{static_cast<std::uint32_t>(channels_in),
                                          static_cast<std::uint32_t>(widths[b]), kVaeUpStagePlanes,
                                          /*doubles_side=*/b + 1 < kVaeUpBlocks});
     }

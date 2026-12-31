@@ -165,7 +165,7 @@ public:
     // (the service) has already yielded VRAM by the time this runs. Vision binds on first use so a
     // text-only artifact -- one without the vision/* names -- can never break the certified t2i
     // route: it never gets here.
-    qi::ConditionedVision run_vision(const ReferenceVisionPlane& plane) {
+    infernix::image::ConditionedVision run_vision(const ReferenceVisionPlane& plane) {
         std::lock_guard lock(mutex_);
         ensure_locked();
         if (vision_.dims.depth == 0) {
@@ -177,7 +177,7 @@ public:
         const qi::VisionItemGeometry grid{1U, plane.height_px / vision_.dims.patch,
                                           plane.width_px / vision_.dims.patch};
         qi::VisionTowerOutput rows = qi::run_vision_tower(*reader_, vision_, patches, grid);
-        qi::ConditionedVision out;
+        infernix::image::ConditionedVision out;
         out.merger_rows    = std::move(rows.merger_rows);
         out.deepstack_rows = std::move(rows.deepstack_rows);
         // The same grid the ViT just consumed travels with the rows: the text tower's M-RoPE places
@@ -191,7 +191,7 @@ public:
 
     // The rendered prompt + the merger rows -> the DiT conditioning and the mask of the kept rows
     // that carry the picture. The tower entry is the same one the device-qualified M4 gate runs.
-    ConditionedPromptEmbeds run_conditioned(const RenderedPrompt& rendered, const qi::ConditionedVision& vision) {
+    ConditionedPromptEmbeds run_conditioned(const RenderedPrompt& rendered, const infernix::image::ConditionedVision& vision) {
         std::lock_guard lock(mutex_);
         ensure_locked();
         const qi::ConditionedTextTowerOutput out = qi::run_conditioned_text_tower(
@@ -344,7 +344,7 @@ std::vector<std::uint16_t> pack_vision_patches(const ReferenceVisionPlane& plane
 }
 
 std::vector<std::uint16_t> pack_vision_patches(const ReferenceVisionPlane& plane,
-                                               const models::qwen_image::VisionDims& dims) {
+                                               const infernix::image::VisionDims& dims) {
     if (dims.patch_width != 3U * dims.temporal * dims.patch * dims.patch) {
         throw std::runtime_error("vision pack: the artifact's patch_width is not 3*temporal*patch*patch");
     }
@@ -450,17 +450,17 @@ make_tower_prompt_embeds_provider(const std::string& image_artifact_path) {
     return [state](const RenderedPrompt& rendered) { return (*state)(rendered); };
 }
 
-std::function<models::qwen_image::ConditionedVision(const ReferenceVisionPlane& plane)>
+std::function<infernix::image::ConditionedVision(const ReferenceVisionPlane& plane)>
 make_tower_vision_rows_provider(const std::string& image_artifact_path) {
     auto state = shared_tower(image_artifact_path);
     return [state](const ReferenceVisionPlane& plane) { return state->run_vision(plane); };
 }
 
 std::function<ConditionedPromptEmbeds(const RenderedPrompt& rendered,
-                                      const models::qwen_image::ConditionedVision& vision)>
+                                      const infernix::image::ConditionedVision& vision)>
 make_tower_conditioned_embeds_provider(const std::string& image_artifact_path) {
     auto state = shared_tower(image_artifact_path);
-    return [state](const RenderedPrompt& rendered, const models::qwen_image::ConditionedVision& vision) {
+    return [state](const RenderedPrompt& rendered, const infernix::image::ConditionedVision& vision) {
         return state->run_conditioned(rendered, vision);
     };
 }

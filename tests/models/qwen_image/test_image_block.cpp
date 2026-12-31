@@ -381,7 +381,7 @@ int main() {
         // two BF16 head norms. The shapes come from the REFERENCE checkpoint's own arrays, so this is a
         // cross-check of the ledger's block term against the weights it prices, not a mirror of itself.
         {
-            qi::DiTDims dims{};
+            infernix::image::DiTDims dims{};
             dims.layers = 32;
             dims.heads = static_cast<std::uint32_t>(heads);
             dims.head_dim = static_cast<std::uint32_t>(head_dim);

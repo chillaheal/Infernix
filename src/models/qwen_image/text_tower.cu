@@ -410,7 +410,7 @@ std::vector<std::uint16_t> run_text_tower(artifact::Reader& reader, const TextTo
 ConditionedTextTowerOutput
 run_conditioned_text_tower(artifact::Reader& reader, const TextTowerWeights& tower,
                            const std::vector<std::byte>& embed_table, const std::vector<int>& token_ids,
-                           std::size_t drop_rows, const ConditionedVision& vision,
+                           std::size_t drop_rows, const infernix::image::ConditionedVision& vision,
                            std::vector<std::vector<std::uint16_t>>* layer_snapshots) {
     // The M4 test asks for the layers the adds land on (one per add) to separate a feed defect from
     // tower drift. It now also asks for EVERY layer, which is the same mechanism -- tower_forward fills

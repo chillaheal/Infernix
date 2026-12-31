@@ -54,10 +54,10 @@ struct Seams {
     // The tower forward's answer: the conditioning rows the device step would run.
     std::function<std::vector<std::uint16_t>(const RenderedPrompt&)> embeds;
     // The artifact's four host-side answers, exactly as the providers handed them.
-    std::function<qi::DiTDims()> dims;
-    std::function<qi::VisionLaneDims()> vision;
-    std::function<qi::VaeTopology()> vae_topology;
-    std::function<qi::ResidentLedger()> resident_ledger;
+    std::function<infernix::image::DiTDims()> dims;
+    std::function<infernix::image::VisionLaneDims()> vision;
+    std::function<infernix::image::VaeTopology()> vae_topology;
+    std::function<infernix::image::ResidentLedger()> resident_ledger;
     // The device work. Throwing stands for a failed draw, and the C++ type names which of the three
     // answers it is, the way the production executor's throws did: std::invalid_argument is an Op
     // rejecting the geometry it was handed, artifact::ArtifactError an unbindable weight, anything else
@@ -153,9 +153,9 @@ default_prepare(const PreparedJobRequest& request) {
         state().record.last_refusal = seams.refuse_prepare->message;
         return std::unexpected(*seams.refuse_prepare);
     }
-    const qi::DiTDims         dit    = seams.dims();
-    const qi::VaeTopology     vae    = seams.vae_topology();
-    const qi::ResidentLedger  ledger = seams.resident_ledger();
+    const infernix::image::DiTDims         dit    = seams.dims();
+    const infernix::image::VaeTopology     vae    = seams.vae_topology();
+    const infernix::image::ResidentLedger  ledger = seams.resident_ledger();
 
     // The two seams an edit needs and a text-to-image request never touches: no vision lane and no
     // processor directory is the family's own unreadable-artifact answer, which is the documented 503 the
@@ -175,7 +175,7 @@ default_prepare(const PreparedJobRequest& request) {
     // the lane's own buffers are billed for nothing -- a lane that runs no tower holds no live set.
     // Passing the real shape for a text-to-image job bills a lane that never runs: the sum grows by the
     // lane's whole live set and the walk's knife-edge cases start walking.
-    qi::VisionLaneDims vision;
+    infernix::image::VisionLaneDims vision;
     const std::uint32_t patch = seams.vision ? seams.vision().patch : 1U;
     const std::uint32_t merge = seams.vision ? seams.vision().merge : 1U;
     std::vector<std::uint64_t> tokens_per_image;

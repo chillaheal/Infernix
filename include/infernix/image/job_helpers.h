@@ -7,81 +7,63 @@
 // starts answering a picture that is a fraction off the other one, so there is one copy, here, and each
 // caller is a thin call over it. Header-only (everything inline), and C++20-visible: it names no
 // std::expected, so the serving library compiles it at its own standard.
+//
+// What is HERE is the family-neutral half: the arithmetic, the order and the byte mapping, over the
+// image layer's own types. What names a model family's type is not -- deriving the pipeline's progress
+// view from a job record, and encoding one plane with the family's own VAE -- lives with that family
+// (plugins/image/families/qwen_image_job_helpers.h), because the include area may not include models
+// (docs/maintainer/engine-architecture.md, "Source layering") and the serving route, which compiles this
+// header, reaches a model through the public Engine and never through a header. The family's half calls
+// the functions below, so the halves stay one path.
 
 #include "infernix/image/job_types.h"
-#include "models/qwen_image/image_pipeline.h"
-
-#include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace infernix::image {
 
-namespace qi = infernix::models::qwen_image;
-
-// The pipeline's units (steps + VAE) mapped onto the job's 0-100, and the opening of its stall window. The
-// job's last unit is the picture on disk, which the caller claims after the job returns. A null progress
-// (a caller without a stored job) is the plain route, and serve/http_transport.h's ticker measures nothing
-// before arm() -- serve/image_job_progress.h says why.
-//
-// Templated on the progress state, because the route's job store and the family's seam each own their
-// record of a running job (serve/image_job_progress.h and infernix/image/job_types.h): both expose advance
-// and arm, and the ONE thing that must not have two copies is the units-to-percent mapping and the point
-// where the stall window opens.
-template <typename Progress>
-struct ImageJobProgressAdapterFor final : qi::ImageJobProgressView {
-    explicit ImageJobProgressAdapterFor(Progress* state) : state_(state) {}
-    [[nodiscard]] bool step(std::size_t units_done, std::size_t units_total) override {
-        return state_->advance(static_cast<int>(units_done * 100 / units_total));
-    }
-    // Opens this job's stall window as the DiT loop begins.
-    void arm() override { state_->arm(); }
-    Progress* state_;
-};
-
-// The family's spelling: the image layer's own progress record.
-using ImageJobProgressAdapter = ImageJobProgressAdapterFor<ImageJobProgress>;
-
-// One host-prepared reference plane, encoded with the SAME VAE the job decodes with, appended to the
-// constant reference block of the joint sequence: `inputs.ref_latents` grows by its tokens and
-// `inputs.ref_grids` gains its latent grid. The caller drives the loop over its own reference list, in the
-// order the client sent them, which is the order the ti2i template numbered them and the order
-// build_joint_layout scatters them into the sequence -- three lists that must agree, so they are driven by
-// that one loop and this one encoder. Every device allocation is inside encode_reference_image and freed
-// before it returns, success or throw alike.
-inline void append_reference_block(artifact::Reader& reader, const qi::VaeWeights& vae,
-                                   const std::vector<float>& pixels,
-                                   std::uint32_t height_px, std::uint32_t width_px,
-                                   const std::vector<float>& latents_mean,
-                                   const std::vector<float>& latents_std,
-                                   qi::ImageJobInputs& inputs, cudaStream_t stream) {
-    qi::ReferenceEncodeInputs encode_in;
-    encode_in.pixels       = pixels;
-    encode_in.latents_mean = latents_mean;
-    encode_in.latents_std  = latents_std;
-    encode_in.height_px    = height_px;
-    encode_in.width_px     = width_px;
-    const qi::EncodedReference encoded =
-        qi::encode_reference_image(reader, vae, encode_in, stream);
-    inputs.ref_latents.insert(inputs.ref_latents.end(), encoded.latents.begin(),
-                              encoded.latents.end());
-    inputs.ref_grids.emplace_back(encoded.height_lat, encoded.width_lat);
+// The pipeline's units (steps + VAE) mapped onto the job's 0-100. The job's last unit is the picture on
+// disk, which the caller claims after the job returns. The family's adapter names the units and the route's
+// job store receives the percent, so the ONE mapping is here: a route that mapped the units its own way
+// answers with a percent the watchdog's stall window was not opened on.
+[[nodiscard]] inline int image_job_percent(std::size_t units_done, std::size_t units_total) {
+    return static_cast<int>(units_done * 100 / units_total);
 }
 
-// The same, for a family job's reference list: one call per plane, in request order.
-inline void append_reference_blocks(artifact::Reader& reader, const qi::VaeWeights& vae,
-                                    const std::vector<PreparedReference>& references,
-                                    const std::vector<float>& latents_mean,
-                                    const std::vector<float>& latents_std,
-                                    qi::ImageJobInputs& inputs, cudaStream_t stream) {
+// One completed unit claimed on the image layer's own progress record (infernix/image/job_progress.h): the
+// percent above, stamped with the record's own clock. The route's job store and the family's seam each own
+// their record of a running job (serve/image_job_progress.h and infernix/image/job_types.h), both expose
+// advance and arm, and the point where the stall window opens is the record's. A null progress (a caller
+// without a stored job) is the plain route, and serve/http_transport.h's ticker measures nothing before
+// arm() -- serve/image_job_progress.h says why.
+inline bool advance_image_job_progress(ImageJobProgress& state, std::size_t units_done,
+                                       std::size_t units_total) {
+    return state.advance(image_job_percent(units_done, units_total));
+}
+
+// One host-prepared reference plane per call, encoded with the SAME VAE the job decodes with, appended to
+// the constant reference block of the joint sequence: `ref_latents` grows by the plane's tokens and
+// `ref_grids` gains its latent grid. The caller drives the loop over its own reference list, in the order
+// the client sent them, which is the order the ti2i template numbered them and the order
+// build_joint_layout scatters them into the sequence -- three lists that must agree, so they are driven by
+// this one loop. `encode` is the family's own (the VAE is the family's): it turns one PreparedReference
+// into the latents and the latent grid that enter the sequence, and every device allocation is inside it
+// and freed before it returns, success or throw alike.
+template <typename Encode>
+inline void append_reference_image_planes(const std::vector<PreparedReference>& references,
+                                          Encode&& encode,
+                                          std::vector<std::uint16_t>& ref_latents,
+                                          std::vector<std::pair<std::uint32_t, std::uint32_t>>& ref_grids) {
     for (const PreparedReference& reference : references) {
-        append_reference_block(reader, vae, reference.vae.pixels, reference.vae.height_px,
-                               reference.vae.width_px, latents_mean, latents_std, inputs, stream);
+        const auto encoded = encode(reference);
+        ref_latents.insert(ref_latents.end(), encoded.latents.begin(), encoded.latents.end());
+        ref_grids.emplace_back(encoded.height_lat, encoded.width_lat);
     }
 }
 

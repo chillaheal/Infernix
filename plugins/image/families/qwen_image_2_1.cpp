@@ -2,9 +2,11 @@
 // The constants are copied from the values the route shipped with (src/serve/openai_images.h) and from what
 // the checkpoint's own VAE config declares (z_dim, scale_factor_spatial); the steps call the model layer's
 // own functions, so the geometry a job is priced on and the geometry it runs on are one reading of one
-// artifact. The family owns no picture-producing code: the reference encode, the progress mapping and the
-// RGBA mapping are the shared inline helpers in infernix/image/job_helpers.h, which the serving route
-// compiles too, and the seed's latents, the schedule and the conditioned tower's pad masks are handed in by
+// artifact. The family's picture-producing code is the half that names a model type: the derivation of the
+// pipeline's progress view and the VAE encode of one reference plane, in families/qwen_image_job_helpers.h.
+// The progress mapping, the reference loop and the RGBA mapping are the shared inline helpers in
+// infernix/image/job_helpers.h, which the serving route compiles too, and the seed's latents, the schedule
+// and the conditioned tower's pad masks are handed in by
 // the serving layer, which owns the tower and the media. What is here is the family's own judgement: what a
 // request may ask for, what the canvas snaps to, what each lane's joint sequence costs, and the price.
 
@@ -13,6 +15,7 @@
 #include "artifact/binder.h"
 #include "artifact/reader.h"
 #include "artifact/schema.h" // ArtifactError: what a weight that will not bind throws
+#include "families/qwen_image_job_helpers.h"
 #include "infernix/image/family.h"
 #include "infernix/image/job_helpers.h"
 #include "infernix/image/text_tower.h"
@@ -134,7 +137,7 @@ static_assert(kLatentGridPx != 0u,
     {
         artifact::Reader reader(artifact_path);
         artifact::Binder binder(reader);
-        const qi::VisionDims v = qi::bind_image_vision(binder).dims;
+        const infernix::image::VisionDims v = qi::bind_image_vision(binder).dims;
         (void)std::move(binder).finish();
         facts.vision.hidden       = v.hidden;
         facts.vision.intermediate = v.intermediate;
@@ -281,7 +284,7 @@ prepare_qwen_image_2_1_from_facts(const PreparedJobRequest& request,
             return std::unexpected(PreparedJobFailure{
                 PrepareRefusal::Unpriceable,
                 "qwen-image-2-1: the image job cannot be sized: the resident inventory is empty "
-                "(every ResidentLedger field is 0), so the binding never reported what it binds and "
+                "(every infernix::image::ResidentLedger field is 0), so the binding never reported what it binds and "
                 "leaves on the device, and an admission that reserves nothing for the job's weights "
                 "would admit a job that OOMs on them"});
         }
@@ -617,10 +620,10 @@ public:
             // already describes the WHOLE picture set -- merger_rows is [total pad rows, hidden] and the
             // grids are in pad order -- so N references are N runs appended, which is what the reference
             // family hands the tower when it is given a list.
-            qi::ConditionedVision vision;
+            infernix::image::ConditionedVision vision;
             bool first_reference = true;
             for (const PreparedReference& reference : job.request.referenced_planes()) {
-                qi::ConditionedVision one = vision_rows_(reference.vision);
+                infernix::image::ConditionedVision one = vision_rows_(reference.vision);
                 if (first_reference) {
                     // The first answer IS the aggregate. Assigning the levels and then appending them
                     // again leaves every deepstack level at twice the pad rows while merger_rows stays
@@ -732,8 +735,8 @@ private:
     // of the same artifact, and the two agreeing is what the length check below proves.
     qi::VaeDenorm denorm_;
     std::function<std::vector<std::uint16_t>(const RenderedPrompt&)> tower_;
-    std::function<qi::ConditionedVision(const ReferenceVisionPlane&)> vision_rows_;
-    std::function<ConditionedPromptEmbeds(const RenderedPrompt&, const qi::ConditionedVision&)>
+    std::function<infernix::image::ConditionedVision(const ReferenceVisionPlane&)> vision_rows_;
+    std::function<ConditionedPromptEmbeds(const RenderedPrompt&, const infernix::image::ConditionedVision&)>
         conditioned_;
     std::vector<ScheduleCache> schedules_;
 };

@@ -186,7 +186,7 @@ void gate_boundary(const std::string& stage_dir, const std::string& ref_dir, con
     std::cout << " OK\n";
 }
 
-std::vector<Boundary> boundaries(const VisionDims& dims, std::size_t patches, std::size_t merged) {
+std::vector<Boundary> boundaries(const infernix::image::VisionDims& dims, std::size_t patches, std::size_t merged) {
     std::vector<Boundary> items;
     items.push_back({"prelude", "prelude", patches, dims.hidden, false});
     // Q/K on both sides of the rotation: the rotation is the one boundary in the tower whose reference

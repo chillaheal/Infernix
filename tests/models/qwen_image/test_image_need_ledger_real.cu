@@ -165,7 +165,7 @@ int main() {
         // on the card for the job's lifetime, per bound object. With the retired 3072 MiB constant gone, a
         // prediction that declared no inventory would reserve nothing for weights that then occupy the
         // device, and the measured peak would outrun it by exactly the resident term.
-        const ResidentLedger resident_ledger = compute_resident_ledger(reader, dit, vae, tower);
+        const infernix::image::ResidentLedger resident_ledger = compute_resident_ledger(reader, dit, vae, tower);
 
         // THE TWO WEIGHT-OBJECT SITES ARE SPELLABLE, which is what makes a handover of a weight object
         // assertable HERE at all (the review's Important 2, the pair the peak's arm list did not read). Every
@@ -195,8 +195,8 @@ int main() {
                     "witness a weight handover (last_peak_claim) and not read it as no site at all");
         }
 
-        const auto lane_of = [](const VisionDims& v) {
-            VisionLaneDims out;
+        const auto lane_of = [](const infernix::image::VisionDims& v) {
+            infernix::image::VisionLaneDims out;
             out.hidden       = v.hidden;
             out.intermediate = v.intermediate;
             out.head_dim     = v.head_dim;
@@ -856,7 +856,7 @@ int main() {
                     const std::vector<std::byte> embed_table = dequantize_embed_table(reader, tower);
                     std::vector<int> ids(static_cast<std::size_t>(kScopePads),
                                          static_cast<int>(kImagePadTokenId));
-                    ConditionedVision cond;
+                    infernix::image::ConditionedVision cond;
                     cond.merger_rows    = vit_out.merger_rows;
                     cond.deepstack_rows = vit_out.deepstack_rows;
                     cond.grids          = {{1, 64, 64}}; // the pre-merge patch grid, in patch units
@@ -997,7 +997,7 @@ int main() {
         const std::uint64_t resident_slack = resident_ledger.vae_encoder_bytes;
         std::cout << "transition C: the encode's lazy upload, restated from the operand table "
                   << encoder_operand_bytes << " bytes, the ledger bills " << resident_slack
-                  << " bytes in ResidentLedger::vae_encoder_bytes (" << resident_slack / mib
+                  << " bytes in infernix::image::ResidentLedger::vae_encoder_bytes (" << resident_slack / mib
                   << " MiB), the binder's derivation " << vae_encoder_resident_bytes() << " bytes\n";
         if (encoder_operand_bytes != resident_slack) {
             std::cout << "FAIL: the encode's resident upload is " << resident_slack

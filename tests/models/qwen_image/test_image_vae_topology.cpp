@@ -80,8 +80,8 @@ std::string shapes(const artifact::Shape& expected, const artifact::Shape& actua
 // the same number its report line prints). Nothing here is invented: the same DiT dimensions, the same
 // snapped 768x768 canvas, the same 32 kept prompt rows, the same two resident DiT block slots, and the
 // zeroed edit route. If any of it moves, the certified text-to-image admission regressed.
-qi::DiTDims certified_dims() {
-    qi::DiTDims d;
+infernix::image::DiTDims certified_dims() {
+    infernix::image::DiTDims d;
     d.layers       = 32;
     d.heads        = 32;
     d.head_dim     = 128;
@@ -155,8 +155,8 @@ constexpr std::uint64_t kCertifiedShippedTotal = 5201476992ULL; // the ledger su
 // makes and returns through -- whoever asks for the price keeps the inventory alive for as long as the
 // request it prices. price_certified below is the one caller that does both at once, which is why the
 // suite's rows do not have to spell the builder out each time.
-qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology,
-                                       const qi::ResidentLedger& resident) {
+qi::ImageDeviceNeedRequest request_with(const infernix::image::VaeTopology& topology,
+                                       const infernix::image::ResidentLedger& resident) {
     return qi::ImageDeviceNeedRequest{
         .geometry        = qi::ImageGeometry::derive(768, 768),
         .dims            = certified_dims(),
@@ -182,20 +182,20 @@ qi::ImageDeviceNeedRequest request_with(const qi::VaeTopology& topology,
 // inventory that topology implies. The ledger is a local of THIS scope, so the request inside the call
 // refers to an object that lives as long as the call: a row cannot hand a request a ledger that dies with
 // the expression that built it, which is the lifetime a reference member forces you to think about.
-[[nodiscard]] qi::ImageDeviceNeed price_certified(const qi::VaeTopology& topology) {
-    const qi::ResidentLedger resident = qt::shipped_resident_ledger(certified_dims(), topology);
+[[nodiscard]] qi::ImageDeviceNeed price_certified(const infernix::image::VaeTopology& topology) {
+    const infernix::image::ResidentLedger resident = qt::shipped_resident_ledger(certified_dims(), topology);
     return qi::image_device_need(request_with(topology, resident));
 }
 
 // ---- the shipped family's certified geometry, row by row ----
 
-void expect_shipped(const qi::VaeTopology& t, const std::string& who) {
+void expect_shipped(const infernix::image::VaeTopology& t, const std::string& who) {
     check(t.latent_channels == 64, who + ": latent_channels is the artifact's z_dim (64)");
     check(t.spatial_downscale == 16, who + ": spatial_downscale is the artifact's scale_factor_spatial (16)");
     check(t.mid_stage.channels_in == 1152 && t.mid_stage.channels_out == 1152 && t.mid_stage.planes == 5 &&
               !t.mid_stage.doubles_side,
           who + ": the mid stage is the certified {1152, 1152, 5, false}");
-    const qi::VaeStage certified_up[5] = {
+    const infernix::image::VaeStage certified_up[5] = {
         {1152, 1152, 3, true}, {1152, 1152, 3, true}, {1152, 576, 3, true},
         {576, 288, 3, true},   {288, 144, 3, false},
     };
@@ -337,7 +337,7 @@ StoredPlan bind_the_stored_rows(const std::vector<Row>& rows) {
 // One gate run, both representations handed over together: the plan and the directory its references'
 // bindings point into. The pair is built by one call so no site can price a plan against a directory
 // that was not made from it.
-std::expected<void, std::string> check_the_stored_rows(const qi::VaeTopology& topology,
+std::expected<void, std::string> check_the_stored_rows(const infernix::image::VaeTopology& topology,
                                                        const std::vector<Row>& rows) {
     const StoredPlan plan = bind_the_stored_rows(rows);
     return qi::check_vae_topology(topology, plan.weights, plan.directory);
@@ -513,7 +513,7 @@ void gate_reader() {
 // ---- the ledger follows the topology ----
 
 void gate_ledger() {
-    const qi::VaeTopology shipped = qt::qwen_image_2_1_topology();
+    const infernix::image::VaeTopology shipped = qt::qwen_image_2_1_topology();
     expect_shipped(shipped, "the shipped artifact document");
 
     const auto shipped_need = price_certified(shipped);
@@ -536,10 +536,10 @@ void gate_ledger() {
     // four up blocks instead of this build's five, which is the plan's own block, kept verbatim. If the
     // ledger still read a header array this row could not move, and the seam would not be real: it walks
     // the vector it is handed, so a different chain is a different number by construction.
-    qi::VaeTopology foreign;
+    infernix::image::VaeTopology foreign;
     foreign.latent_channels   = 24;
     foreign.spatial_downscale = 16;
-    foreign.mid_stage         = qi::VaeStage{1536, 1536, 5, false};
+    foreign.mid_stage         = infernix::image::VaeStage{1536, 1536, 5, false};
     foreign.up_stages         = {{1536, 1536, 3, true}, {1536, 768, 3, true},
                                  {768, 384, 3, true}, {384, 192, 3, false}};
     foreign.final_channels    = 192 + 4;
@@ -580,10 +580,10 @@ void gate_ledger() {
     // five-block scheme this build runs, at a 1.5x wider base (216 instead of 144, so 1728/1728/864/432/
     // 216 -- the same dim_mult [1, 2, 4, 8, 8] shape the shipped artifact declares). A heavier decoder
     // must raise the reservation, and it does: its {864, 432} block at the full 768^2 side is 1458 MiB.
-    qi::VaeTopology heavier;
+    infernix::image::VaeTopology heavier;
     heavier.latent_channels   = 24;
     heavier.spatial_downscale = 16;
-    heavier.mid_stage         = qi::VaeStage{1728, 1728, 5, false};
+    heavier.mid_stage         = infernix::image::VaeStage{1728, 1728, 5, false};
     heavier.up_stages         = {{1728, 1728, 3, true}, {1728, 1728, 3, true}, {1728, 864, 3, true},
                                  {864, 432, 3, true}, {432, 216, 3, false}};
     heavier.final_channels    = 216 + 4;
@@ -624,7 +624,7 @@ void gate_ledger() {
     // Every term the ledger charges for the decoder comes out of the topology it was handed, one field at
     // a time: the final conv_out's width is the last term's multiplicand, and a stage that does not
     // double takes its side down with it.
-    qi::VaeTopology wide_final = shipped;
+    infernix::image::VaeTopology wide_final = shipped;
     wide_final.final_channels = shipped.final_channels + 100000U;
     const auto wide_final_need = price_certified(wide_final);
     check(wide_final_need.vae_peak ==
@@ -632,7 +632,7 @@ void gate_ledger() {
               wide_final_need.vae_peak > shipped_need.vae_peak,
           "the final conv's planes follow the topology too: widening conv_out past the widest stage makes "
           "it the high-water, at its own channel count on the full pixel canvas");
-    qi::VaeTopology one_doubling = shipped;
+    infernix::image::VaeTopology one_doubling = shipped;
     one_doubling.up_stages[3].doubles_side = false; // the third upsampler is switched off
     const auto one_doubling_need = price_certified(one_doubling);
     check(one_doubling_need.vae_peak == 3ULL * 576ULL * 384ULL * 384ULL * 2ULL &&
@@ -645,7 +645,7 @@ void gate_ledger() {
 // ---- check_vae_topology: the topology against the bound weight's actual shape ----
 
 void gate_bound_shapes() {
-    const qi::VaeTopology shipped = qt::qwen_image_2_1_topology();
+    const infernix::image::VaeTopology shipped = qt::qwen_image_2_1_topology();
 
     // The artifact's stored rows agree with the topology derived from the same artifact's config.
     const auto accepted = check_the_stored_rows(shipped, shipped_decoder_rows());
@@ -766,10 +766,10 @@ void gate_bound_shapes() {
     // post_quant_conv, which the shipped artifact stores as [64, 64, 1, 1] and a 24-channel latent needs
     // as [24, 24, 1, 1] -- the refusal has to say which role, what it found and what it wanted.
     {
-        qi::VaeTopology foreign;
+        infernix::image::VaeTopology foreign;
         foreign.latent_channels       = 24;
         foreign.spatial_downscale     = 16;
-        foreign.mid_stage             = qi::VaeStage{1728, 1728, 5, false};
+        foreign.mid_stage             = infernix::image::VaeStage{1728, 1728, 5, false};
         foreign.up_stages             = {{1728, 1728, 3, true}, {1728, 1728, 3, true}, {1728, 864, 3, true},
                                          {864, 432, 3, true}, {432, 216, 3, false}};
         foreign.final_channels        = 216 + 4;
@@ -788,10 +788,10 @@ void gate_bound_shapes() {
     // chain runs exactly kQwenImageVaeUpBlocks up blocks, so a shorter decoder has resnets and resamplers
     // this build never calls and weights it cannot name.
     {
-        qi::VaeTopology four_blocks;
+        infernix::image::VaeTopology four_blocks;
         four_blocks.latent_channels       = 24;
         four_blocks.spatial_downscale     = 16;
-        four_blocks.mid_stage             = qi::VaeStage{1536, 1536, 5, false};
+        four_blocks.mid_stage             = infernix::image::VaeStage{1536, 1536, 5, false};
         four_blocks.up_stages             = {{1536, 1536, 3, true}, {1536, 768, 3, true},
                                              {768, 384, 3, true}, {384, 192, 3, false}};
         four_blocks.final_channels        = 192 + 4;
@@ -807,12 +807,12 @@ void gate_bound_shapes() {
     // An unread or unset topology cannot be admitted: the ledger would be charging for a decoder nobody
     // bound.
     {
-        const auto refused = check_the_stored_rows(qi::VaeTopology{}, shipped_decoder_rows());
+        const auto refused = check_the_stored_rows(infernix::image::VaeTopology{}, shipped_decoder_rows());
         check_detail(!refused.has_value(), "an unset topology is refused",
                      refused.has_value() ? "the checker ACCEPTED an unset topology" : refused.error());
     }
     {
-        qi::VaeTopology unstamped = shipped;
+        infernix::image::VaeTopology unstamped = shipped;
         unstamped.weight_resident_bytes = 0;
         const auto refused = check_the_stored_rows(unstamped, shipped_decoder_rows());
         check_detail(!refused.has_value() &&
@@ -821,7 +821,7 @@ void gate_bound_shapes() {
                      refused.has_value() ? "the checker ACCEPTED an unstamped calibration" : refused.error());
     }
     {
-        qi::VaeTopology wrong_floor = shipped;
+        infernix::image::VaeTopology wrong_floor = shipped;
         wrong_floor.denorm_elements = 32;
         const auto refused = check_the_stored_rows(wrong_floor, shipped_decoder_rows());
         check_detail(!refused.has_value(), "a denormalization width that disagrees with the latent width is refused",
@@ -885,10 +885,10 @@ void gate_real_artifact() {
     // (bound_decoder_device_bytes, image_weights.cpp) -- and this is the container-free twin of it, from
     // the operand table the topology describes. The artifact-backed resident-ledger suite is what pins the
     // two accounts together, so stamping here cannot certify a decoder the binder would price differently.
-    qi::VaeTopology live_stamped = *live;
+    infernix::image::VaeTopology live_stamped = *live;
     live_stamped.weight_resident_bytes = qi::vae_decoder_resident_bytes(live_stamped);
     expect_shipped(live_stamped, "the live artifact");
-    const qi::VaeTopology committed = qt::qwen_image_2_1_topology();
+    const infernix::image::VaeTopology committed = qt::qwen_image_2_1_topology();
     check(live->latent_channels == committed.latent_channels &&
               live->spatial_downscale == committed.spatial_downscale &&
               live->mid_stage.channels_in == committed.mid_stage.channels_in &&

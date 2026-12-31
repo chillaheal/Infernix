@@ -146,7 +146,7 @@ SchedulerConstants read_scheduler_constants(Binder& binder) {
 // refusal names the key and prints what the artifact declared, with this naming the artifact the operator
 // passed. An artifact packed before the converter carried the document has none and is refused: the
 // alternative is decoding through a chain the weights were not trained under.
-VaeTopology read_vae_component_topology(Binder& binder) {
+infernix::image::VaeTopology read_vae_component_topology(Binder& binder) {
     const std::string artifact_name = binder.reader().file_path(0).string();
     const Directory& directory      = binder.reader().directory();
     if (directory.components.find("vae") == directory.components.end()) {
@@ -200,7 +200,7 @@ std::string shape_text(const Shape& shape) {
 // that meets the refusal -- which is where the documented "an unstamped topology is refused" guarantee
 // lives (image_weights.h), and test_image_vae_topology.cpp is what pins it there.
 [[nodiscard]] std::expected<std::vector<VaeDecoderOperand>, std::string>
-vae_decoder_operand_shapes(const VaeTopology& topology) {
+vae_decoder_operand_shapes(const infernix::image::VaeTopology& topology) {
     // NEVER READ, in each of the artifact-owned fields: a topology nobody read would otherwise bind an
     // all-zero decoder, which is the vacuous pass this plan exists to remove. The fields are named and
     // printed as they stand, so a refusal says which declaration is missing rather than asserting a cause
@@ -233,7 +233,7 @@ vae_decoder_operand_shapes(const VaeTopology& topology) {
                                std::to_string(kQwenImageVaeUpBlocks));
     }
     for (std::size_t b = 0; b < topology.up_stages.size(); ++b) {
-        const VaeStage& stage = topology.up_stages[b];
+        const infernix::image::VaeStage& stage = topology.up_stages[b];
         const std::string at  = "its up block " + std::to_string(b);
         if (stage.channels_in == 0 || stage.channels_out == 0) {
             return std::unexpected("the VAE topology's " + at + " carries " +
@@ -299,7 +299,7 @@ vae_decoder_operand_shapes(const VaeTopology& topology) {
     out.push_back({attn + "norm.gamma", {mid_channels, 1, 1}});
 
     for (std::size_t b = 0; b < topology.up_stages.size(); ++b) {
-        const VaeStage& stage = topology.up_stages[b];
+        const infernix::image::VaeStage& stage = topology.up_stages[b];
         const std::uint64_t cin  = stage.channels_in;
         const std::uint64_t cout = stage.channels_out;
         const std::string p      = "vae/decoder.up_blocks." + std::to_string(b) + ".";
@@ -334,7 +334,7 @@ vae_decoder_operand_shapes(const VaeTopology& topology) {
 // read and never bound, and it belongs to this entry point (check_vae_topology calls it, and
 // test_image_vae_topology.cpp pins it) -- not to the walk that produces the stamp, which runs first.
 [[nodiscard]] std::expected<std::vector<VaeDecoderOperand>, std::string>
-vae_decoder_operands(const VaeTopology& topology) {
+vae_decoder_operands(const infernix::image::VaeTopology& topology) {
     auto operands = vae_decoder_operand_shapes(topology);
     if (!operands.has_value()) { return operands; }
     // The one field that is NOT the artifact's declaration is checked on its own terms: a topology that
@@ -353,7 +353,7 @@ vae_decoder_operands(const VaeTopology& topology) {
 
 } // namespace
 
-VaeDenorm read_vae_denorm(Binder& binder, const VaeTopology& topology) {
+VaeDenorm read_vae_denorm(Binder& binder, const infernix::image::VaeTopology& topology) {
     const std::string artifact_name = binder.reader().file_path(0).string();
     const Directory& directory      = binder.reader().directory();
     if (directory.components.find("vae") == directory.components.end()) {
@@ -732,7 +732,7 @@ std::vector<VaeEncoderOperand> vae_encoder_operands() {
 // bound_decoder_device_bytes, for a host guard that has the artifact's committed vae/config.json and no
 // container to open -- tests/models/qwen_image/vae_topology_fixture.h stamps a topology with it, and
 // test_image_resident_ledger.cpp fails the pair the moment the bound bytes stop equalling it.
-std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology) {
+std::uint64_t vae_decoder_resident_bytes(const infernix::image::VaeTopology& topology) {
     const auto operands = vae_decoder_operand_shapes(topology);
     if (!operands.has_value()) { throw ArtifactError(operands.error()); }
     std::uint64_t total = 0;
@@ -754,7 +754,7 @@ std::uint64_t vae_decoder_resident_bytes(const VaeTopology& topology) {
 // VaeGraph::d3 / dl in image_pipeline.cu), so during the decode the lane asks the driver for one buffer of
 // THIS size, and the reservation admission booked has to clear it. A peak priced over the activation planes
 // alone leaves that buffer unbilled by the peak and unobserved by the guard at the site.
-std::uint64_t vae_decoder_max_operand_bytes(const VaeTopology& topology) {
+std::uint64_t vae_decoder_max_operand_bytes(const infernix::image::VaeTopology& topology) {
     const auto operands = vae_decoder_operand_shapes(topology);
     if (!operands.has_value()) { throw ArtifactError(operands.error()); }
     std::uint64_t widest = 0;
@@ -865,13 +865,13 @@ std::uint64_t bound_decoder_device_bytes(const artifact::Reader& reader, const V
 
 } // namespace
 
-ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiTWeights& dit,
+infernix::image::ResidentLedger compute_resident_ledger(const artifact::Reader& reader, const DiTWeights& dit,
                                       const VaeWeights& vae, const TextTowerWeights& tower) {
     const auto bytes_of = [&reader](const ParameterReference& ref) {
         return resident_object_device_bytes(reader, ref);
     };
 
-    ResidentLedger out;
+    infernix::image::ResidentLedger out;
 
     // The eight top-level operands the loop keeps resident for the whole job (image_pipeline.cu:1004-1011)
     // plus d_tnorm, the txt_in_norm upload that precedes the loop (image_pipeline.cu:846-847).
@@ -1080,7 +1080,7 @@ VaeWeights bind_image_vae(Binder& binder) {
     return out;
 }
 
-std::expected<void, std::string> check_vae_topology(const VaeTopology& topology, const VaeWeights& weights,
+std::expected<void, std::string> check_vae_topology(const infernix::image::VaeTopology& topology, const VaeWeights& weights,
                                                    const Directory& stored) {
     // vae_decoder_operands is the single place the chain's shape rules live: it refuses a topology that
     // was never read, one whose stages disagree about their seams, and one that does not describe the

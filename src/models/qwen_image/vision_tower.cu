@@ -150,7 +150,7 @@ class StageSink {
 VisionTowerOutput run_vision_tower(artifact::Reader& reader, const VisionWeights& weights,
                                   const std::vector<std::uint16_t>& patches, VisionItemGeometry grid) {
     ImageStreamScope legacy_scope(nullptr); // every consumer of these rows runs on the default stream
-    const VisionDims& dims = weights.dims;
+    const infernix::image::VisionDims& dims = weights.dims;
     if (dims.hidden == 0 || dims.intermediate == 0 || dims.heads == 0 || dims.head_dim == 0 ||
         dims.patch_width == 0 || dims.merger_width == 0 || dims.out_hidden == 0 || dims.depth == 0 ||
         dims.merge == 0 || dims.position_grid_side == 0 || weights.blocks.size() != dims.depth ||

@@ -349,7 +349,7 @@ int main() {
             // handoff error into every tower gate, so "red at layer 0" could no longer mean "feed or
             // scatter wrong". The engine's own vision output is checked against the reference's rows
             // in that block, in M3's certified bands.
-            ConditionedVision conditioned;
+            infernix::image::ConditionedVision conditioned;
             conditioned.grids = grids;
             require(vision.deepstack.size() == 3,
                     "the bound vision tower does not have the three certified deepstack taps");
@@ -769,7 +769,7 @@ int main() {
             // A wrong layer index, or an add that silently never runs, only shows up as a delta against
             // the stock run: the band is the reference's own dtype error and a whole BF16 add is smaller
             // than it. Same ids, same merger rows, no deepstack rows -> must NOT be the stock result.
-            ConditionedVision ablated;
+            infernix::image::ConditionedVision ablated;
             ablated.merger_rows = conditioned.merger_rows;  // the SAME fed rows as the main run
             ablated.grids       = grids;
             const ConditionedTextTowerOutput without =
@@ -801,7 +801,7 @@ int main() {
             }
             require(text_only.size() + pads == S, "the text-only prompt is not the picture's rows removed");
             const ConditionedTextTowerOutput via_conditioned =
-                run_conditioned_text_tower(reader, tower, embed_table, text_only, drop_rows, ConditionedVision{});
+                run_conditioned_text_tower(reader, tower, embed_table, text_only, drop_rows, infernix::image::ConditionedVision{});
             const std::vector<std::uint16_t> via_tower =
                 run_text_tower(reader, tower, embed_table, text_only, drop_rows);
             require(via_conditioned.prompt_embeds == via_tower,
@@ -835,7 +835,7 @@ int main() {
 
         Reader counting(artifact_path);
         const VisionTowerOutput counted_rows = run_vision_tower(counting, vision, patch_bits, grid);
-        ConditionedVision counted;
+        infernix::image::ConditionedVision counted;
         counted.merger_rows    = counted_rows.merger_rows;
         counted.deepstack_rows = counted_rows.deepstack_rows;
         counted.grids          = {std::array<int, 3>{static_cast<int>(grid.temporal),

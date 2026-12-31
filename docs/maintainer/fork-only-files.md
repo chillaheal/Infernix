@@ -610,16 +610,27 @@ Filerna ar kopierade byte-identiska fran lanet, SHA-256 per fil nedan.
       ovriga referenser fran R: bench/image/image_stage_bench.cpp, docs/maintainer/image-integration-points.md, docs/maintainer/image-lane.copy-set.json, docs/superpowers/plans/2026-11-14-image-family-plugin.md, docs/superpowers/specs/2026-11-14-image-family-plugin-design.md
       storlek 13622 bytes, 221 rader, SHA-256 602210e49659a9ce
 
+    file: include/infernix/image/family_facts.h
+    category: ours-only
+    hunks: 1
+    anchors: DiTDims, VaeTopology, VisionLaneDims, ResidentLedger, VaeStage, VisionDims, ConditionedVision
+    does: header for family_facts.h; familj image_models. Seamens egna vardetyper (std-only), namespace infernix::image; de fyra models-headrarna (artifact_constants.h, image_weights.h, image_device_need.h, text_tower.h) inkluderar den och har sina definitioner borttagna
+      R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/family_facts.h (DiTDims=1 forekomster; VaeTopology=2 forekomster; VisionLaneDims=1 forekomster; ResidentLedger=1 forekomster; VaeStage=4 forekomster; VisionDims=1 forekomster; ConditionedVision=1 forekomster)
+      ankartier B (T-forekomster 0,0,0,0,0,0,0, R-spridning 1,2,1,1,4,1,1)
+      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
+      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, include/infernix/image/job_types.h, include/infernix/image/text_tower.h, src/models/qwen_image/artifact_constants.h, src/models/qwen_image/image_device_need.h, src/models/qwen_image/image_weights.h, src/models/qwen_image/text_tower.h
+      storlek 17476 bytes, 238 rader, SHA-256 04bfdf922c160597
+
     file: include/infernix/image/job_helpers.h
     category: ours-only
     hunks: 1
-    anchors: rgba_from_generated_channels, ImageJobProgressAdapterFor, append_reference_blocks, append_reference_block
-    does: header for job_helpers.h; familj image_models
-      R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/job_helpers.h (rgba_from_generated_channels=1 forekomster; ImageJobProgressAdapterFor=3 forekomster; append_reference_blocks=1 forekomster; append_reference_block=3 forekomster)
-      ankartier A (T-forekomster 0,0,0,0, R-spridning 8,1,2,2)
+    anchors: rgba_from_generated_channels, image_job_percent, advance_image_job_progress, append_reference_image_planes
+    does: header for job_helpers.h; familj image_models. Familjeneutral halv: enhet-till-procent och referensloopen over seamens egna records; qi-derivaten (ImageJobProgressAdapterFor, append_reference_block(s)) lever nu i plugins/image/families/qwen_image_job_helpers.h
+      R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/job_helpers.h (rgba_from_generated_channels=1 forekomster; image_job_percent=2 forekomster; advance_image_job_progress=1 forekomster; append_reference_image_planes=1 forekomster)
+      ankartier A/B (T-forekomster 0,0,0,0, R-spridning 1,2,1,1)
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, docs/research/2026-11-29-image-lane-open-defects.md, include/infernix/image/job_progress.h, plugins/image/families/qwen_image_2_1.cpp, src/models/qwen_image/image_device_need.h
-      storlek 6220 bytes, 113 rader, SHA-256 dbc5553f868cad1b
+      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, docs/research/2026-11-29-image-lane-open-defects.md, include/infernix/image/job_progress.h, plugins/image/families/qwen_image_2_1.cpp, plugins/image/families/qwen_image_job_helpers.h, src/models/qwen_image/image_device_need.h
+      storlek 5869 bytes, 95 rader, SHA-256 48c99d8f9545b09b
 
     file: include/infernix/image/job_progress.h
     category: ours-only
@@ -640,19 +651,19 @@ Filerna ar kopierade byte-identiska fran lanet, SHA-256 per fil nedan.
       R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/job_types.h (negative_prompt_image_pad_mask=2 forekomster; ReferenceVisionPlane=2 forekomster; FamilyArtifactFacts=1 forekomster; PreparedJobRequest=2 forekomster)
       ankartier A (T-forekomster 0,0,0,0, R-spridning 6,6,5,8)
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
-      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, include/infernix/image/family.h, include/infernix/image/job_helpers.h, include/infernix/image/job_progress.h, include/infernix/image/text_tower.h
-      storlek 10899 bytes, 197 rader, SHA-256 8122c501dacc346f
+      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, include/infernix/image/family.h, include/infernix/image/family_facts.h, include/infernix/image/job_helpers.h, include/infernix/image/job_progress.h, include/infernix/image/text_tower.h
+      storlek 11631 bytes, 208 rader, SHA-256 f4da64c3db672a3e
 
     file: include/infernix/image/text_tower.h
     category: ours-only
     hunks: 1
     anchors: text_tower, make_tower_conditioned_embeds_provider, ConditionedPromptEmbeds, VisionPatchGeometry
     does: header for text_tower.h; familj image_models
-      R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/text_tower.h (text_tower=2 forekomster; make_tower_conditioned_embeds_provider=1 forekomster; ConditionedPromptEmbeds=2 forekomster; VisionPatchGeometry=2 forekomster)
-      ankartier A (T-forekomster 0,0,0,0, R-spridning 53,4,3,3)
+      R: present, T: absent, F: absent; ankaret matt i git show R:include/infernix/image/text_tower.h (text_tower=1 forekomster; make_tower_conditioned_embeds_provider=1 forekomster; ConditionedPromptEmbeds=2 forekomster; VisionPatchGeometry=2 forekomster)
+      ankartier A (T-forekomster 0,0,0,0, R-spridning 1,4,3,3)
       referenser fran inkluderade targets: tests/models/qwen_image/tests.cmake
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, docs/maintainer/image-lane.copy-set.json, docs/research/2026-11-24-image-port-cheap-wins.md, docs/superpowers/plans/2026-10-21-image-memory-admission.md, docs/superpowers/specs/2026-10-31-image-edit-multi-reference-design.md
-      storlek 7662 bytes, 117 rader, SHA-256 8e95180d2c011c00
+      storlek 7607 bytes, 116 rader, SHA-256 eaf63dbe812264d4
 
     file: include/infernix/ops/attn_dit_joint.h
     category: ours-only
@@ -708,7 +719,7 @@ Filerna ar kopierade byte-identiska fran lanet, SHA-256 per fil nedan.
       referenser fran inkluderade targets: cmake/FindFFMPEG.cmake, cmake/GenerateBuildId.cmake, plugins/image/CMakeLists.txt, src/serve/image_lane.sources.cmake, tests/cmake/InfernixTests.cmake, tests/models/qwen_image/tests.cmake
       ovriga referenser fran R: bench/README.md, docs/maintainer/build-system.md, docs/maintainer/image-integration-points.md, docs/maintainer/image-lane.copy-set.json, docs/research/2026-11-14-image-plugin-grok-review-verified.md
       genererad CMake-metadata: ALL_BUILD.vcxproj, ZERO_CHECK.vcxproj, apps/infernix-certify.vcxproj, apps/infernix-launcher.vcxproj
-      storlek 3317 bytes, 41 rader, SHA-256 e7645b6f1be27b1d
+      storlek 3597 bytes, 44 rader, SHA-256 1b97385e0d8438c1
 
     file: plugins/image/families/qwen_image_2_1.cpp
     category: ours-only
@@ -732,6 +743,17 @@ Filerna ar kopierade byte-identiska fran lanet, SHA-256 per fil nedan.
       referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
       ovriga referenser fran R: docs/maintainer/image-integration-points.md, docs/maintainer/image-lane.copy-set.json, docs/superpowers/plans/2026-11-14-image-family-plugin.md, docs/superpowers/specs/2026-11-14-image-family-plugin-design.md, plugins/image/families/qwen_image_2_1.cpp
       storlek 906 bytes, 18 rader, SHA-256 8f6d70adb2460593
+
+    file: plugins/image/families/qwen_image_job_helpers.h
+    category: ours-only
+    hunks: 1
+    anchors: ImageJobProgressAdapterFor, append_reference_blocks, append_reference_block
+    does: header for qwen_image_job_helpers.h; familj image_models. Familjens halv av job-hjalparna: qi-derivaten av seamens familjeneutrala job_helpers.h (progress-vyn fran ett jobbposter, encoding av ett plan med familjens VAE); inkluderar models ar tillatet har, inte i include/
+      R: present, T: absent, F: absent; ankaret matt i git show R:plugins/image/families/qwen_image_job_helpers.h (ImageJobProgressAdapterFor=3 forekomster; append_reference_blocks=1 forekomster; append_reference_block=2 forekomster)
+      ankartier A/B (T-forekomster 0,0,0, R-spridning 3,1,2)
+      referenser fran inkluderade targets: inga i CMake (96 CMake-filer i R sokta pa filnamn och sokvag)
+      ovriga referenser fran R: docs/maintainer/image-lane.copy-set.json, plugins/image/families/qwen_image_2_1.cpp
+      storlek 4910 bytes, 95 rader, SHA-256 77b67877a3345a01
 
     file: plugins/image/serve/chat_image_tool.h
     category: ours-only
@@ -5185,7 +5207,7 @@ stalda.
     required target: infernix_serve
     does: kontrakt harnlett fran R, ej fran manifest 3:s rader
       image-lane: jobbtyper, pipeline, HTTP-route, startup, referensbild, PE, familjetorn
-      deklaration for ImageJob: include/infernix/image/job_helpers.h (5 forekomster matta i git show R:include/infernix/image/job_helpers.h)
+      deklaration for ImageJob: include/infernix/image/job_helpers.h (1 forekomster matta i git show R:include/infernix/image/job_helpers.h) - efter 2026-12-31-spliten bar job_helpers.h endast ImageJob som substring i seamens familjeneutrala progress-funktion (ImageJobProgress); de qi:: derivaten (ImageJobProgressAdapterFor, ImageJobInputs) som bar substringen flyttade till plugins/image/families/qwen_image_job_helpers.h; ImageJob-recorden sjalv lever i src/models/qwen_image/image_job.h
       definition for ImageJob: src/serve/image_job_store.cpp (46 forekomster matta i git show R:src/serve/image_job_store.cpp)
       integration for ImageJob: src/serve/image_job_store.cpp (46 forekomster matta i git show R:src/serve/image_job_store.cpp)
       deklaration for image_pipeline: include/infernix/image/job_types.h (1 forekomster matta i git show R:include/infernix/image/job_types.h) - R namner token endast i en kommentarrad, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
@@ -5202,7 +5224,7 @@ stalda.
       definition for ImageLane: src/serve/image_startup.cpp (7 forekomster matta i git show 3945b5437:src/serve/image_startup.cpp)
       flytt 2026-12-29, bas windows-2026.12.29: paret apps/serve/main.cpp::image_startup ar borta hos oss (0 forekomster i git grep -c --fixed-strings image_startup 3945b5437 -- apps/serve/main.cpp, grinden namner det CONTRACT_ANCHOR_TARGET och, som registrerat par, SEAMS_MANIFEST_DEFECT). Startet av lane bor i src/serve/image_startup.cpp bakom det typade anropet start_image_lane, som de tre nya paren ovan namner; main.cpp nar lane bara genom den callen, vilket ar manifest 1:s seam-rad for apps/serve/main.cpp och inte detta kontraktets ankare. Det gamla parets text star kvar for punkt (e) skull
       integration for image_startup: src/serve/http_server.h (2 forekomster matta i git show R:src/serve/http_server.h) - R namner token endast i kommentarrader, 0 kodrader: inget kodbevis for porten, grinden namner paret som CONTRACT_ANCHOR_COMMENT_ONLY
-      deklaration for reference_image: include/infernix/image/job_helpers.h (2 forekomster matta i git show R:include/infernix/image/job_helpers.h)
+      deklaration for reference_image: include/infernix/image/job_helpers.h (1 forekomster matta i git show R:include/infernix/image/job_helpers.h) - efter spliten bar job_helpers.h endast reference_image som substring i den familjeneutrala referensloopen (append_reference_image_planes); de qi:: kopierade append_reference_block(s) flyttade till plugins/image/families/qwen_image_job_helpers.h
       definition for reference_image: src/models/qwen_image/image_device_need.h (12 forekomster matta i git show R:src/models/qwen_image/image_device_need.h)
       integration for reference_image: src/serve/reference_image.h (2 forekomster matta i git show R:src/serve/reference_image.h)
       deklaration for prompt_enhancer: include/infernix/image/family.h (1 forekomster matta i git show R:include/infernix/image/family.h)
