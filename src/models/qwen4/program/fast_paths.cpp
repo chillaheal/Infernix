@@ -1001,7 +1001,8 @@ bool fast_path_applies(FastPath path, const FastPathConfiguration& configuration
     case FastPath::AttentionA4Residual:
     case FastPath::HeadA4Residual3:
     case FastPath::ReplyMlpA4Residual:
-    case FastPath::ReplyMlpBf16: return false; // Muse Glimmer 1.5's
+    case FastPath::ReplyMlpBf16:
+    case FastPath::PromptHeaders: return false; // Muse Glimmer 1.5's
     // The Program runs it where the experts are resident. MTP's cells follow decoding's columns, and a gated adapter's head
     // terms are the decode graphs' alone. With a loop adapter a prompt's call may run the loop's core once (--loop-prompt-split), which a reply must not.
     case FastPath::BlockCopies:
@@ -1010,7 +1011,8 @@ bool fast_path_applies(FastPath path, const FastPathConfiguration& configuration
                options.kv_cache != KvCacheStorage::Bf16Packed && !options.dynamic_lora();
     case FastPath::Q8DualInt8Input: return false; // Qwen3.6-35B-A3B only (the Qwen3.5 family's input projections)
     case FastPath::Bf16PromptMma:
-    case FastPath::Mxfp4Bf16Prompt: return false; // Mistral 5 only
+    case FastPath::Mxfp4Bf16Prompt:
+    case FastPath::Mxfp4Bf16ShortPrompt: return false; // Mistral 5 only
     // Qwen3.5's dense causal attention only (Flash-Next attends through QSA).
     case FastPath::Bf16PromptSplit: return false;
     // Every Flash-Next artifact's BF16 router (512 experts plus the shared expert's score).

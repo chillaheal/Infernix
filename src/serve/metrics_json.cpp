@@ -1,5 +1,6 @@
 #include "serve/metrics_json.h"
 
+#include "core/content_hash.h"
 #include "product/kv_window_options.h"
 #include "product/logits_options.h"
 #include "product/speculative_options.h"
@@ -8,18 +9,15 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <utility>
 #include <chrono>
-#include <cmath>
 
 namespace infernix::serve {
 namespace {
 
 using Json = nlohmann::json;
-
-Json number_or_null(bool valid, double value) {
-    return valid && std::isfinite(value) ? Json(value) : Json(nullptr);
-}
 
 double milliseconds(double seconds) noexcept { return seconds * 1000.0; }
 
@@ -400,18 +398,79 @@ MetricsJsonRequest make_metrics_json_failure(std::uint64_t id, const RequestLogC
 
 bool publish_throughput_rates(RequestHistory& history, const ThroughputReport& report) {
     if (report.interval_seconds > 0.0) {
-        history.set_rates(static_cast<double>(report.committed_decode_tokens) / report.interval_seconds,
-                          static_cast<double>(report.computed_prefill_tokens) / report.interval_seconds);
+        const auto tokens = static_cast<double>(report.committed_decode_tokens);
+        ThroughputRates rates{.decode  = tokens / report.interval_seconds,
+                              .prefill = static_cast<double>(report.computed_prefill_tokens) / report.interval_seconds};
+        const std::uint64_t rounds_ns = report.current.execution.decode.total_ns - report.previous.execution.decode.total_ns;
+        if (report.committed_decode_tokens != 0 && rounds_ns != 0) { rates.decode_only = tokens / (static_cast<double>(rounds_ns) * 1e-9); }
+        history.set_rates(rates);
     }
     return report_has_activity(report);
 }
 
-std::string serving_settings_json(const ServeOptions& o, std::span<const ServingFile> files) {
+// A file as `<name>;size=<bytes>;mtime=<file clock count>`, what can be read of it.
+std::string file_identity(const std::filesystem::path& path) {
+    if (path.empty()) { return {}; }
+    std::string out = path.filename().string();
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    if (!error) { out += ";size=" + std::to_string(size); }
+    const auto time = std::filesystem::last_write_time(path, error);
+    if (!error) { out += ";mtime=" + std::to_string(time.time_since_epoch().count()); }
+    return out;
+}
+
+namespace {
+
+// The server accepts either a directory or the weights file. Fingerprint the same two inputs in both cases.
+// If the files disappeared after load, withhold the settings so evaluation cannot resume on an unknown binding.
+std::optional<std::string> adapter_identity(std::filesystem::path weights, bool loop) {
+    if (weights.empty()) { return std::string{}; }
+    std::error_code error;
+    if (std::filesystem::is_directory(weights, error)) {
+        if (loop) {
+            std::filesystem::path selected;
+            for (std::filesystem::directory_iterator it(weights, error), end; !error && it != end; it.increment(error)) {
+                const auto& path = it->path();
+                if (path.extension() != ".safetensors" || !path.filename().string().starts_with("ckpt_")) { continue; }
+                if (!it->is_regular_file(error)) {
+                    if (error) { return std::nullopt; }
+                    continue;
+                }
+                if (!selected.empty()) { return std::nullopt; }
+                selected = path;
+            }
+            weights = std::move(selected);
+        } else {
+            weights /= "adapter_model.safetensors";
+        }
+    }
+    if (error || !std::filesystem::is_regular_file(weights, error)) { return std::nullopt; }
+    auto config = weights;
+    if (loop) { config.replace_extension(".json"); }
+    else { config.replace_filename("adapter_config.json"); }
+    std::ifstream stream(config, std::ios::binary);
+    if (!stream) { return std::nullopt; }
+    const std::string bytes{std::istreambuf_iterator<char>(stream), {}};
+    if (stream.bad() || bytes.empty()) { return std::nullopt; }
+    return file_identity(weights) + "|" + file_identity(config) + ";hash=" +
+           std::to_string(content_hash(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size()));
+}
+
+} // namespace
+
+std::string serving_settings_json(const ServeOptions& o) {
     const SamplingOverrides& sampling = o.sampling_overrides;
-    Json loaded                       = Json::object();
-    for (const ServingFile& file : files) { loaded[file.option] = text_or_null(file.identity); }
+    const auto lora = adapter_identity(o.lora_path, false);
+    const auto dynamic = adapter_identity(o.dynamic_lora_path, false);
+    const auto loop = adapter_identity(o.loop_adapter_path, true);
+    if (!lora || !dynamic || !loop) { return {}; }
+    Json loaded{{"chat_template", text_or_null(file_identity(o.chat_template_path))},
+                {"ngram_volume", text_or_null(file_identity(o.ngram_volume_path))},
+                {"lora", text_or_null(*lora)}, {"dynamic_lora", text_or_null(*dynamic)},
+                {"loop_adapter", text_or_null(*loop)}, {"ablate", text_or_null(file_identity(o.ablate_sidecar_path))}};
     return Json{
-        {"version", 1},
+        {"version", 2},
         {"enable_thinking", value_or_null(o.enable_thinking)},
         {"reasoning_effort", o.reasoning_effort ? Json(infernix::reasoning_effort_name(*o.reasoning_effort))
                                                 : Json(nullptr)},
@@ -563,9 +622,10 @@ std::string render_metrics_json(const MetricsJsonSnapshot& s) {
               {"device_memory_recoveries", s.stats.device_memory_recoveries},
               {"workspace_overflow_recoveries", s.stats.workspace_overflow_recoveries},
               {"prompt_tokens", nullptr},
-              {"tok_s", number_or_null(s.rates_valid, s.decode_tokens_per_second)},
-              {"tok_s_mean", number_or_null(s.rates_valid, s.decode_tokens_per_second)},
-              {"prefill_tok_s_mean", number_or_null(s.rates_valid, s.prefill_tokens_per_second)},
+              {"tok_s", s.rates ? Json(s.rates->decode) : Json(nullptr)},
+              {"tok_s_mean", s.rates ? Json(s.rates->decode) : Json(nullptr)},
+              {"decode_tok_s", s.rates ? value_or_null(s.rates->decode_only) : Json(nullptr)},
+              {"prefill_tok_s_mean", s.rates ? Json(s.rates->prefill) : Json(nullptr)},
               {"start_time", s.start_time_unix},
               {"instance_id", s.instance_id},
               {"active", std::move(active)}}},
@@ -747,13 +807,10 @@ void RequestHistory::failure(const RequestLogContext& context, bool cancelled) {
     while (rows_.size() > kMetricsRequestLimit) { rows_.pop_front(); }
 }
 
-void RequestHistory::set_rates(double decode_tokens_per_second,
-                               double prefill_tokens_per_second) {
-    if (!(decode_tokens_per_second >= 0.0) || !(prefill_tokens_per_second >= 0.0)) { return; }
+void RequestHistory::set_rates(const ThroughputRates& rates) {
+    if (!(rates.decode >= 0.0) || !(rates.prefill >= 0.0)) { return; }
     std::lock_guard lock(mutex_);
-    decode_rate_  = decode_tokens_per_second;
-    prefill_rate_ = prefill_tokens_per_second;
-    rates_valid_  = true;
+    rates_ = rates;
 }
 
 std::vector<MetricsJsonRequest> RequestHistory::rows() const {
@@ -761,11 +818,9 @@ std::vector<MetricsJsonRequest> RequestHistory::rows() const {
     return {rows_.begin(), rows_.end()};
 }
 
-bool RequestHistory::rates(double& decode, double& prefill) const {
+std::optional<ThroughputRates> RequestHistory::rates() const {
     std::lock_guard lock(mutex_);
-    decode  = decode_rate_;
-    prefill = prefill_rate_;
-    return rates_valid_;
+    return rates_;
 }
 
 void LiveRequests::begin(std::uint64_t id, LiveRequestIdentity identity, std::uint32_t prompt_tokens,

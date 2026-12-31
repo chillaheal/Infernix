@@ -2,6 +2,7 @@
 #include "core/plan_exceeded.h"
 
 #include "infernix/ops/sampling.h"
+#include "infernix/ops/rows.h"
 #include "infernix/ops/cast.h"
 #include "infernix/ops/certified_head.h"
 #include "infernix/ops/argmax.h"
@@ -61,7 +62,12 @@ SparseMqaCall Program::page_call(std::span<const SequenceHandle> rows, int shift
     int bound = 0;
     // The eager single-row view moves along the resident ramp. A graph
     // always reads a fixed address.
-    const bool ramp = batch == 1 && !verify && (width > 1 || graphs_.empty());
+    const bool close = width == 2 && plan_.captures_close() && lane(rows.front()).processed >= lane(rows.front()).prompt;
+    static_assert(kLastPromptGraph <= 2 * kMaxVerifyColumns);
+    const bool prompt = width >= kFirstPromptGraph && width <= kLastPromptGraph &&
+                        plan_.captures_close() && prompt_graphs(plan_.context, plan_.chunk);
+    const bool tap = width + 1 >= kFirstTapGraph && width + 1 <= kLastTapGraph && captures_taps();
+    const bool ramp = batch == 1 && !verify && ((width > 1 && !close && !prompt && !tap) || graphs_.empty());
     // Prefill can cross a logical page boundary into a non-adjacent
     // physical group. KV and index writes share this exact slot list.
     std::array<int, kMaxPrefillChunk> physical;
@@ -293,7 +299,10 @@ void Program::forward_body(const SparseMqaCall& sparse, std::span<GdpState> recu
     }
     TrunkCall call{.recurrent = recurrent, .attention = state_.attention, .residency = sources_};
     call.prompt = prompt_math;
-    if (prompt_math) { call.prompt_experts = prompt_experts(n); }
+    // Grouped lanes and adjacent boundaries agree on expert arithmetic.
+    // A single-lane server's paired call leads with a full 16K chunk.
+    const int unit = segments.empty() ? n : segments.front().columns;
+    if (prompt_math) { call.prompt_experts = prompt_experts(unit); }
     call.bf16_prompt_mma = plan_.bf16_prompt_mma && prompt_math;
     call.q8_dual_int8 = plan_.q8_dual_int8;
     auto expert_call = expert_.scope();
@@ -305,11 +314,12 @@ void Program::forward_body(const SparseMqaCall& sparse, std::span<GdpState> recu
         const auto staging = borrowed.data ? borrowed : plan_.staging.bind(backing_);
         for (std::size_t i = 0; i < sources_.size(); ++i) {
             auto& source = sources_[i];
-            const bool shared = cpu_ && !decode && n <= cpu_prompt_columns_ && call.prompt_experts == PromptExperts::A16;
+            const bool shared = cpu_ && !decode && unit <= cpu_prompt_columns_ && n <= ops::offloaded_moe::kMaxCpuWideCallColumns &&
+                                (call.prompt_experts == PromptExperts::A16 || call.prompt_experts == PromptExperts::Mixed);
             if (cpu_) {
-                source.cpu = decode ? cpu_->channel(static_cast<int>(i)) : shared ? prompt_channel(i) : ops::MoeCpuChannel{};
+                source.cpu = decode ? cpu_->channel(static_cast<int>(i)) : shared ? prompt_channel(i, n, call.prompt_experts) : ops::MoeCpuChannel{};
             }
-            source.plan_cost_params = shared ? prompt_costs_device_ : nullptr;
+            source.plan_cost_params = shared ? prompt_prices(n) : nullptr;
             source.landing_slots = landing_slots;
             source.tail_skip_rank = decode ? plan_.tail_skip_rank : 0;
             // Decode forks only one-pass jobs. The prompt path
@@ -322,6 +332,7 @@ void Program::forward_body(const SparseMqaCall& sparse, std::span<GdpState> recu
         }
         call.route_log = cache_->route_log();
         call.ahead = decode ? nullptr : ahead_.get();
+        call.guess = !decode && guess_ ? &*guess_ : nullptr;
         call.route_stride = cache_->route_stride();
     }
     call.sparse = sparse;
@@ -443,7 +454,10 @@ ops::LoraLaneMask Program::head_lanes(const Tensor& selectors, int width) const 
 
 namespace {
 std::atomic<bool> prompt_loans{true};
+std::atomic<std::uint64_t> inside_calls{0};
 }
+
+std::uint64_t testing::snapshots_inside_calls() noexcept { return inside_calls.load(); }
 
 void testing::set_prompt_loans(bool available) { prompt_loans = available; }
 
@@ -476,7 +490,7 @@ int Program::pair_limit(const Lane& l) const noexcept {
 
 void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, bool head, bool verify,
                   runtime::TokenMaskProvider* masks, bool copied, const DraftPaths* paths,
-                  std::span<const PinnedUpload> beside) {
+                  std::span<const PinnedUpload> beside, int tap) {
     const int batch = paths ? paths->count : static_cast<int>(rows.size());
     const int n = batch * width;
     if (batch < 1 || width < 1 || (verify ? !decode || !head || width < 2 : decode ? width != 1 : batch != 1)) {
@@ -499,7 +513,7 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
     // Verification already has packed anchors and proposals on device.
     const PinnedUpload tokens{ids.data, input.data(), ids.bytes()};
     if (decode && !verify) { beside = {&tokens, 1}; }
-    const int lead = decode ? width : std::min(width, plan_.chunk); // a pair's first chunk, or the whole call
+    const int lead = decode ? width : tap ? tap : std::min(width, plan_.chunk); // a pair's first chunk, the tokens before a snapshot, or the whole call
     const bool sent = std::exchange(staged_columns_, false) && verify && batch == 1 && !paths;
     auto sparse = paths ? path_call(rows.front(), *paths) : page_call(rows, 0, lead, verify, 0, 0, beside, sent);
     std::array<GdpState, 32> sequence;
@@ -508,25 +522,50 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
         const auto& l = lane(rows.front());
         const int slot = static_cast<int>(rows.front().lane);
         upload_pinned(ids.data, l.tokens.data() + l.processed, ids.bytes(), stream);
-        if (recurrent.size() > sequence.size()) { throw std::invalid_argument("too many Mistral 5 GDP layers"); }
-        for (std::size_t i = 0; i < recurrent.size(); ++i) {
-            sequence[i] = {recurrent[i].history.slice(2, slot, 1),
-                           recurrent[i].recurrent.slice(3, slot, 1)};
-        }
-        recurrent = std::span(sequence).first(recurrent.size());
+        recurrent = prompt_state(slot, sequence);
     }
+    // The state behind a snapshot is built beside the lane's, which keeps the snapshot's until it is on its way.
+    std::array<GdpState, 32> tail;
+    std::span<GdpState> behind;
+    if (tap) { behind = tail_views(recurrent, tail); }
     std::array<TrunkCall::Segment, 2> pair;
     if (lead < width) {
         // In each layer the second chunk starts from the state and the KV the first one leaves.
         pair[0] = {.first = 0, .columns = lead, .recurrent = recurrent, .sparse = sparse};
-        pair[1] = {.first = lead, .columns = width - lead, .recurrent = recurrent,
-                   .sparse = page_call(rows, lead, width - lead, false, 0, lead)};
+        pair[1] = {.first = lead, .columns = width - lead, .recurrent = tap ? behind : recurrent,
+                   .sparse = page_call(rows, lead, width - lead, false, 0, lead),
+                   .initial = tap ? std::span<const GdpState>(recurrent) : std::span<const GdpState>{}};
         sparse.batch.width = width;
         sparse.batch.context_bound = pair[1].sparse.batch.context_bound;
     }
     const auto segments = std::span<const TrunkCall::Segment>(pair).first(lead < width ? 2 : 0);
     Tensor embedded = !decode && model_.vision ? image_input(rows.front(), ids) : Tensor{};
-    if (cpu_ && (decode || n <= cpu_prompt_columns_)) { cpu_->wake(); }
+    run_mapped(rows, sparse, recurrent, segments, embedded, decode, head, masks, copied, paths, {}, behind);
+}
+
+std::span<GdpState> Program::tail_views(std::span<GdpState> recurrent, std::span<GdpState> tail) {
+    auto* at = static_cast<std::byte*>(plan_.tail_state.bind(backing_).data);
+    auto behind = tail.first(recurrent.size());
+    for (std::size_t i = 0; i < recurrent.size(); ++i) {
+        behind[i] = recurrent[i];
+        for (Tensor* t : {&behind[i].history, &behind[i].recurrent}) {
+            t->data = at;
+            at += (t->bytes() + 255) / 256 * 256;
+        }
+    }
+    return behind;
+}
+
+void Program::run_mapped(std::span<const SequenceHandle> rows, const SparseMqaCall& sparse, std::span<GdpState> recurrent,
+                         std::span<const TrunkCall::Segment> segments, Tensor embedded, bool decode, bool head,
+                         runtime::TokenMaskProvider* masks, bool copied, const DraftPaths* paths, Tensor midpoint_carry,
+                         std::span<const GdpState> behind) {
+    const auto stream = device_.stream;
+    const int batch = sparse.batch.batch, width = sparse.batch.width, n = batch * width;
+    const bool verify = decode && width > 1;
+    const bool grouped = !decode && rows.size() > 1;
+    const int unit = grouped ? segments.front().columns : n;
+    if (cpu_ && (decode || unit <= cpu_prompt_columns_)) { cpu_->wake(); }
     using Cache = runtime::expert_offload::ExpertResidency;
     Cache::LeaseHold hold;
     // A wide prompt call runs in arenas inside the loan. They go back
@@ -559,15 +598,17 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
         ~AheadSpan() { end(); }
     } ahead{ahead_.get(), stream};
     const bool wide = !decode && n > plan_.resident_columns;
-    // A call of 129 columns or more routes to more experts of a bank than the 32 fixed slots hold, so its records come in two
-    // buffers, one filling while the other computes.
+    // A wide call can route to more experts than the fixed slots hold. Use two buffers,
+    // one filling while the other computes.
     if (!decode && cache_ && (wide || (stage_.transfer && n > kResidentPromptColumns))) {
         const auto available = cache_->lendable_bytes();
         const auto pitch = cache_->lend_pitch();
         TrunkWorkspace need{};
         if (wide) {
-            need = prompt_workspace_bytes(model_, n, plan_.context, plan_.state.spec.storage, prompt_experts(n),
-                                          plan_.bf16_prompt_mma, plan_.q8_dual_int8, lead < width ? lead : 0);
+            int widest = 0;
+            for (const auto& part : segments) { widest = std::max(widest, part.columns); }
+            need = prompt_workspace_bytes(model_, n, plan_.context, plan_.state.spec.storage, prompt_experts(unit),
+                                          plan_.bf16_prompt_mma, plan_.q8_dual_int8, widest);
         }
         const auto scratch = wide ? prompt_loan_bytes(need) + prompt_rows_bytes(n) : 0;
         std::size_t staging = 0;
@@ -611,13 +652,36 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
         // The trunk and the draft history read the same rows.
         embedded = prompt_rows(PromptRows::Embeddings, n);
         const ops::LoraLaneMask every;
+        const auto ids = plan_.ids.bind(backing_).slice(0, 0, n);
         embed_tokens(model_, ids, embedded, main_, stream, adapts_prompt(lane(rows.front())) ? &every : nullptr);
     }
     if (cache_) { cache_->before_round(stream, !model_.lossless && decode); }
-    if (ring.data) { copy_ahead(ring); }
+    guess_.reset();
+    if (ring.data) { copy_ahead(ring, n); }
     const bool stock = decode && !gated_round(rows);
+    // Only calls with the same backing and prompt arithmetic as capture.
+    // The graph family ends with the tap, ordinary and close shapes in order.
+    // Unlike the paged KV selectors, a prompt's recurrent views
+    // are fixed at capture. Only the first lane uses these graphs.
+    const bool fixed_prompt = !decode && head && !grouped && rows.front().lane == 0 && !paired_ && !wide && !graphs_.empty() &&
+                              plan_.captures_close() && sparse.batch.context_bound <= 2048 &&
+                              lane(rows.front()).processed < lane(rows.front()).prompt && !ring.data && !guess_ &&
+                              (!cache_ || !cache_->reserved_per_layer()) &&
+                              embedded.data == prompt_rows(PromptRows::Embeddings, width).data;
     if (decode && !graphs_.empty()) {
         graph(batch, width, sparse.batch.context_bound, copied, paths != nullptr, stock).launch(stream);
+    } else if (!decode && head && width == 2 && !grouped && rows.front().lane == 0 && plan_.captures_close() && !graphs_.empty() &&
+               segments.empty() && lane(rows.front()).processed >= lane(rows.front()).prompt &&
+               sparse.batch.context_bound <= 2048) {
+        graphs_.back().launch(stream);
+    } else if (fixed_prompt && segments.empty() && width == 1 && prompt_graphs(plan_.context, plan_.chunk)) {
+        graphs_[graphs_.size() - 2].launch(stream);
+    } else if (fixed_prompt && segments.empty() && width >= kFirstPromptGraph && width <= kLastPromptGraph &&
+               prompt_graphs(plan_.context, plan_.chunk)) {
+        graphs_[graphs_.size() - 1 - kPromptGraphs + width - kFirstPromptGraph].launch(stream);
+    } else if (fixed_prompt && !behind.empty() && segments.size() == 2 && segments.front().columns == width - 1 &&
+               width >= kFirstTapGraph && width <= kLastTapGraph && captures_taps()) {
+        graphs_[graphs_.size() - 1 - kPromptGraphs - kTapGraphs + width - kFirstTapGraph].launch(stream);
     } else {
         try {
             const auto& l = lane(rows.front());
@@ -625,8 +689,20 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
             // Generated tokens were decoded on the exact route. A replay of
             // them stays on it (advance_replay splits its calls there).
             const bool prompt_math = !decode && l.processed < l.prompt;
-            forward_body(sparse, recurrent, decode, head, cache_ ? static_cast<int>(cache_->reserved_per_layer()) : 0,
+            forward_body(sparse, recurrent, decode, head && !grouped, cache_ ? static_cast<int>(cache_->reserved_per_layer()) : 0,
                          embedded, staged, probe, prompt_math, copied, segments, paths != nullptr, l.gate.cut(), stock);
+            if (grouped && head) {
+                // The logits of each independent prompt come from its own last column.
+                const int count = static_cast<int>(segments.size());
+                std::array<std::int32_t, kMaxLanes> last{};
+                for (int i = 0; i < count; ++i) { last[i] = segments[i].first + segments[i].columns - 1; }
+                auto scope = main_.scope();
+                auto ends = main_.alloc(DType::BF16, {3072, count});
+                ops::gather_listed_columns(prompt_rows(PromptRows::Hidden, n), std::span(last).first(count), ends, stream);
+                auto logits = plan_.logits.bind(backing_).slice(1, 0, count);
+                const ops::LoraLaneMask every;
+                vocabulary_logits(model_, ends, logits, main_, stream, &every);
+            }
         } catch (...) {
             ahead.end();
             if (hold.get().valid()) {
@@ -655,10 +731,31 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
             decode_head(rows, n, {});
         }
     }
+    const auto snapshot = [&] {
+        auto& l = lane(rows.front());
+        const auto slot = rows.front().lane;
+        l.processed += static_cast<std::uint32_t>(segments.front().columns);
+        capture_prefix(l, slot);
+        l.processed -= static_cast<std::uint32_t>(segments.front().columns);
+        prefix_->order_lane_reuse(slot);
+        for (std::size_t i = 0; i < recurrent.size(); ++i) {
+            for (const auto& [to, from] : {std::pair{&recurrent[i].history, &behind[i].history}, std::pair{&recurrent[i].recurrent, &behind[i].recurrent}}) {
+                CUDA_CHECK(cudaMemcpyAsync(to->data, from->data, to->bytes(), cudaMemcpyDeviceToDevice, stream));
+            }
+        }
+        inside_calls.fetch_add(1, std::memory_order_relaxed);
+    };
+    if (!behind.empty() && !plan_.drafts) { snapshot(); }
     if (plan_.drafts && !verify && !segments.empty()) {
-        for (const auto& part : segments) {
-            record_history(rows[0], part.first, part.columns, false,
-                           embedded.data ? embedded.slice(1, part.first, part.columns) : Tensor{}, part.first);
+        for (std::size_t i = 0; i < segments.size(); ++i) {
+            const auto& part = segments[i];
+            record_history(rows[grouped ? i : 0], part.first, part.columns, false,
+                           embedded.data ? embedded.slice(1, part.first, part.columns) : Tensor{}, grouped ? 0 : part.first);
+            if (i == 0 && midpoint_carry.data) {
+                const auto carry = plan_.carry.bind(backing_).slice(1, rows.front().lane, 1);
+                CUDA_CHECK(cudaMemcpyAsync(midpoint_carry.data, carry.data, carry.bytes(), cudaMemcpyDeviceToDevice, stream));
+            }
+            if (i == 0 && !behind.empty()) { snapshot(); }
         }
     } else if (plan_.drafts && !verify) {
         for (int i = 0; i < batch; ++i) { record_history(rows[i], i * width, width, false, embedded); }
@@ -681,7 +778,7 @@ void Program::run(std::span<const SequenceHandle> rows, int width, bool decode, 
             trace_round_.rows = batch;
             trace_round_.width = width;
             trace_round_.tokens = width;
-            trace_round_.position = decode ? eo::RouteTrace::kUnknownPosition : first.processed;
+            trace_round_.position = decode || grouped ? eo::RouteTrace::kUnknownPosition : first.processed;
             trace_round_.frames = cache_->frames();
             for (int i = 0; i < batch; ++i) { trace_lanes_[i] = static_cast<int>(rows[paths ? 0 : i].lane); }
         }

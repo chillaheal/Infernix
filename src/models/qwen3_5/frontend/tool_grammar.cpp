@@ -7,8 +7,12 @@
 #include "grammar_builder.h"
 #include "grammar_functor.h"
 #include "json_schema_converter.h"
+#include "json_schema_converter_ext.h"
 
 #include <algorithm>
+#include <map>
+#include <set>
+#include <string_view>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -65,16 +69,32 @@ xgrammar::Grammar build(const std::optional<OutputConstraint>& body, std::int32_
 // The values grammar: each strict tool's schema checked as the request's (its request errors), and for the tools with
 // a JSON or constrained raw value, `<function=T>\n` and T's parameter object with nothing required (a matcher reads
 // one value of a parameter after `<parameter=P>`). Without such a tool it is an empty grammar nobody reads.
-xgrammar::Grammar values(const Contract& contract) {
+xgrammar::Grammar values(text::GrammarCompiler& compiler, const Contract& contract) {
     xgrammar::GrammarBuilder builder;
     std::vector<int32_t> choices;
+    // Validation includes required properties. The value matcher reads a relaxed
+    // schema, so sharing its body must never skip validation of a different original.
+    // All parameter grammars here use the same XML delimiter and no extra exclusions.
+    xgrammar::SubGrammarAdder::SharedRule raw{xgrammar::XMLToolCallingConverter::RawStringRule()};
+    std::set<std::string_view> checked;
+    std::map<std::string_view, std::int32_t> bodies;
     for (const auto& tool : contract.tools) {
         if (!tool.strict) continue;
-        (void)arguments(tool, tool.grammar_schema_json.empty() ? tool.schema_json : tool.grammar_schema_json);
+        const auto& schema = tool.grammar_schema_json.empty() ? tool.schema_json : tool.grammar_schema_json;
+        if (checked.insert(schema).second) {
+            // A tool's position or siblings can change between steps. Only
+            // cache successful validation of the exact original grammar
+            // input. Failures still name this declaration and its index.
+            compiler.checked("qwen_xml_parameters:" + schema, [&] { (void)arguments(tool, schema); });
+        }
         if (!has_constrained(tool)) continue;
-        const auto object = xgrammar::SubGrammarAdder::Apply(&builder, arguments(tool, tool.values_schema_json));
+        const auto [it, added] = bodies.try_emplace(tool.values_schema_json);
+        if (added) {
+            const auto body = compiler.tool_body("qwen:" + tool.values_schema_json, [&] { return arguments(tool, tool.values_schema_json); });
+            it->second = xgrammar::SubGrammarAdder::Apply(&builder, body, raw);
+        }
         choices.push_back(builder.AddSequence(
-            {builder.AddByteString(std::string(kFunctionOpen) + tool.name + ">\n"), builder.AddRuleRef(object)}));
+            {builder.AddByteString(std::string(kFunctionOpen) + tool.name + ">\n"), builder.AddRuleRef(it->second)}));
     }
     const auto root = choices.empty() ? builder.AddEmptyStr() : builder.AddChoices(choices);
     return xgrammar::GrammarNormalizer::Apply(builder.Get(builder.AddRuleWithHint("root", root)));
@@ -134,13 +154,13 @@ std::shared_ptr<text::GrammarPart> compile_tool_values(text::GrammarCompiler& co
     for (const auto& tool : contract.tools) {
         if (tool.strict) {
             strict.push_back({{"name", tool.name},
-                              {"schema", text::parse_ordered_json(tool.schema_json)},
+                              {"schema", text::tool_schema_key(tool.schema_json)},
                               {"source_index", tool.declaration_index}});
         }
     }
     if (strict.empty()) return nullptr;
     auto part = compiler.compile_part(Json{{"qwen_values", std::move(strict)}}.dump(),
-                                      [&] { return values(contract); }, mode);
+                                      [&] { return values(compiler, contract); }, mode);
     if (std::none_of(contract.tools.begin(), contract.tools.end(), has_constrained)) return nullptr;
     return part;
 }

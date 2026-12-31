@@ -143,6 +143,13 @@ void copied_trees() {
         require(tree->size() == 64 && near(tree->expected(64), tokens, 1e-3), "a sure copy is not verified whole");
         for (std::uint32_t n = 1; n < 64; ++n) { require(tree->node(n).token == text[n - 1] && tree->node(n).copy == 0 && tree->node(n).law < 0, "a copy's nodes"); }
     }
+    { // The parent draws a predicted end. A different continuation remains useful.
+        const std::array<TreeCopy, 2> copies{TreeCopy{.tokens = text, .rate = 0.7}, TreeCopy{.tokens = other, .rate = 0.7}};
+        tree->build({.anchor = 1, .stop = text[2], .copies = copies}, record);
+        require(tree->size() > 3 && tree->node(3).token == other[2], "a stop displaced a continuing branch");
+        tree->build({.anchor = 1, .stop = text[0], .copies = copies}, record);
+        require(tree->size() == 1, "draft past a predicted end");
+    }
     { // two that part after two tokens: one path, then the second where the first is wrong
         const std::array<TreeCopy, 2> copies{TreeCopy{.tokens = text, .rate = 0.7}, TreeCopy{.tokens = other, .rate = 0.7}};
         const DraftTree::Source source{.anchor = 1, .copies = copies, .second = 0.5};
@@ -440,6 +447,20 @@ void proposals() {
 }
 
 void times() {
+    // A single host stall must not strand a short request on a larger tree
+    // when the extra columns buy virtually no acceptance. Sustained costs count.
+    DraftPolicy single = policy(2, 0.25, 1);
+    const std::array<RowTokens, 1> short_chain{falling(0.5)};
+    const auto small = [&] {
+        const auto choice = single.choose(short_chain, 2, 256);
+        return !choice.plain && choice.shape == 0;
+    };
+    require(small(), "short chain started on an oversized tree");
+    single.observe(DraftPolicy::tree(0), 256, 1000);
+    require(small(), "one stall priced the narrow tree out of later rounds");
+    for (int i = 0; i < 20; ++i) { single.observe(DraftPolicy::tree(0), 256, 20); }
+    require(!small(), "repeated high costs left the narrow tree in use");
+
     DraftPolicy p       = policy(2, 0.1);
     const auto call     = DraftPolicy::tree(1);
     const double before = p.milliseconds(call, 100);

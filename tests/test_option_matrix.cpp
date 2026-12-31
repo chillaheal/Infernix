@@ -237,6 +237,11 @@ std::string outcome(const Kind& kind, std::vector<std::string> arguments) {
             four_bit("--a8-activations --fast-path reply-mlp-a4-residual", {.a8_activations = true, .fast_path_candidates = {FastPath::ReplyMlpA4Residual}}, "only without --a8-activations");
             four_bit("--no-fast-path reply-mlp-bf16", {.fast_path_exclusions = {FastPath::ReplyMlpBf16}}, "is a choice only with --a16-activations");
             four_bit("--fast-path reply-mlp-bf16", {.fast_path_candidates = {FastPath::ReplyMlpBf16}}, "");
+            four_bit("--fast-path prompt-headers", {.fast_path_candidates = {FastPath::PromptHeaders}}, "");
+            four_bit("--reproducible --fast-path prompt-headers", {.fast_paths = false, .fast_path_candidates = {FastPath::PromptHeaders}}, "");
+            four_bit("--no-fast-path prompt-headers", {.fast_path_exclusions = {FastPath::PromptHeaders}}, "");
+            eight_bit("--no-fast-path prompt-headers", {.fast_path_exclusions = {FastPath::PromptHeaders}}, "is a choice only with the NVFP4 weights");
+            eight_bit("--fast-path prompt-headers", {.fast_path_candidates = {FastPath::PromptHeaders}}, "");
             four_bit("--a8-activations --fast-path reply-mlp-bf16", {.a8_activations = true, .fast_path_candidates = {FastPath::ReplyMlpBf16}}, "");
             four_bit("--a16-activations --no-fast-path reply-mlp-bf16", {.expert_a16_activations = true, .fast_path_exclusions = {FastPath::ReplyMlpBf16}}, "");
             for (const FastPath path : {FastPath::PromptPv8, FastPath::PromptInt8Scores, FastPath::ReplyMlpA4Residual}) { // 16-bit class arithmetic alone
@@ -606,6 +611,9 @@ int refusals_name_server_options() {
         {{"--spec", "mtp", "--draft-tokens", "3", "--spec-min-p", "0.3", "--draft-tree-nodes", "8"},
          "refused: Mistral 5 trees take no --lossless, --dynamic-ablation or packed KV, and MTP trees no --spec-min-p or "
          "sampled-mtp-drafts"},
+        {{"--kv-dtype", "int8", "--fast-path", "mxfp4-bf16-short-prompt"}, "ok"},
+        {{"--kv-dtype", "int8", "--fast-path", "mxfp4-bf16-short-prompt", "--no-fast-path", "mxfp4-bf16-prompt"},
+         "refused: Mistral 5 mxfp4-bf16-short-prompt requires mxfp4-bf16-prompt"},
     };
     std::vector<std::vector<std::string>> rows = kRows;
     int failures                               = 0;

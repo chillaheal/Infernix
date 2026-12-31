@@ -349,6 +349,9 @@ Json metrics_json() {
                         {"ablation_gate", it->gate}});
     }
     const std::uint64_t running = g_state.silent ? 0 : g_state.active.size();
+    const Json interval_rate    = running == 0                         ? Json(0.0)
+                                  : recent["decode_tok_s"].is_number() ? Json(0.7 * recent["decode_tok_s"].get<double>())
+                                                                       : Json(nullptr);
     Json snapshot = {{"schema", 1},
             {"time", unix_now()},
             {"engine",
@@ -372,8 +375,10 @@ Json metrics_json() {
               {"replaying", 0},
               {"materializing", 0},
               {"prompt_tokens", nullptr},
-              {"tok_s", recent["decode_tok_s"]},
-              {"tok_s_mean", recent["decode_tok_s"]},
+              // Prompts take 30 % of its time while it runs.
+              {"tok_s", interval_rate},
+              {"tok_s_mean", interval_rate},
+              {"decode_tok_s", running > 0 ? recent["decode_tok_s"] : Json(nullptr)},
               {"prefill_tok_s_mean", recent["prefill_tok_s"]},
               {"start_time", g_state.start_unix},
               {"instance_id", g_state.instance_id},
@@ -714,6 +719,8 @@ void print_help() {
         "  --log-stats-panel on|off   console statistics panel\n"
         "  --log-colours on|off       coloured console\n"
         "  --plan FILE                write the sizing plan to FILE and exit\n"
+        "  --plan-freed-vram-mib N    count N MiB of the VRAM in use as free\n"
+        "  --plan-freed-ram-mib N     count N MiB of the RAM in use as free\n"
         "MODEL & CONTEXT\n"
         "  --max-context N|auto       max context tokens per request (default 8192)\n"
         "  --max-concurrency N        max concurrent sequences, 1-8 (default 1)\n"
@@ -738,7 +745,8 @@ void print_help() {
 // --plan: a plan that fits up to 225,280 tokens of context (2.03 GB + 33,792 bytes per token
 // beside 21.4 GiB of weights on a 32 GiB card), the shape infernix-serve writes.
 // `context` 0: --max-context auto, which takes the largest that fits.
-int write_plan(const std::string& file, std::uint64_t context) {
+// The memory it was told to count as free is in the report, as given.
+int write_plan(const std::string& file, std::uint64_t context, std::uint64_t freed_vram_mib, std::uint64_t freed_ram_mib) {
     constexpr double kGiB          = 1024.0 * 1024.0 * 1024.0;
     const std::uint64_t total      = static_cast<std::uint64_t>(32.0 * kGiB);
     const std::uint64_t free_bytes = static_cast<std::uint64_t>(31.4 * kGiB);
@@ -789,7 +797,8 @@ int write_plan(const std::string& file, std::uint64_t context) {
           {"tier", nullptr},
           {"planned_bytes", 8192ull << 20},
           {"left_bytes", static_cast<std::uint64_t>(72.0 * kGiB)}}},
-        {"max_context", max_context}};
+        {"max_context", max_context},
+        {"freed_mib", {{"vram", freed_vram_mib}, {"ram", freed_ram_mib}}}};
     std::ofstream(file, std::ios::binary | std::ios::trunc) << plan.dump(2) << "\n";
     return fits ? 0 : 3;
 }
@@ -814,6 +823,7 @@ void on_signal(int) {
 
 int main(int argc, char** argv) {
     std::string host = "127.0.0.1", fail_load, plan_file;
+    std::uint64_t freed_vram_mib = 0, freed_ram_mib = 0;
     int port = 8080, load_ms = 1500, hog_mib = 0;
     std::uint64_t context = 8192;
     for (int i = 1; i < argc; ++i) {
@@ -838,6 +848,10 @@ int main(int argc, char** argv) {
             context                = text == "auto" ? 0 : std::strtoull(text.c_str(), nullptr, 10);
         } else if (arg == "--plan") {
             plan_file = value();
+        } else if (arg == "--plan-freed-vram-mib") {
+            freed_vram_mib = std::strtoull(value().c_str(), nullptr, 10);
+        } else if (arg == "--plan-freed-ram-mib") {
+            freed_ram_mib = std::strtoull(value().c_str(), nullptr, 10);
         } else if (arg == "--fake-load-ms") {
             load_ms = std::atoi(value().c_str());
         } else if (arg == "--fake-fail-load") {
@@ -861,7 +875,7 @@ int main(int argc, char** argv) {
             g_info_logged = level == "trace" || level == "debug" || level == "info";
         }
     }
-    if (!plan_file.empty()) { return write_plan(plan_file, context); }
+    if (!plan_file.empty()) { return write_plan(plan_file, context, freed_vram_mib, freed_ram_mib); }
 #ifdef _WIN32
     SetConsoleCtrlHandler(on_console, TRUE);
 #else

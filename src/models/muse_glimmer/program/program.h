@@ -58,6 +58,7 @@ struct ProgramSpec {
     std::uint32_t copy_match = 12; // the fewest tokens a copy's source must share with the lane's end
     std::uint32_t pages  = 0; // of the global layers' pool
     std::uint32_t score_rows = 0; // the rows with logits a scoring Program computes at a time; 0: generation only
+    std::uint32_t header = 0; // prompt-headers: the most tokens of a reply's header a prompt's last call verifies; 0: none
     bool terms               = false; // attention-a4-residual: TrunkCall::terms
     bool head_terms          = false; // head-a4-residual-3: TrunkCall::head_terms
     bool int8_scores         = false; // prompt-int8-scores, over an INT8 history: TrunkCall::int8_scores
@@ -79,6 +80,16 @@ struct ProgramSpec {
 
     // Whether rounds choose what they verify: a tree a lane.
     [[nodiscard]] constexpr bool trees() const noexcept { return (adaptive && drafts != 0) || copies != 0; }
+    // A pending anchor, three close tokens and the two-token recipient.
+    static constexpr std::uint32_t kAnswerColumns = 6;
+    static constexpr std::uint32_t kFirstPrompt = 13, kLastPrompt = 32;
+    [[nodiscard]] std::uint32_t prompt_graphs() const noexcept {
+        return captures_answer() && header >= 3 && chunk >= kLastPrompt ? kLastPrompt - kFirstPrompt + 1 : 0;
+    }
+    [[nodiscard]] bool captures_answer() const noexcept {
+        return drafts && adaptive && header >= 2 && chunk >= kAnswerColumns &&
+               lane_columns >= kAnswerColumns && !gated && !dynamic_lora && !lora;
+    }
     // The columns a round may write past a lane's last token.
     [[nodiscard]] constexpr std::uint32_t overhang() const noexcept { return trees() ? lane_columns - 1 : drafts; }
 };
@@ -116,6 +127,8 @@ struct ProgramLayout {
 [[nodiscard]] std::vector<std::uint32_t> tree_call_rows(const ProgramSpec& spec);
 // Graphs start_graphs() captures (the drafter's included).
 [[nodiscard]] std::uint32_t graph_count(const ProgramSpec& spec);
+// Device memory that start_graphs() may take: the captured graphs, `share` times as much with --gpu-step-trace, and what the first runs of their kernels load.
+[[nodiscard]] std::uint64_t graph_bytes(const ProgramSpec& spec, std::uint32_t share);
 
 class Program {
 public:
@@ -277,6 +290,11 @@ private:
     [[nodiscard]] CallWords stage_call(std::span<const SequenceHandle> rows, std::uint32_t width, int* base, std::span<const TokenId> tokens);
     // The tokens of a lane's last prompt call when a group may take it, else 0.
     [[nodiscard]] std::uint32_t groupable(SequenceHandle s) const noexcept;
+    // prompt-headers: the reply's likeliest first tokens, which the prompt's last call takes after the prompt and verifies as a chain
+    // of drafts, so the reply's first text comes with that call. Empty where the request takes none, which follows from the request
+    // alone: a call of the header's columns computes them on the prompt's kernels, whatever else runs.
+    [[nodiscard]] std::span<const TokenId> reply_header(const PreparedPromptData* prompt, const runtime::ResolvedExecutionOptions& options) const noexcept;
+    [[nodiscard]] std::span<const TokenId> reply_header(const Lane& l) const noexcept { return reply_header(l.source.get(), l.options); }
     [[nodiscard]] PromptGroup prompt_group(std::span<const SequenceHandle> units) const;
     [[nodiscard]] std::uint32_t logit_rows_limit() const noexcept { return static_cast<std::uint32_t>(plan_.logits.shape[1]); }
     [[nodiscard]] Tensor logits(std::uint32_t rows) const { return plan_.logits.bind(backing_).slice(1, 0, static_cast<int>(rows)); }
@@ -289,7 +307,8 @@ private:
         std::uint32_t stride = 0; // of a group of one row a lane: the next lane's features lie this many columns on
     };
     void prompt_call(SequenceHandle s, std::uint32_t count, std::uint32_t logit_rows, void* hidden = nullptr,
-                     void* columns = nullptr, const TrunkProbe* probe = nullptr, ContextFill* later = nullptr);
+                     void* columns = nullptr, const TrunkProbe* probe = nullptr, ContextFill* later = nullptr,
+                     std::span<const TokenId> header = {});
     void fill_context(const ContextFill& fill);
     // A prompt call's time, which has waited for the device: its images' encodes are vision time, the rest prompt time.
     void count_prompt_time(Lane& l, const runtime::ExecutionTiming& timing);
@@ -319,6 +338,7 @@ private:
         std::uint32_t columns = 0, stride = 1; // the call's columns; the batch's tokens a row
         std::array<std::uint32_t, kMaxLanes> first{}, drafts{};
         std::array<DrawKind, kMaxLanes> kinds{};
+        std::span<const TokenId> header; // reply or answer header verified in a prompt or control call
         bool trees = false; // the drafts are the nodes of drafts_[r].tree
     };
     // What the head writes of a column: a winner's logits stay unwritten, and the tokens an open reasoning excludes take no part.
@@ -329,7 +349,7 @@ private:
     void launch_call(std::span<const SequenceHandle> rows, std::uint32_t batch, std::uint32_t width);
     // Layers [begin, end) of the call.
     void enqueue_decode(std::uint32_t batch, std::uint32_t width, bool replayed, bool tree = false, std::uint32_t begin = 0,
-                        std::uint32_t end = kTargetLayers, bool stock = false);
+                        std::uint32_t end = kTargetLayers, bool stock = false, bool answer = false);
     bool stock_batch(std::span<const SequenceHandle> rows);
     [[nodiscard]] CallGraph* graph(std::uint32_t batch, std::uint32_t width) noexcept;
     void stage_startup_call(std::uint32_t batch, std::uint32_t width, bool tree = false);
@@ -369,7 +389,7 @@ private:
     [[nodiscard]] Drawn prompt_draw(std::span<const SequenceHandle> rows, runtime::TokenMaskProvider* masks) const;
     // Walks each row's drafts by the target's draws.
     void license(PendingBatch& batch, std::span<const SequenceHandle> rows, const Drawn& drawn, std::span<const std::uint64_t> dead);
-    void draw_columns(const Drawn& drawn, std::span<const SequenceHandle> rows, std::int32_t purpose);
+    void draw_columns(const Drawn& drawn, std::span<const SequenceHandle> rows, bool prefill);
     void read_logits(std::uint32_t column);
     // A step constraint on the device: the row's permitted tokens keep their logits, and its record is copied to the host.
     void constrain_column(const Lane& l, std::uint32_t slot, std::uint32_t column);

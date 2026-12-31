@@ -227,6 +227,35 @@ void constrained_turns(const muse::Frontend& f) {
     require(got.legal && got.calls.size() == 1 && got.calls[0].name == "weather" &&
             Json::parse(got.calls[0].arguments_json) == Json({{"city", "Z\xC3\xBCrich <b>&"}, {"days", 3}}) && got.pieces > 5,
             "required strict call, as it is written");
+    {
+        auto multiple = input;
+        auto forecast = input.options.tool_jsons.front();
+        forecast.replace(forecast.find("weather"), 7, "forecast");
+        multiple.options.tool_jsons.push_back(forecast);
+        multiple.options.tool_jsons.push_back(
+            R"({"type":"function","function":{"name":"label","strict":true,"parameters":{"type":"object","properties":{)"
+            R"("text":{"type":"string"},"code":{"type":"string","pattern":"^A+$"}},"required":["text","code"],"additionalProperties":false}}})");
+        const auto prompt = f.prepare(multiple);
+        const auto make = [&] { return f.make_output_session(prompt, {}, {}, {}, {}, {.mode = ToolChoiceMode::Required}); };
+        auto parallel = make();
+        const auto reply = walk(f, parallel, turn(call("weather", city + days) + "<|eom|><|start|>assistant" +
+                                                  call("forecast", city + days)));
+        require(reply.legal && reply.calls.size() == 2 && reply.calls[0].name == "weather" &&
+                reply.calls[1].name == "forecast", "strict calls with identical schemas lost their names");
+        const std::string text = "<atem:parameter name=\"text\">a</atem:parX></atem:parameter>\n";
+        const std::string code = "<atem:parameter name=\"code\">AA</atem:parameter>\n";
+        auto label = make();
+        const auto both = walk(f, label, turn(call("weather", city + days) + "<|eom|><|start|>assistant" +
+                                              call("label", text + code)));
+        require(both.legal && both.calls.size() == 2 &&
+                Json::parse(both.calls[1].arguments_json) == Json({{"text", "a</atem:parX>"}, {"code", "AA"}}),
+                "different strict schemas lost a raw string or its delimiter");
+        auto bad = make();
+        require(!walk(f, bad, turn(call("label", text + "<atem:parameter name=\"code\">AB</atem:parameter>\n"))).legal,
+                "label lost its pattern");
+        auto incomplete = make();
+        require(!walk(f, incomplete, turn(call("forecast", city))).legal, "second strict tool lost a required parameter");
+    }
     // A client that keeps its own tools: any name it can send back is one, if the message's recipient and its invocation agree.
     {
         PromptInput open = input;
@@ -255,6 +284,19 @@ void constrained_turns(const muse::Frontend& f) {
         const auto bare_call = walk(f, counted, turn(call("note", "")));
         require(bare_call.calls.size() == 1 && counted.tool_call_parse_diagnostics().required_arguments_missing == 1,
                 "a missing required argument was not counted");
+    }
+    {
+        auto several = input;
+        several.options.tool_jsons.push_back(R"({"type":"function","function":{"name":"save"}})");
+        const auto prompt = f.prepare(several);
+        auto parallel = f.make_output_session(prompt, {}, {}, {}, {}, {.mode = ToolChoiceMode::Required});
+        const auto reply = walk(f, parallel, turn(call("note", city) + "<|eom|><|start|>assistant" + call("save", days)));
+        require(reply.legal && reply.calls.size() == 2 && reply.calls[0].name == "note" && reply.calls[1].name == "save" &&
+                    Json::parse(reply.calls[1].arguments_json) == Json({{"days", 3}}), "shared parameter rules mixed calls");
+        auto mismatched = f.make_output_session(prompt, {}, {}, {}, {}, {.mode = ToolChoiceMode::Required});
+        auto wrong = call("note", days);
+        wrong.replace(wrong.find("note"), 4, "save");
+        require(!walk(f, mismatched, turn(wrong)).legal, "recipient took another tool's invocation");
     }
     auto two                = session({.mode = ToolChoiceMode::Required});
     const std::string calls = turn(call("weather", city + days) + "<|eom|><|start|>assistant" +
@@ -409,6 +451,7 @@ void opened_answers(const muse::Frontend& f) {
     const auto open           = f.prepare(input);
     const auto opener         = generated(f, "<|start|>assistant to=user<|message|>");
     require(std::ranges::equal(open.token_ids().last(opener.size()), opener) && !open.summary().opens_reasoning, "open answer");
+    require(open.data().reply_header.empty(), "an opened answer has no header to come");
     auto session = f.make_output_session(open, {});
     auto got     = walk(f, session, "Yes<|eot|>");
     require(got.finished && got.content == "Yes", "an opened answer's first token is content");
@@ -425,6 +468,13 @@ void opened_answers(const muse::Frontend& f) {
     require(off == tokens() && off != usual, "thinking off renders the lowest effort");
     input.options.reasoning_effort = ReasoningEffort::High;
     require(off != tokens(), "an explicit effort stays");
+    { // The header a prompt's last call may verify is what the model writes first, and the text after it the first a client sees.
+        input.options.open_answer = false;
+        const auto header         = f.prepare(input).data().reply_header;
+        input.options.open_answer = true;
+        require(header == generated(f, " to=self<|message|>") && header.size() <= muse::kMostReplyHeader, "the reply's header");
+        require(f.prepare_tokens({200000, 5}).data().reply_header.empty(), "a raw prompt has a header");
+    }
     input.options.reasoning_effort.reset();
     input.options.enable_thinking.reset();
 
@@ -1408,6 +1458,17 @@ void budget_rounds(const Path& root) {
         (void)session.preview_control(control, 512);
         (void)session.commit_preview();
         require(session.thinking_stats().model_thinking_tokens == 4, "an injected message counted as the model's thinking");
+        if (&f == &fast) {
+            const auto reopen = generated(f, " to=self<|message|>");
+            require(session.model_token_budget_remaining(512) == reopen.size() && session.model_token_budget_remaining(2) == 2,
+                    "after control the recipient fits, but no new reasoning fits");
+            const auto step = session.preview_model(reopen, 512, FinishReason::OutputLimit);
+            require(step.continuation == runtime::ContinuationAction::ApplyTargetControl && step.accepted_tokens == reopen.size(),
+                    "opening reasoning again must ask for the next control before any thought");
+            session.discard_preview();
+            require(session.thinking_stats().model_thinking_tokens == 4 && session.pending_control_tokens().empty(),
+                    "discarded recipient changed the thinking budget");
+        }
         feed(" to=user<|message|>Because");
         return session.model_token_budget_remaining(512);
     };

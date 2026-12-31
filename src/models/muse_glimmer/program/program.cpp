@@ -59,7 +59,28 @@ std::uint32_t graph_count(const ProgramSpec& spec) {
     const std::uint32_t calls = widths * spec.lanes + trees, stock = spec.dynamic_lora ? calls : 0; // of a call without the adapter's terms
     if (spec.drafts == 0) { return calls + stock; }
     // Each call and the drafter's commit of it; its proposals, and the stores of the trees' paths.
-    return 2 * calls + stock + spec.lanes * (trees != 0 ? static_cast<std::uint32_t>(kDraftDepths.size()) + 1 : 1);
+    return 2 * calls + stock + spec.captures_answer() + spec.prompt_graphs() + spec.lanes * (trees != 0 ? static_cast<std::uint32_t>(kDraftDepths.size()) + 1 : 1);
+}
+
+// Bounds of what 20 starts took (RTX 5090, 29 December 2026, INT8 KV), MiB used:
+//   without a drafter 2 (one graph) and 4 (four); with chains 6 (five); with trees and no reply tiles, 8-bit weights included, 12 to 22 (16 to 34).
+//   Reply tiles of two terms: 18 with calls of up to 64 columns (16 graphs), 54 with 96 (18), and with 128 96, 98, 102 and 114 (20, 26, 38 and 62 graphs: 1, 2, 4 and 8 lanes);
+//   those of BF16 values 24 with 96 columns (18), and with 128 70 and 76 (20 and 38).
+// So the graphs themselves take about half a MiB each, and the tiles' two widest calls a fixed amount, however many graphs there are. An adapter on the MLP takes another
+// route than the tiles (22 MiB with 128 columns); the plan does not look at which layers it adapts.
+std::uint64_t graph_bytes(const ProgramSpec& spec, std::uint32_t share) {
+    constexpr std::uint64_t kMiB = 1ULL << 20, kFirst = 8 * kMiB, kEach = 1 * kMiB;
+    const std::vector<std::uint32_t> rows = tree_call_rows(spec);
+    const std::uint32_t columns           = rows.empty() ? 0 : rows.back() * kRowColumns;
+    std::uint64_t tiles                   = 0;
+    if (columns >= 96) {
+        switch (spec.reply_tiles()) {
+        case ReplyTiles::None: break;
+        case ReplyTiles::Terms: tiles = (columns >= 128 ? 84 : 42) * kMiB; break;
+        case ReplyTiles::Bf16: tiles = (columns >= 128 ? 56 : 10) * kMiB; break;
+        }
+    }
+    return (kFirst + kEach * graph_count(spec)) * share + tiles;
 }
 
 ProgramLayout plan_program(const ProgramSpec& spec) {
@@ -71,6 +92,7 @@ ProgramLayout plan_program(const ProgramSpec& spec) {
         (spec.lossless && (spec.drafts != 0 || spec.copies != 0 || spec.terms || spec.head_terms || spec.gated ||
                            spec.kv != KvCacheStorage::BFloat16)) ||
         spec.copies > kMaxCopies || (spec.copies != 0 && spec.drafts != 0 && !spec.adaptive) || spec.pages < minimum_pages(spec) ||
+        spec.header > kMostReplyHeader || (spec.header != 0 && (spec.lossless || spec.chunk <= 2 * spec.header)) ||
         spec.lane_columns < 2 * kRowColumns || spec.lane_columns > kMaxLaneColumns || spec.lane_columns % kRowColumns != 0) {
         throw std::invalid_argument("Muse Glimmer: invalid lanes, context, prompt chunk, draft length or page pool");
     }
@@ -79,6 +101,7 @@ ProgramLayout plan_program(const ProgramSpec& spec) {
     const auto rows       = tree_call_rows(spec);
     std::uint32_t columns = rows.empty() ? 0 : rows.back() * kRowColumns;
     for (const std::uint32_t width : call_widths(spec)) { columns = std::max(columns, spec.lanes * width); }
+    if (spec.header != 0) { columns = std::max(columns, spec.header + 1); } // a prompt's last call draws after each token of it
     const int sampled           = static_cast<int>(columns);
     const int mask_words        = ops::sampling_support_words(kVocab);
     LayoutBuilder layout;
@@ -246,10 +269,12 @@ void Program::measure_rounds() {
         }));
     }
     for (std::size_t s = 0; s < tree_graphs_.size(); ++s) {
-        policy_->seed(DraftPolicy::tree(s), time([&] {
+        const auto launch = [&] {
             stage_startup_call(policy_->rows()[s], kRowColumns, true);
             tree_graphs_[s]->launch(device_.stream);
-        }));
+        };
+        const double first = time(launch);
+        policy_->seed(DraftPolicy::tree(s), plan_.spec.lanes == 1 ? std::min(first, time(launch)) : first);
     }
 }
 
@@ -259,16 +284,16 @@ void Program::start_graphs(VramBudgetSource& vram, std::uint64_t allowance) {
     device_.synchronize();
     const auto before = vram.query();
     std::vector<std::unique_ptr<CallGraph>> graphs;
-    const auto capture_variant = [&](std::uint32_t batch, std::uint32_t width, bool tree, bool stock) {
+    const auto capture_variant = [&](std::uint32_t batch, std::uint32_t width, bool tree, bool stock, bool answer = false) {
         stage_startup_call(batch, width, tree);
         // One eager call loads every kernel of the shape; the capture then repeats its launches without running them.
-        enqueue_decode(batch, width, true, tree, 0, kTargetLayers, stock);
+        enqueue_decode(batch, width, true, tree, 0, kTargetLayers, stock, answer);
         device_.synchronize();
         auto call = std::make_unique<CallGraph>();
         for (std::size_t part = 0; part < call->parts.size(); ++part) {
             auto& [definition, executable] = call->parts[part];
             const std::uint32_t begin = part == 0 ? 0 : CallGraph::kFirstLayers, end = part == 0 ? CallGraph::kFirstLayers : kTargetLayers;
-            definition.capture(device_.stream, [&] { enqueue_decode(batch, width, true, tree, begin, end, stock); });
+            definition.capture(device_.stream, [&] { enqueue_decode(batch, width, true, tree, begin, end, stock, answer); });
             executable.instantiate(definition);
             executable.upload(device_.stream);
         }
@@ -281,6 +306,42 @@ void Program::start_graphs(VramBudgetSource& vram, std::uint64_t allowance) {
     };
     for (const std::uint32_t width : widths_) {
         for (std::uint32_t batch = 1; batch <= plan_.spec.lanes; ++batch) { graphs.push_back(captured(batch, width, false)); }
+    }
+    for (std::uint32_t i = 0; i < plan_.spec.prompt_graphs(); ++i) {
+        const auto width = ProgramSpec::kFirstPrompt + i;
+        auto graph = std::make_unique<CallGraph>();
+        TrunkCall call;
+        call.width      = width;
+        call.words      = {static_cast<int*>(plan_.prompt_words.bind(backing_).data), width};
+        call.tables     = static_cast<const int*>(plan_.state.tables.bind(backing_).data);
+        call.replayed   = true;
+        // Narrow replays can otherwise split across the whole context
+        // even when only a few pages are populated.
+        call.whole      = width <= 16;
+        call.logits     = logits(4);
+        call.taps       = taps();
+        call.terms      = plan_.spec.terms;
+        call.head_terms = plan_.spec.head_terms;
+        call.int8_scores = plan_.spec.int8_scores;
+        call.pv8        = plan_.spec.pv8;
+        call.a8         = plan_.spec.a8;
+        call.mlp_terms  = plan_.spec.mlp_terms;
+        call.fine_terms = call.mlp_terms == 3;
+        call.selection  = TrunkCall::Selection::Stock;
+        for (std::size_t part = 0; part < graph->parts.size(); ++part) {
+            auto& [definition, executable] = graph->parts[part];
+            call.begin = part ? CallGraph::kFirstLayers : 0;
+            call.end = part ? kTargetLayers : CallGraph::kFirstLayers;
+            definition.capture(device_.stream, [&] {
+                trunk_.enqueue(call, plan_.state, backing_, plan_.workspace.bind(backing_), device_.stream);
+            });
+            executable.instantiate(definition);
+            executable.upload(device_.stream);
+        }
+        graphs.push_back(std::move(graph));
+    }
+    if (plan_.spec.captures_answer()) {
+        graphs.push_back(capture_variant(1, ProgramSpec::kAnswerColumns, false, true, true));
     }
     graphs_ = std::move(graphs);
     std::vector<std::uint32_t> tree_columns;
@@ -459,7 +520,8 @@ BindingReservation Program::start_binding(const RequestBasePlan& base, runtime::
     const std::uint32_t target = resume != nullptr ? resume->frontier() : 0;
     // A fresh request binds with its first prompt call and reserve_units() covers each later one. A resumed request holds
     // its whole replay and one round, so it makes new progress before it can be short again.
-    std::uint32_t end = std::min(prompt, source.reused_tokens + plan_.spec.chunk);
+    const auto header = static_cast<std::uint32_t>(reply_header(base.prompt.get(), base.options).size());
+    std::uint32_t end = std::min(prompt + header, source.reused_tokens + plan_.spec.chunk);
     if (resume != nullptr) {
         end = std::max(end, target);
         if (target >= prompt) { end = std::min(extent, target + plan_.width()); }
@@ -612,7 +674,9 @@ runtime::ResourceReservation Program::reserve_units(std::span<const ExecutionUni
         Lane& l           = lane(unit.sequence);
         std::uint32_t end = 0;
         switch (unit.kind) {
-        case ExecutionUnitKind::Prefill: end = std::min(l.prompt, l.processed + plan_.spec.chunk); break;
+        case ExecutionUnitKind::Prefill:
+            end = std::min(l.prompt + static_cast<std::uint32_t>(reply_header(l).size()), l.processed + plan_.spec.chunk);
+            break;
         case ExecutionUnitKind::Replay: end = l.replay_end; break;
         // The pending inputs, then a round at its full width whatever the row's budget.
         case ExecutionUnitKind::Decode: end = static_cast<std::uint32_t>(l.tokens.size()) + plan_.spec.overhang(); break;
@@ -747,6 +811,10 @@ CommitResult Program::commit(PendingBatch&& batch, std::span<const runtime::Comm
             columns[i].count = d.accepted_tokens;
             l.processed += d.accepted_tokens;
             enters = true;
+        } else {
+            // The header's tokens before the last one entered with the prompt.
+            l.headed = d.accepted_tokens - 1;
+            l.processed += l.headed;
         }
         if (!l.options.constraint.empty()) {
             draws_[i].token = tokens.front();
@@ -754,7 +822,12 @@ CommitResult Program::commit(PendingBatch&& batch, std::span<const runtime::Comm
         }
         if (d.terminal) { row.disposition = runtime::CommitDisposition::Finishable; }
     }
-    if (drafter_ && enters && trees) {
+    if (drafter_ && enters && batch.control_) {
+        // The pending control inputs precede the anchor. Rejected header
+        // columns must not displace any live drafter context.
+        const auto& c = columns[0];
+        drafter_->append(c.lane, c.first - batch.control_, c.count + batch.control_, taps(), device_.stream);
+    } else if (drafter_ && enters && trees) {
         for (std::size_t i = 0; i < decisions.size(); ++i) {
             paths[i] = {columns[i].lane, columns[i].first, batch.paths_.first[i], std::span(batch.paths_.of[i]).first(columns[i].count)};
         }

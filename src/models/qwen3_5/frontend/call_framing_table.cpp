@@ -1,5 +1,7 @@
 #include "models/qwen3_5/frontend/call_framing_table.h"
 
+#include "text/grammar.h"
+
 #include <algorithm>
 #include <stdexcept>
 #include <string_view>
@@ -79,13 +81,15 @@ Family family(const CallFramingTable::Key& key) noexcept {
 }
 } // namespace
 
-CallFramingTable::CallFramingTable(std::shared_ptr<const std::vector<std::string>> vocabulary,
-                                   std::int32_t tool_call)
-    : vocabulary_(std::move(vocabulary)), tool_call_(tool_call), first_byte_(256) {
+CallFramingTable::CallFramingTable(const text::GrammarCompiler& compiler, std::int32_t tool_call)
+    : vocabulary_(compiler.vocabulary()), tool_call_(tool_call), first_byte_(256), sorted_(compiler.tokens_by_spelling()) {
+    std::erase(sorted_, tool_call_);
     const std::vector<std::string>& vocab = *vocabulary_;
     ends_.assign(vocab.size(), 0);
-    std::array<std::vector<std::int32_t>, kUtf8States> valid;
-    std::array<std::vector<std::int32_t>, kUtf8States> invalid;
+    // Most tokens begin at a character boundary. Store exceptions there
+    // and admissible tokens at the other states. Only a continuation byte
+    // can satisfy any of the latter.
+    for (std::uint8_t state = 1; state < kUtf8States; ++state) { utf8_[state].allowed_list = true; }
     for (std::size_t id = 0; id < vocab.size(); ++id) {
         const auto token = static_cast<std::int32_t>(id);
         if (token == tool_call_) { continue; }
@@ -95,32 +99,32 @@ CallFramingTable::CallFramingTable(std::shared_ptr<const std::vector<std::string
             continue;
         }
         longest_ = std::max(longest_, static_cast<int>(bytes.size()));
-        if (bytes.find('>') != std::string_view::npos) {
-            value_ends_.push_back(token);
-            ends_[id] |= kValueEndBit;
+        std::uint8_t state = kUtf8Boundary;
+        std::uint8_t ends = 0;
+        for (const char byte : bytes) {
+            if (state != kUtf8Invalid) { state = utf8_next(state, static_cast<unsigned char>(byte)); }
+            switch (byte) {
+            case '>': ends |= kValueEndBit | kNameEndBit; break;
+            case '}':
+            case ']': ends |= kJsonEndBit; break;
+            case '\n': ends |= kJsonEndBit | kNameEndBit; break;
+            case '<':
+            case '\r': ends |= kNameEndBit; break;
+            }
         }
-        if (bytes.find_first_of("}]\n") != std::string_view::npos) {
-            json_ends_.push_back(token);
-            ends_[id] |= kJsonEndBit;
-        }
-        if (bytes.find_first_of("<>\r\n") != std::string_view::npos) {
-            name_ends_.push_back(token);
-            ends_[id] |= kNameEndBit;
-        }
-        first_byte_[static_cast<unsigned char>(bytes.front())].push_back(token);
-        sorted_.push_back(token);
-        for (std::uint8_t state = 0; state < kUtf8States; ++state) {
-            (utf8_after(state, bytes) == kUtf8Invalid ? invalid : valid)[state].push_back(token);
+        ends_[id] = ends;
+        if (ends & kValueEndBit) { value_ends_.push_back(token); }
+        if (ends & kJsonEndBit) { json_ends_.push_back(token); }
+        if (ends & kNameEndBit) { name_ends_.push_back(token); }
+        const auto first = static_cast<unsigned char>(bytes.front());
+        first_byte_[first].push_back(token);
+        if (state == kUtf8Invalid) { utf8_[kUtf8Boundary].tokens.push_back(token); }
+        if ((first & 0xC0U) == 0x80U) {
+            for (std::uint8_t start = 1; start < kUtf8States; ++start) {
+                if (utf8_after(start, bytes) != kUtf8Invalid) { utf8_[start].tokens.push_back(token); }
+            }
         }
     }
-    for (std::uint8_t state = 0; state < kUtf8States; ++state) {
-        Utf8Tokens& tokens = utf8_[state];
-        tokens.allowed_list = valid[state].size() < invalid[state].size();
-        tokens.tokens       = std::move(tokens.allowed_list ? valid[state] : invalid[state]);
-    }
-    std::sort(sorted_.begin(), sorted_.end(), [&](std::int32_t left, std::int32_t right) {
-        return vocab[static_cast<std::size_t>(left)] < vocab[static_cast<std::size_t>(right)];
-    });
 }
 
 // A token lowers a JSON value's depth by at most its length, so from the longest token's length on, no token reaches

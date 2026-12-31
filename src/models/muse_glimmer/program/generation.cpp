@@ -134,7 +134,8 @@ void Program::index_tokens(Lane& l, std::uint32_t slot, std::size_t most) {
     if (indexes_.empty()) { return; }
     if (l.fresh_index) { // the call that is running hides the comparison
         l.fresh_index = false;
-        l.indexed     = runtime::speculative::begin_history(indexes_, slot, l.tokens, [&](std::size_t i) { return !lanes_[i].active; });
+        l.indexed     = runtime::speculative::begin_history(indexes_, slot, l.tokens, [&](std::size_t i) { return !lanes_[i].active; },
+            runtime::speculative::NgramProposer::Reuse::AlsoShortRetry);
         if (l.source && l.indexed >= l.prompt) { indexes_[slot]->follow_records(l.source->records); } // the index holds the whole prompt
     }
     std::size_t count        = std::min(most, l.tokens.size() - l.indexed);
@@ -226,21 +227,33 @@ void Program::fill_contexts(std::span<const ContextFill> fills) {
 }
 
 void Program::prompt_call(SequenceHandle s, std::uint32_t count, std::uint32_t logit_rows, void* hidden, void* columns,
-                          const TrunkProbe* probe, ContextFill* later) {
-    Lane& l                   = lane(s);
-    const std::uint32_t first = l.processed;
-    if (count == 0 || count > plan_.spec.chunk || first + count > l.tokens.size() || logit_rows > count ||
-        (first < l.prompt && first + count > l.prompt)) {
+                          const TrunkProbe* probe, ContextFill* later, std::span<const TokenId> header) {
+    Lane& l                    = lane(s);
+    const std::uint32_t first  = l.processed;
+    const std::uint32_t prompt_end = l.prompt + l.headed; // the prompt's kernels computed the lane so far
+    const std::uint32_t width  = count + static_cast<std::uint32_t>(header.size());
+    if (count == 0 || width > plan_.spec.chunk || first + count > l.tokens.size() || logit_rows > width ||
+        (first < prompt_end && first + count > prompt_end) || (!header.empty() && first + count != (first < prompt_end ? l.prompt : l.tokens.size()))) {
         throw std::logic_error("Muse Glimmer: an invalid prompt call");
     }
-    auto* const base = static_cast<int*>(plan_.prompt_words.bind(backing_).data);
+    std::span<const TokenId> tokens = std::span(l.tokens).subspan(first, count);
+    std::vector<TokenId> headed;
+    if (!header.empty()) {
+        headed.reserve(width);
+        headed.assign(tokens.begin(), tokens.end());
+        headed.insert(headed.end(), header.begin(), header.end());
+        tokens = headed;
+    }
+    const bool captured_answer = first >= prompt_end && !graphs_.empty() && plan_.spec.captures_answer() &&
+                                 width == ProgramSpec::kAnswerColumns && header.size() == 2 && logit_rows == 3;
+    auto* const base = static_cast<int*>((captured_answer ? plan_.call_words : plan_.prompt_words).bind(backing_).data);
     TrunkCall call;
-    call.width  = count;
-    call.words  = stage_call({&s, 1}, count, base, std::span(l.tokens).subspan(first, count));
-    call.host   = {words_.data(), count};
+    call.width  = width;
+    call.words  = stage_call({&s, 1}, width, base, tokens);
+    call.host   = {words_.data(), width};
     call.tables = static_cast<const int*>(plan_.state.tables.bind(backing_).data);
     call.last   = first;
-    const bool prompt = first < l.prompt; // a replay's generated tokens keep the decode route's bits
+    const bool prompt = first < prompt_end; // a replay's generated tokens keep the decode route's bits
     call.terms        = plan_.spec.terms;
     call.head_terms   = plan_.spec.head_terms;
     call.int8_scores  = plan_.spec.int8_scores && prompt;
@@ -256,14 +269,28 @@ void Program::prompt_call(SequenceHandle s, std::uint32_t count, std::uint32_t l
     call.cut_lanes = cut_lanes();
     call.selection = l.gate.cut() ? TrunkCall::Selection::Adapted : TrunkCall::Selection::Stock;
     const std::function<void(const Tensor&)> overlay = [&](const Tensor& rows) {
-        vision_->overlay(l.media, first, count, static_cast<std::uint16_t*>(rows.data), device_.stream);
+        vision_->overlay(l.media, first, width, static_cast<std::uint16_t*>(rows.data), device_.stream);
     };
     if (l.media) { call.embedded = &overlay; }
+    // With the header's columns, which most replies keep. A rejected one's row lies past the lane's end, where the reply's own replaces it.
     const std::uint32_t column = drafter_ ? first_context_column(l, count) : first + count;
     if (column < first + count) { call.taps = taps(); }
-    trunk_.enqueue(call, plan_.state, backing_, plan_.workspace.bind(backing_), device_.stream);
-    if (call.taps != nullptr) {
-        const ContextFill fill{s.lane, column, first + count - column,
+    // Through 16 rows the graph uses one CTA per query block and
+    // head group. For wider calls through position 383, eager's
+    // cut_blocks sees at most five whole units and three segments.
+    // Even a full wave saves at most 5 * (1 - 1/3) < 4, so no cut.
+    const auto prompt_limit = width <= 16 ? 512U : 384U;
+    if (prompt && !graphs_.empty() && plan_.spec.prompt_graphs() && first + width <= prompt_limit &&
+        width >= ProgramSpec::kFirstPrompt && width <= ProgramSpec::kLastPrompt && logit_rows == 4 &&
+        header.size() == 3 && !l.media && call.taps && !hidden && !columns && !probe) {
+        graphs_[widths_.size() * plan_.spec.lanes + width - ProgramSpec::kFirstPrompt]->launch(device_.stream);
+    } else if (captured_answer) { graphs_.back()->launch(device_.stream); }
+    else { trunk_.enqueue(call, plan_.state, backing_, plan_.workspace.bind(backing_), device_.stream); }
+    // With a control, commit appends the pending inputs and only the
+    // accepted header prefix. The last pending token is the decode anchor.
+    const bool control = !prompt && !header.empty();
+    if (call.taps != nullptr && !control) {
+        const ContextFill fill{s.lane, column, first + width - column,
                                static_cast<const std::byte*>(call.taps) + (column - first) * DFlash2Drafter::kFeatureRowBytes};
         if (later != nullptr) {
             *later = fill;
@@ -273,7 +300,7 @@ void Program::prompt_call(SequenceHandle s, std::uint32_t count, std::uint32_t l
     }
     // The prompt's tokens this call computes with the cut: none past its end (forced tokens, a replayed reply).
     if (l.gate.cut()) { l.gate.cut_tokens += std::min(l.processed + count, l.prompt) - std::min(l.processed, l.prompt); }
-    l.processed += count;
+    l.processed += count - (control ? 1U : 0U);
     // While the GPU computes the call: a few ms at most, however long a cached prefix is. A call whose token is drawn next
     // waits for the draw's launch (draw).
     if (logit_rows == 0) { index_tokens(l, s.lane, kIndexedPerCall); }
@@ -283,7 +310,7 @@ bool Program::stock_batch(std::span<const SequenceHandle> rows) {
     return plan_.spec.dynamic_lora && std::ranges::none_of(rows, [&](auto s) { return lane(s).gate.cut(); });
 }
 
-void Program::enqueue_decode(std::uint32_t batch, std::uint32_t width, bool replayed, bool tree, std::uint32_t begin, std::uint32_t end, bool stock) {
+void Program::enqueue_decode(std::uint32_t batch, std::uint32_t width, bool replayed, bool tree, std::uint32_t begin, std::uint32_t end, bool stock, bool answer) {
     TrunkCall call;
     call.batch    = batch;
     call.width    = width;
@@ -292,8 +319,8 @@ void Program::enqueue_decode(std::uint32_t batch, std::uint32_t width, bool repl
     call.tables   = static_cast<const int*>(plan_.state.tables.bind(backing_).data);
     call.last     = plan_.spec.context - 1;
     call.replayed = replayed;
-    call.logits   = logits(batch * width);
-    call.winners  = static_cast<ops::HeadWinner*>(plan_.winners.bind(backing_).data);
+    call.logits   = logits(answer ? 3 : batch * width);
+    call.winners  = answer ? nullptr : static_cast<ops::HeadWinner*>(plan_.winners.bind(backing_).data);
     call.taps     = taps();
     call.nodes    = tree;
     call.terms    = plan_.spec.terms;
@@ -371,7 +398,8 @@ ReplayProgress Program::advance_replay(SequenceHandle s, runtime::ExecutionTimin
     Lane& l = lane(s);
     if (l.replay_end <= l.processed) { throw std::logic_error("Muse Glimmer: no replay to advance"); }
     ReplayProgress result;
-    const std::uint32_t end = l.processed < l.prompt ? std::min(l.prompt, l.replay_end) : l.replay_end;
+    const std::uint32_t prompt_end = l.prompt + l.headed; // the header that entered with the prompt keeps its kernels
+    const std::uint32_t end = l.processed < prompt_end ? std::min(prompt_end, l.replay_end) : l.replay_end;
     result.processed_tokens = std::min(plan_.spec.chunk, end - l.processed);
     (void)take_encode_seconds(l); // a failed call's
     prompt_call(s, result.processed_tokens, 0);
@@ -423,7 +451,9 @@ PrefillProgress Program::advance_prefill(SequenceHandle s, runtime::ExecutionTim
     // The first token is drawn before the drafter reads the call's columns, unless a snapshot taken here needs them.
     ContextFill fill;
     const bool later = sample && probed.empty() && !snapshot_due(l, count);
-    prompt_call(s, count, sample ? 1 : 0, nullptr, nullptr, probed.empty() ? nullptr : &probe, later ? &fill : nullptr);
+    const std::span<const TokenId> header = sample ? reply_header(l) : std::span<const TokenId>{};
+    prompt_call(s, count, sample ? 1 + static_cast<std::uint32_t>(header.size()) : 0, nullptr, nullptr, probed.empty() ? nullptr : &probe,
+                later ? &fill : nullptr, header);
     if (!probed.empty() && read_gate(l, probed.size())) {
         // The stock model's call is dropped: the resumed lane computes the prompt with the cut up to where it began, and goes on.
         l.gate.stock_tokens            = l.processed - l.prefix.base;
@@ -441,7 +471,11 @@ PrefillProgress Program::advance_prefill(SequenceHandle s, runtime::ExecutionTim
     if (sample) {
         if (!l.options.readout_tokens.empty()) { result.readout.emplace(); }
         PromptReadout* const readout = result.readout ? &*result.readout : nullptr;
-        result.pending.emplace(draw({&s, 1}, prompt_draw({&s, 1}, masks), true, masks, {&readout, 1}, {&fill, 1}));
+        Drawn drawn = prompt_draw({&s, 1}, masks);
+        drawn.header    = header;
+        drawn.drafts[0] = static_cast<std::uint32_t>(header.size());
+        drawn.columns = drawn.stride = drawn.drafts[0] + 1;
+        result.pending.emplace(draw({&s, 1}, drawn, true, masks, {&readout, 1}, {&fill, 1}));
     } else {
         sync();
     }
@@ -456,9 +490,21 @@ bool Program::prefill_may_complete(SequenceHandle s) const noexcept {
     return l.processed < l.prompt && l.replay_end <= l.processed && l.processed + next_chunk(l) == l.prompt;
 }
 
+std::span<const TokenId> Program::reply_header(const PreparedPromptData* prompt, const runtime::ResolvedExecutionOptions& options) const noexcept {
+    if (prompt == nullptr || prompt->reply_header.empty() || prompt->reply_header.size() > plan_.spec.header) { return {}; }
+    const std::size_t header = prompt->reply_header.size();
+    // A thinking budget of nothing closes the reasoning before its first token; the other options look at each draw before the next.
+    if (options.requested_output_tokens <= header || prompt->token_ids.size() + header >= plan_.spec.context || options.thinking.budget == 0U ||
+        !options.readout_tokens.empty() || !options.constraint.empty() || options.sampling.presence_penalty != 0 || options.sampling.frequency_penalty != 0) {
+        return {};
+    }
+    return prompt->reply_header;
+}
+
 std::uint32_t Program::groupable(SequenceHandle s) const noexcept {
     if (!valid(s) || plan_.spec.lossless) { return 0; }
     const Lane& l = lanes_[s.lane];
+    if (!reply_header(l).empty()) { return 0; } // a group's lanes draw one column each
     if (l.processed >= l.prompt || l.replay_end > l.processed || l.restart || l.gate.undecided() || l.media || l.options.requested_output_tokens == 0 ||
         !l.options.constraint.empty()) {
         return 0;
@@ -610,10 +656,27 @@ PendingBatch Program::decode(std::span<const SequenceHandle> rows, std::span<con
         throw std::logic_error("Muse Glimmer: an invalid decode batch");
     }
     bool settled = !filling_; // the round's times are its own calls' alone
+    std::span<const TokenId> answer;
     for (std::size_t r = 0; r < rows.size(); ++r) {
         Lane& l = lane(rows[r]);
         if (budgets[r].generated_tokens_remaining == 0 || l.processed < l.prompt || l.tokens.size() <= l.processed) {
             throw std::logic_error("Muse Glimmer: a row without a token to decode");
+        }
+        // After a reasoning close, try the ordinary answer header in the same
+        // call as the pending inputs. All columns use the reply kernels.
+        const auto pending = static_cast<std::uint32_t>(l.tokens.size()) - l.processed;
+        if (pending > 1 && rows.size() == 1 && drafter_ && policy_ && plan_.spec.header &&
+            !l.media && !l.gate.cut() && l.options.constraint.empty() &&
+            !l.options.sampling.presence_penalty && !l.options.sampling.frequency_penalty) {
+            const auto& header = l.source->answer_header;
+            const auto width = pending + header.size();
+            if (!header.empty() && l.tokens.back() != kMessageBody && header.size() <= plan_.spec.header && header.size() <= plan_.spec.overhang() &&
+                budgets[r].generated_tokens_remaining > header.size() && width <= plan_.spec.chunk &&
+                width <= kMaxDraftWidth && l.processed + width <= plan_.spec.context &&
+                l.processed + width <= target_segment_end(l.processed)) {
+                answer = header;
+                continue;
+            }
         }
         // Control spans leave several pending inputs; the last stays the round's anchor.
         while (l.processed + 1 < l.tokens.size()) {
@@ -622,7 +685,19 @@ PendingBatch Program::decode(std::span<const SequenceHandle> rows, std::span<con
                                                          static_cast<std::uint32_t>(l.tokens.size()) - 1 - l.processed), 0);
         }
     }
-    PendingBatch batch = policy_ ? tree_round(rows, budgets, settled, masks) : chain_round(rows, budgets, masks);
+    PendingBatch batch = [&] {
+        if (answer.empty()) { return policy_ ? tree_round(rows, budgets, settled, masks) : chain_round(rows, budgets, masks); }
+        Lane& l = lane(rows.front());
+        const auto pending = static_cast<std::uint32_t>(l.tokens.size()) - l.processed;
+        Drawn drawn = prompt_draw(rows, masks);
+        drawn.header = answer;
+        drawn.drafts[0] = static_cast<std::uint32_t>(answer.size());
+        drawn.stride = drawn.columns = 1 + drawn.drafts[0];
+        prompt_call(rows.front(), pending, drawn.columns, nullptr, nullptr, nullptr, nullptr, answer);
+        auto result = draw(rows, drawn, false, masks, {});
+        result.control_ = pending - 1;
+        return result;
+    }();
     batch.timing_      = unit.finish();
     const double spent = seconds(batch.timing_);
     for (const SequenceHandle s : rows) {
@@ -695,15 +770,16 @@ Program::Drawn Program::prompt_draw(std::span<const SequenceHandle> rows, runtim
     return drawn;
 }
 
-void Program::draw_columns(const Drawn& drawn, std::span<const SequenceHandle> rows, std::int32_t purpose) {
+void Program::draw_columns(const Drawn& drawn, std::span<const SequenceHandle> rows, bool prefill) {
     // Each column's route: a column past a row's drafts, or in no row, is drawn for nobody, with its neighbours.
     std::array<DrawKind, kMaxVerifyColumns> kinds;
-    std::array<bool, kMaxVerifyColumns> limited{};
+    std::array<bool, kMaxVerifyColumns> limited{}, opens{}; // opens: the draw after a prompt; a later one is as a decode round's
     kinds.fill(DrawKind::Winner);
     for (std::size_t r = 0; r < rows.size(); ++r) {
         const auto& s = lane(rows[r]).options.sampling;
         for (std::uint32_t c = drawn.first[r]; c <= drawn.first[r] + drawn.drafts[r]; ++c) {
             kinds[c]   = drawn.kinds[r];
+            opens[c]   = prefill && c == drawn.first[r];
             limited[c] = s.temperature > 0 && (s.top_k > 0 || s.top_p < 1 || s.min_p > 0);
         }
     }
@@ -723,10 +799,12 @@ void Program::draw_columns(const Drawn& drawn, std::span<const SequenceHandle> r
                 break;
             }
             if (kinds[c] != DrawKind::Greedy && route != DrawKind::Greedy && kinds[c] != route) { break; }
+            if (opens[c] != opens[first] && (kinds[c] != DrawKind::Greedy || route != DrawKind::Greedy)) { break; }
             if (kinds[c] != DrawKind::Greedy) { route = kinds[c], sampled = true; }
             limits = limits || limited[c];
             end    = c + 1;
         }
+        const std::int32_t purpose = opens[first] ? ops::kSamplePurposePrefill : ops::kSamplePurposeDecode;
         const int at = static_cast<int>(first), n = static_cast<int>(end - first);
         Tensor columns         = plan_.logits.bind(backing_).slice(1, at, n);
         Tensor output          = plan_.sampled.bind(backing_).slice(0, at, n);
@@ -798,6 +876,7 @@ PendingBatch Program::draw(std::span<const SequenceHandle> rows, const Drawn& dr
     std::array<TokenId, kMaxLaneColumns> line{};
     std::array<std::uint8_t, kMaxLaneColumns> parents{};
     const auto drafts = [&](std::size_t r) { // a chain's drafts, for a row whose sampling depends on them: the host waits for the drafter's
+        if (!drawn.header.empty()) { return drawn.header; }
         if (!drafts_read && drawn.drafts[r] != 0) {
             if (clock_ != nullptr) { clock_->begin_wait(); }
             CUDA_CHECK(cudaEventSynchronize(drafted_));
@@ -820,7 +899,7 @@ PendingBatch Program::draw(std::span<const SequenceHandle> rows, const Drawn& dr
         const std::size_t base = drawn.first[r];
         const std::uint32_t last = drawn.drafts[r];
         batch.sequences_[r]    = rows[r];
-        batch.offered_[r]      = last;
+        batch.offered_[r]      = drawn.header.empty() ? last : 0; // a header's tokens are no drafts of a round
         draws_[r]              = {};
         if (drawn.kinds[r] == DrawKind::Winner) { // the head has drawn it
             winners = true;
@@ -863,7 +942,8 @@ PendingBatch Program::draw(std::span<const SequenceHandle> rows, const Drawn& dr
             const auto* const node    = drawn.trees ? &drafts_[r].tree.node(c) : nullptr;
             const std::uint32_t depth = node != nullptr ? node->depth : c, parent = node != nullptr ? node->parent : c - 1;
             auto& config       = host[base + c];
-            at[base + c]       = static_cast<std::int32_t>(l.processed + depth);
+            // As the round that would draw it: after the prompt's own draw the lane's last token is not in its state yet.
+            at[base + c]       = static_cast<std::int32_t>(l.processed + depth - (prefill && c != 0 ? 1 : 0));
             closed[c]          = c != 0 && ban.active() && (closed[parent] || (node != nullptr ? node->token : drafts(r)[c - 1]) == ban.close);
             config.temperature = s.temperature;
             config.top_k       = s.top_k;
@@ -900,7 +980,7 @@ PendingBatch Program::draw(std::span<const SequenceHandle> rows, const Drawn& dr
             Tensor adjusted = logits(total);
             ops::apply_token_penalties(adjusted, kVocab, own, prefill ? nullptr : words.ids(), stream);
         }
-        draw_columns(drawn, rows, prefill ? ops::kSamplePurposePrefill : ops::kSamplePurposeDecode);
+        draw_columns(drawn, rows, prefill);
         results[0] = {back.tokens.data(), output.data, output.bytes()};
         results[1] = {back.errors.data(), status.data, status.bytes()};
     }
@@ -913,7 +993,7 @@ PendingBatch Program::draw(std::span<const SequenceHandle> rows, const Drawn& dr
     const auto index_prompts = [&] { // while the GPU computes the prompts' last call and draws
         for (std::size_t r = 0; prefill && r < rows.size(); ++r) { index_tokens(lane(rows[r]), rows[r].lane, kIndexedPerCall); }
     };
-    if (!prefill && drafter_) {
+    if (!prefill && drafter_ && drawn.header.empty()) {
         // While the host reads the draw and decides, the GPU projects the round's columns for the drafter: commit() then stores the
         // accepted ones' keys and values.
         CUDA_CHECK(cudaEventRecord(drawn_, stream));
@@ -969,7 +1049,10 @@ void Program::license(PendingBatch& batch, std::span<const SequenceHandle> rows,
         const std::uint32_t last = drawn.drafts[r];
         const DraftTree* const tree = drawn.trees ? &drafts_[r].tree : nullptr;
         if (runtime::testing::take_nonfinite_fault()) { back.errors[base] = 1; }
-        const auto offered = tree == nullptr && last != 0 ? drafter_->host_drafts(proposal_[r]).first(last) : std::span<const TokenId>{};
+        const auto offered = !drawn.header.empty() ? drawn.header
+                             : tree == nullptr && last != 0 ? drafter_->host_drafts(proposal_[r]).first(last)
+                                                            : std::span<const TokenId>{};
+        const std::uint32_t kept = l.processed + (batch.prefill_ ? 0 : 1); // the rows the first column's draw reads
         auto& path          = batch.paths_.of[r];
         std::uint32_t count = 0;
         // Each column is the target's own draw after the drafts on its path: the first that no draft after it matches ends the row.
@@ -982,7 +1065,7 @@ void Program::license(PendingBatch& batch, std::span<const SequenceHandle> rows,
             // A row the round keeps, or one of before; a rejected column's means nothing.
             const std::uint32_t own = ~std::uint32_t{0};
             if (flagged && batch.failures_[r] == runtime::PendingRowFailure::None &&
-                (back.unpackable[rows[r].lane] <= l.processed + count || (tree != nullptr && back.unpackable_columns[base + c] != own))) {
+                (back.unpackable[rows[r].lane] < kept + count || (tree != nullptr && back.unpackable_columns[base + c] != own))) {
                 batch.failures_[r] = runtime::PendingRowFailure::UnpackableKv;
             }
             if (batch.failures_[r] != runtime::PendingRowFailure::None) {

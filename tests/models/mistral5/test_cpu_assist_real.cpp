@@ -12,6 +12,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -20,6 +21,45 @@ namespace fs = std::filesystem;
 
 void require(bool ok, const char* why) {
     if (!ok) { throw std::runtime_error(why); }
+}
+
+// The full single-lane bank at the short-call cost boundary. Recompute the
+// prompt as experts become resident, without reusing any prompt state.
+void short_prompts(const char* file) {
+    EngineOptions o;
+    o.artifact_path = file;
+    o.max_concurrency = 1;
+    o.max_context = 512;
+    o.prefill_chunk = 128;
+    o.kv_capacity = KvCapacityPolicy::explicit_capacity(512);
+    o.kv_cache = KvCacheStorage::Int8Group64;
+    o.dense_weights = DenseWeights::Dense8;
+    o.expert_state_off = true;
+    o.context_cache.enabled = false;
+    Engine engine(o);
+    RequestOptions request;
+    request.execution.requested_output_tokens = 1;
+    request.execution.constraint.steps = {{2000}};
+    request.execution.constraint.capture_logits = true;
+    request.output.raw = true;
+    request.stop.include_model_defaults = false;
+    for (int n : {32, 64, 65, 96, 128}) {
+        std::vector<TokenId> prompt(n);
+        for (int i = 0; i < n; ++i) { prompt[i] = 2000 + (7919 * i + 37 * n) % 220000; }
+        const auto before = engine.runtime_stats().expert_cache.value_or(ExpertCacheTotals{});
+        const auto cold = engine.generate(engine.prepare_tokens(prompt), request);
+        const auto first = engine.runtime_stats().expert_cache.value();
+        const auto warm = engine.generate(engine.prepare_tokens(prompt), request);
+        const auto last = engine.runtime_stats().expert_cache.value();
+        require(first.cpu_served > before.cpu_served, "no CPU miss in short prompt");
+        require(last.hits - first.hits != first.hits - before.hits, "unchanged short prompt placement");
+        require(cold.constrained_draws.size() == 1 && warm.constrained_draws.size() == 1 &&
+                cold.constrained_draws[0].logits.size() == 262144 &&
+                cold.constrained_draws[0].logits == warm.constrained_draws[0].logits,
+                "expert placement changed short prompt logits");
+        std::printf("PASS %d-token prompt: CPU jobs %llu, unchanged logits after placement changed\n",
+                    n, static_cast<unsigned long long>(first.cpu_served - before.cpu_served));
+    }
 }
 
 void run(const char* file, const fs::path& dir) {
@@ -171,6 +211,48 @@ void run(const char* file, const fs::path& dir) {
         }
     }
 
+    // Prompts on the BF16 expert kernels. Experts of few of a call's columns keep the exact sums, which the CPU shares: in wide calls by
+    // default, in short ones with mxfp4-bf16-short-prompt. A prompt's logits are the same wherever its experts were.
+    struct PromptCase {
+        int tokens;
+        bool named;
+    };
+    for (const auto& [tokens, named] : {PromptCase{1900, false}, PromptCase{600, true}}) {
+        auto mixed = o;
+        mixed.expert_state_off = true;
+        mixed.expert_state_path.clear();
+        mixed.fast_paths = true;
+        mixed.max_context = mixed.prefill_chunk = 2048; // whose workspace one layer's frames can lend
+        if (named) { mixed.fast_path_candidates = {FastPath::Mxfp4Bf16ShortPrompt}; }
+        Engine engine(mixed);
+        std::vector<TokenId> prompt(tokens);
+        for (int i = 0; i < tokens; ++i) { prompt[i] = 2000 + static_cast<TokenId>((7919LL * i) % 220000); }
+        auto ask = r;
+        ask.execution.requested_output_tokens = 1;
+        ask.execution.constraint.steps.resize(1);
+        std::vector<float> first;
+        std::uint64_t hits = 0, cold_hits = 0, served = 0;
+        for (int i = 0; i < 12; ++i) {
+            const auto before = i ? *engine.runtime_stats().expert_cache : ExpertCacheTotals{};
+            const auto result = engine.generate(engine.prepare_tokens(prompt), ask);
+            const auto now = *engine.runtime_stats().expert_cache;
+            require(result.constrained_draws.size() == 1 && result.constrained_draws[0].logits.size() == 262144, "prompt logits");
+            const auto& got = result.constrained_draws[0].logits;
+            hits = now.hits - before.hits;
+            if (i) {
+                require(std::equal(got.begin(), got.end(), first.begin()), "a prompt's logits follow its experts' placement");
+            } else {
+                first = got;
+                cold_hits = hits;
+                served = now.cpu_served;
+                require(served, "no expert of a prompt call reached the CPU");
+            }
+        }
+        require(hits > cold_hits, "no expert moved between the prompts");
+        std::printf("PASS prompt of %d tokens: %llu experts on the CPU, resident %llu then %llu, the same logits\n", tokens,
+                    static_cast<unsigned long long>(served), static_cast<unsigned long long>(cold_hits), static_cast<unsigned long long>(hits));
+    }
+
     auto tail = o;
     tail.expert_state_off = true;
     tail.expert_state_path.clear();
@@ -223,7 +305,14 @@ void run(const char* file, const fs::path& dir) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--short-prompts") {
+        const auto* full = std::getenv("INFERNIX_TEST_MISTRAL5_FULL");
+        if (!full || !*full) { return 77; }
+        try { short_prompts(full); }
+        catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
+        return 0;
+    }
     const auto* file = std::getenv("INFERNIX_TEST_MISTRAL5_SLICE");
     const auto* dir = std::getenv("INFERNIX_TEST_MISTRAL5_CPU_DIR");
     if (!file || !*file || !dir || !*dir) { return 77; }

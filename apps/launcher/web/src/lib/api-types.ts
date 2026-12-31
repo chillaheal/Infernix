@@ -467,8 +467,8 @@ export interface LaunchScript {
 
 /** POST /launcher/api/models/{id}/plan `{ args?, env? }` (default: the saved configuration):
  * `infernix-serve --plan`, the Engine's own sizing for these parameters on this machine without
- * loading the weights. Takes a few seconds; the loaded model keeps running (its memory counts as
- * used unless it is the one planned, then its own share is counted as available). */
+ * loading the weights. Takes a few seconds; the loaded model keeps running, and the memory it holds
+ * counts as available (the summary says so), since it is unloaded before another one loads. */
 export interface FitPlan {
   /** False when this infernix-serve has no --plan (an older build): nothing else is set. */
   supported: boolean;
@@ -493,7 +493,7 @@ export interface FitPlan {
 
 export interface PlanBudget {
   total: number;
-  /** Free for the model now. */
+  /** Free for the model: free now, and what the loaded model holds. */
   available: number;
   /** What the plan uses. */
   planned: number;
@@ -790,8 +790,12 @@ export interface MetricsSnapshot {
     no_progress_s?: number;
     /** Stalls healed that way since the server started. */
     no_progress_recoveries?: number;
+    /** Output tokens over the whole of the last reporting interval, prompts and idle time included. */
     tok_s: number | null;
     tok_s_mean: number | null;
+    /** The same tokens over the interval's decode time, as the statistics' decode_tok_s: null when nothing decoded in
+     * it. Absent from servers built before 2026-12-29. */
+    decode_tok_s?: number | null;
     prefill_tok_s_mean: number | null;
     start_time: number;
     instance_id: string;

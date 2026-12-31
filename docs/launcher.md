@@ -109,10 +109,13 @@ One page, top to bottom:
   long (`live.no_progress_s`; it recovers by itself after two minutes by failing the running requests,
   [serving](serving.md)), and **Stalls recovered** counts the times it did. **Restart** and **Switch now** cancel the
   running requests, so they ask first while there are some.
-- **Inference gauges**: speedometer dials for decode tok/s (live while generating), prefill tok/s,
+- **Inference gauges**: speedometer dials for decode tok/s, prefill tok/s,
   time to first token, prompt-cache hit rate, and, when the model reports them, the VRAM expert-cache
   hit rate and drafter acceptance. A dial reads the last ten requests; under it are the session's
   value and the best (or, for time to first token, the slowest) of the requests the server keeps.
+  The decode dial counts all requests' output tokens over the time spent decoding. It is **live** while the
+  server's last reporting interval (5 seconds) decoded anything, and then a line under it gives the same tokens over
+  the whole interval, the time spent on prompts included.
 - **System gauges**: CPU, RAM, GPU and VRAM use, each with a 10-minute history and, under the dial,
   the CPU and GPU temperatures, the GPU's power and the server process's memory. **All gauges** adds
   dials for the CPU and GPU temperature, GPU power and PCIe traffic to and from the GPU (the expert
@@ -128,7 +131,10 @@ One page, top to bottom:
   taken to be the one of compute capability 12.0 (the only kind `infernix-serve` runs on) with the most VRAM
   (the first of equals in the driver's order): CUDA numbers the fastest device first, so on a PC with a smaller
   or older second card `infernix-serve`'s default `--device 0` is that one. The same GPU sizes the default launch
-  parameters and the advice for a load that does not fit. When NVML has given no GPU's figures for a minute (after
+  parameters and the advice for a load that does not fit. A fit plan credits the loaded process's VRAM
+  only on a matching device. It uses the settings at process start, so saving a new device selection
+  affects this credit only after a restart. When several GPUs are present and the launcher cannot
+  identify the running device, only the process's RAM counts as available. When NVML has given no GPU's figures for a minute (after
   a driver update, say), the launcher opens it again.
 
   A dial is one arc in the accent colour, a needle and the reading. The dials with a limit turn
@@ -427,8 +433,12 @@ the residual), the CUDA graph reserve, expert cache, headroom), the RAM (experts
 table, what stays free), and the largest `--max-context` that fits. Qwen4-35B-A3B with resident experts under
 `--kv-capacity auto` shows the KV capacity as a range: the start backs what its CUDA graphs leave of their reserve
 once they are captured, so the pool it reports lies between the two. A configuration that does not
-fit gets the same suggestions as a failed load ([Watchdog](#watchdog)). The plan reads the GPU as it
-is now, so a loaded model's memory counts against it; unload first to plan for an empty GPU.
+fit gets the same suggestions as a failed load ([Watchdog](#watchdog)). A model can stay loaded
+and keep answering while you check another: the VRAM and RAM it holds, by its own metrics, count as free, since it is
+unloaded before the other loads (`--plan-freed-vram-mib`, `--plan-freed-ram-mib`), and the answer says so. What other
+programs hold still counts as used. A loaded model's memory counts as used only while it is still loading, where its
+server does not report its memory or is on another GPU (its VRAM), or where the installed `infernix-serve` is older than
+these options; the answer says that too.
 Turning on **Vision** checks at once: the vision tower takes VRAM a 27B's default context was sized
 without, so the default context no longer fits beside it (on a 32 GB GPU the official NVFP4 27B
 fits 177,856 tokens with `--vision` against 222,272 without). Setting or changing the **LoRA adapter** checks at

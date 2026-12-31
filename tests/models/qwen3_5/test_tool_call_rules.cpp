@@ -371,9 +371,8 @@ TableCheck check_table(const Vocabulary& vocabulary, const CallFramingTable& tab
     return checked;
 }
 
-void check_tables(const Vocabulary& vocabulary, bool every_depth) {
-    const CallFramingTable table(std::make_shared<const std::vector<std::string>>(vocabulary.tokens),
-                                 vocabulary.tool_call);
+void check_tables(const Vocabulary& vocabulary, const infernix::text::GrammarCompiler& compiler, bool every_depth) {
+    const CallFramingTable table(compiler, vocabulary.tool_call);
     std::vector<std::int32_t> empty;
     for (std::size_t id = 0; id < vocabulary.tokens.size(); ++id) {
         if (vocabulary.tokens[id].empty() && static_cast<std::int32_t>(id) != vocabulary.tool_call) {
@@ -1058,9 +1057,50 @@ void check_open_names(const Vocabulary& vocabulary, infernix::text::GrammarCompi
     std::cout << vocabulary.name << ": open names checked\n";
 }
 
-void check(const Vocabulary& vocabulary, bool every_depth) {
-    check_tables(vocabulary, every_depth);
+void check_moved_tool_errors() {
+    const auto vocabulary = synthetic();
     infernix::text::GrammarCompiler compiler(vocabulary.tokens, vocabulary.eos, 32 * 1024 * 1024);
+    auto calls = *contract(false, {});
+    (void)frontend::compile_tool_values(compiler, calls);
+    auto& tool = calls.tools.front();
+    tool.schema_json = R"({"type":"object","properties":{"x":{"type":"invalid"}}})";
+    tool.grammar_schema_json = tool.schema_json;
+    for (std::size_t i : {1U, 3U}) {
+        tool.name = "changed" + std::to_string(i);
+        tool.declaration_index = i;
+        try {
+            (void)frontend::compile_tool_values(compiler, calls);
+            require(false, "a changed schema escaped validation");
+        } catch (const infernix::RequestError& error) {
+            require(error.pointer().starts_with("/" + std::to_string(i) + "/parameters") &&
+                        std::string_view(error.what()).find(tool.name) != std::string_view::npos,
+                    "a schema error named the wrong tool");
+        }
+    }
+}
+
+void check_spelling_order() {
+    // Stop tokens can have bytes. Empty markers and the tool opener are not name prefixes.
+    const std::vector<std::string> tokens{"thing", "", "the", "<tool_call>", "th", "th", "\xFF", "a", "<to"};
+    infernix::text::GrammarCompiler compiler(tokens, {0, 1, 2}, 1024 * 1024);
+    const CallFramingTable table(compiler, 3);
+    for (const std::string prefix : {"", "t", "th", "the", "thi", "<", "<tool", "\xFF"}) {
+        const auto actual = table.starting(prefix);
+        std::vector<std::int32_t> want;
+        for (std::int32_t i = 0; i < static_cast<std::int32_t>(tokens.size()); ++i) {
+            const auto& text = tokens[static_cast<std::size_t>(i)];
+            if (i != 3 && !text.empty() && text.starts_with(prefix)) { want.push_back(i); }
+        }
+        const auto less = [&](std::int32_t a, std::int32_t b) {
+            return tokens[static_cast<std::size_t>(a)] < tokens[static_cast<std::size_t>(b)];
+        };
+        require(std::ranges::is_sorted(actual, less) && std::ranges::is_permutation(actual, want), "wrong tool name prefix set");
+    }
+}
+
+void check(const Vocabulary& vocabulary, bool every_depth) {
+    infernix::text::GrammarCompiler compiler(vocabulary.tokens, vocabulary.eos, 32 * 1024 * 1024);
+    check_tables(vocabulary, compiler, every_depth);
     check_walks(vocabulary, compiler);
     check_framing(vocabulary, compiler);
     check_template_joins(vocabulary, compiler);
@@ -1073,6 +1113,8 @@ void check(const Vocabulary& vocabulary, bool every_depth) {
 
 int main() {
     try {
+        check_spelling_order();
+        check_moved_tool_errors();
         client_strict_values();
         check(synthetic(), true);
         if (const std::optional<Vocabulary> vocabulary = real()) {

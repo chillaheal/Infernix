@@ -118,6 +118,7 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--ram-free-mib"},
     ServeOptionArity{"--ram-resize"},
     ServeOptionArity{"--keep-awake"},
+    ServeOptionArity{"--gpu-awake-seconds"},
     ServeOptionArity{"--cpu-rates"},
     ServeOptionArity{"--expert-ram-mib"},
     ServeOptionArity{"--expert-ram-layout"},
@@ -176,6 +177,8 @@ constexpr std::array kServeOptionArities{
     ServeOptionArity{"--log-level"},
     ServeOptionArity{"--gpu-step-trace", false},
     ServeOptionArity{"--plan"},
+    ServeOptionArity{"--plan-freed-vram-mib"},
+    ServeOptionArity{"--plan-freed-ram-mib"},
 };
 
 #ifdef INFERNIX_IMAGE
@@ -312,6 +315,18 @@ std::uint64_t parse_u64(const char* text, const char* label) {
     return static_cast<std::uint64_t>(value);
 }
 
+// --plan and what it counts as free. Apart from the parser's chain of branches, which is as deep as MSVC nests blocks (C1061).
+void set_plan_option(ServeOptions& options, const std::string& arg, const char* value) {
+    if (arg == "--plan") {
+        options.plan_path = value;
+        if (options.plan_path.empty()) { throw std::invalid_argument("--plan must name a file"); }
+        return;
+    }
+    const std::uint64_t mib = parse_u64(value, arg.c_str() + 2);
+    if (mib > (std::numeric_limits<std::uint64_t>::max() >> 20)) { throw std::invalid_argument(arg + " is out of range"); }
+    (arg == "--plan-freed-vram-mib" ? options.plan_release.vram_bytes : options.plan_release.ram_bytes) = mib << 20;
+}
+
 std::size_t parse_host_context_mib(const char* text) {
     constexpr std::size_t bytes_per_mib = 1ULL << 20;
     constexpr std::size_t maximum       = std::numeric_limits<std::size_t>::max();
@@ -416,6 +431,10 @@ std::string serve_usage_text(const char* argv0) {
            "                             weight is uploaded), write the plan to FILE as\n"
            "                             JSON and exit: 0 it fits, 3 it does not (the\n"
            "                             plan's error says why), 1 no plan could be made\n"
+           "  --plan-freed-vram-mib N    with --plan: count N MiB of the VRAM in use as free\n"
+           "                             (a server that will have stopped by then; the\n"
+           "                             launcher gives its loaded model's)\n"
+           "  --plan-freed-ram-mib N     with --plan: the same for system RAM\n"
            "\n"
            "MODEL & CONTEXT\n"
            "  --max-context N|auto       max context tokens per request (default 8192); auto\n"
@@ -429,10 +448,11 @@ std::string serve_usage_text(const char* argv0) {
            "                             costs Device memory like any lane (logged at startup);\n"
            "                             --max-concurrency plus N is at most 8 (default 0)\n"
            "  --prefill-groups on|off    on (default): prompts admitted together prefill their\n"
-           "                             last units in one call where the model admits it, so\n"
+           "                             compatible units in one call where supported, so\n"
            "                             the set finishes sooner and the last one's first token\n"
            "                             comes earlier, the first ones' later; off: one per call.\n"
-           "                             Mistral 5 Nano: with --fast-path prefill-groups\n"
+           "                             Mistral 5 Nano: automatic for Dense8 with INT8 KV\n"
+           "                             and more than 128 fresh prompt tokens per request.\n"
            "  --prefill-chunk N          prefill chunk size: Muse 1-2048, other models multiple of 128\n"
            "                             (default 16384 with offloaded experts, on Mistral 5\n"
            "                             Nano the widest up to it that fits; 4096 on Inkling 2\n"
@@ -691,6 +711,11 @@ std::string serve_usage_text(const char* argv0) {
            "                             request runs, or within ten minutes of the last\n"
            "                             one (an agent's tools run between its requests);\n"
            "                             the screen may still turn off. No effect on Linux\n"
+           "  --gpu-awake-seconds N      hold the GPU's clocks up for N seconds after the\n"
+           "                             last request, 0 to 3600 (default 0: off). An idle\n"
+           "                             GPU lowers them after about 5 s, and the next\n"
+           "                             reply then starts 0.1 to 0.2 s later. Holding\n"
+           "                             them takes about 75 W on an RTX 5090\n"
            "  --cpu-rates saved|measure  Qwen4 and Mistral 5 CPU expert teams. Saved\n"
            "                             (default) uses matching rates beside the expert\n"
            "                             state or measures on first use. Measure probes\n"
@@ -1145,6 +1170,7 @@ std::filesystem::path requested_plan_path(int argc, char** argv) noexcept {
 
 ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchitectureReader reader) {
     ServeOptions options;
+    bool plan_memory_given = false;
     infernix::product::DynamicLoraOptions conditional;
     options.startup_argv.reserve(static_cast<std::size_t>(argc));
     bool redact_next = false;
@@ -1216,6 +1242,11 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
             const std::string mode = require_value("--keep-awake");
             if (mode != "on" && mode != "off") { throw std::invalid_argument("--keep-awake must be on or off"); }
             options.keep_awake = mode == "on";
+            continue;
+        }
+        if (arg == "--gpu-awake-seconds") {
+            options.gpu_awake_seconds = static_cast<std::uint32_t>(parse_nonnegative_int(require_value("--gpu-awake-seconds"), "gpu-awake-seconds"));
+            if (options.gpu_awake_seconds > 3600) { throw std::invalid_argument("--gpu-awake-seconds must be in [0,3600]"); }
             continue;
         }
         if (arg == "--gpu-step-trace") {
@@ -1808,9 +1839,9 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
             options.greedy = true;
         } else if (arg == "--log-level") {
             options.log_level = product::parse_log_level(require_value("--log-level"));
-        } else if (arg == "--plan") {
-            options.plan_path = require_value("--plan");
-            if (options.plan_path.empty()) { throw std::invalid_argument("--plan must name a file"); }
+        } else if (arg.starts_with("--plan")) {
+            set_plan_option(options, arg, require_value(arg.c_str()));
+            if (arg != "--plan") { plan_memory_given = true; }
         } else {
             throw std::logic_error("serve option " + arg + " has no parser");
         }
@@ -1956,6 +1987,9 @@ ServeOptions parse_serve_options(int argc, char** argv, product::ArtifactArchite
     }
     if (options.ngram_native_sessions && options.speculative.ngram_archive_bytes == 0) {
         throw std::invalid_argument("--ngram-native-sessions requires --ngram-archive-mib");
+    }
+    if (plan_memory_given && options.plan_path.empty()) {
+        throw std::invalid_argument("--plan-freed-vram-mib and --plan-freed-ram-mib require --plan");
     }
     if (options.request_log_rotation.max_bytes != 0 && options.request_log_jsonl.empty()) {
         throw std::invalid_argument("--request-log-max-mib requires --request-log-jsonl");

@@ -3,6 +3,7 @@
 #include "models/mistral5/load/trunk.h"
 #include "runtime/expert_offload/expert_stream.h"
 
+#include <functional>
 #include <span>
 
 namespace infernix::models::mistral5 {
@@ -15,6 +16,14 @@ struct ExpertStream {
     CudaCompletionEvent& done;
 };
 
+// A prompt call's guess of each routed layer's experts, made a layer early: the router input of the routed layer before it, through
+// its own router. It chooses which records cross PCIe while the layer before still computes, never what is computed.
+struct RouteGuess {
+    std::int32_t* offsets;     // pinned [experts + 1]: the guessed entries by expert, as MoeDispatch::offsets
+    CudaCompletionEvent& told; // behind the kernel that writes them
+    std::function<void(std::uint32_t bank, std::span<const std::int32_t> columns)> plan; // before the bank's launches
+};
+
 struct TrunkWorkspace {
     std::size_t main, experts;
 };
@@ -24,7 +33,8 @@ struct TrunkWorkspace {
 // supplies both selectors. The caller owns the position and append tables.
 // The routed experts' arithmetic in prompt and scoring calls. Decode and
 // verification always take the exact A16 route.
-enum class PromptExperts : std::uint8_t { A16, Bf16, A4 };
+// Mixed: A16 (the CPU's sums) for experts of at most kMixedExactColumns of the call's columns, Bf16 for the others.
+enum class PromptExperts : std::uint8_t { A16, Bf16, Mixed, A4 };
 
 // The widest call whose missing experts the CPU may take, prompts of 16-bit experts aside.
 inline constexpr int kCpuSharedColumns = 64;
@@ -51,13 +61,13 @@ struct TrunkCall {
     void* exchange = nullptr;
     // Several requests' prompt columns, in column order. Each one's
     // mixers run on its own columns and state, in place of `recurrent`
-    // and `sparse`. Successive chunks of one request name the same
-    // state: each layer runs them in order. Empty: the call is one
-    // sequence or batch.
+    // and `sparse`. Each layer visits successive chunks in order.
+    // An intermediate snapshot can use a separate output slot.
     struct Segment {
         int first = 0, columns = 0;
         std::span<GdpState> recurrent;
         SparseMqaCall sparse;
+        std::span<const GdpState> initial{}; // empty for in-place updates
     };
     std::span<const Segment> segments;
     int widest_segment = 0; // workspace plan only: the mixers' most columns (0: the call's)
@@ -75,6 +85,7 @@ struct TrunkCall {
     // A wide prompt call's records copied ahead of their layers. Null
     // or inactive, every miss is staged.
     runtime::expert_offload::ExpertStream* ahead = nullptr;
+    const RouteGuess* guess = nullptr; // the stream is gated: each layer's copies follow this guess
 };
 
 [[nodiscard]] TrunkWorkspace trunk_workspace_bytes(const TextTrunk& trunk, int max_columns, int max_context,

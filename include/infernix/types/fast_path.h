@@ -284,10 +284,14 @@ enum class FastPath : std::uint8_t {
     // cores, in one reduction order, so chunk boundaries do not change a prompt's result. Decode, verification and
     // replayed output tokens keep their own order.
     Bf16PromptMma,
-    // Nano. Prompt and scoring calls run the routed MXFP4 experts on BF16 tensor cores: exact weights and BF16 x and h
-    // with one FP32 sum over K, instead of exact integer sums of 16-bit fixed-point inputs. A column's result depends on
-    // neither the call's width nor its other columns. Decode, verification and replayed output tokens stay exact.
+    // Nano. Prompt and scoring calls run the routed MXFP4 experts on 8-bit tensor cores: exact weights and BF16 x and h as two MXFP8
+    // terms each, with one FP32 sum over K, instead of exact integer sums of 16-bit fixed-point inputs. Where the CPU shares a call's missing
+    // experts, calls of up to 1,535 columns keep the exact sums for every expert and, with up to four lanes, wider ones up to
+    // 14,336 for the experts that at most 16 of the columns read. Decode, verification and replayed output tokens stay exact.
     Mxfp4Bf16Prompt,
+    // Nano, beside mxfp4-bf16-prompt. Calls of 129 to 1,535 columns too keep the exact sums only for the experts that at most 16
+    // of their columns read. Scoring takes it as well, and then computes every window whole.
+    Mxfp4Bf16ShortPrompt,
     // Muse Glimmer 1.5: the W4A16 attention projections take each column's activations as two NVFP4 terms under a power-of-two scale,
     // on the FP4 Tensor Cores (ops/linear/nvfp4/nvfp4_column_terms.h), in every call and at every width: a token's bits do not
     // depend on the call. The prefix-cache signature names the route.
@@ -308,9 +312,13 @@ enum class FastPath : std::uint8_t {
     // otherwise takes copy rounds of at most 16 columns on decoding's kernels. Its tokens are still the model's own draws, on the prompt kernels in decoding's 16-bit class:
     // a reply's text can part from the one that copy rounds give (runtime/speculative/block_copies.h). The NVFP4 artifacts' default since 2026-12-28.
     BlockCopies,
+    // Muse Glimmer 1.5: a prompt's last call takes the reply's likeliest header (` to=self<|message|>`, which no client is shown) after the prompt and
+    // verifies it as drafts, so the reply's first text comes with the prompt's call and not a decode round later. Its tokens are still the
+    // model's own draws, but the header and the token after it are computed on the prompt's kernels. The NVFP4 weights' default since 2026-12-30.
+    PromptHeaders,
 };
 
-inline constexpr std::array<FastPath, 56> kFastPaths{
+inline constexpr std::array<FastPath, 58> kFastPaths{
     FastPath::PromptPv8,           FastPath::DecodeSplit64,
     FastPath::Q8SlicedK,           FastPath::GdnConvFused,
     FastPath::QsaPrepareFused,     FastPath::Fp8A8Pair,
@@ -339,9 +347,11 @@ inline constexpr std::array<FastPath, 56> kFastPaths{
     FastPath::PrefillGroups,       FastPath::PromptPv16,
     FastPath::PromptInt8Scores,    FastPath::Q8DualInt8,
     FastPath::Q8DualInt8Input,     FastPath::Bf16PromptMma,
-    FastPath::Mxfp4Bf16Prompt,     FastPath::AttentionA4Residual,
+    FastPath::Mxfp4Bf16Prompt,     FastPath::Mxfp4Bf16ShortPrompt,
+    FastPath::AttentionA4Residual,
     FastPath::HeadA4Residual3,     FastPath::ReplyMlpA4Residual,
-    FastPath::ReplyMlpBf16,        FastPath::BlockCopies};
+    FastPath::ReplyMlpBf16,        FastPath::BlockCopies,
+    FastPath::PromptHeaders};
 
 [[nodiscard]] constexpr const char* fast_path_name(FastPath path) noexcept {
     switch (path) {
@@ -396,11 +406,13 @@ inline constexpr std::array<FastPath, 56> kFastPaths{
     case FastPath::Q8DualInt8Input: return "q8-dual-int8-input";
     case FastPath::Bf16PromptMma: return "bf16-prompt-mma";
     case FastPath::Mxfp4Bf16Prompt: return "mxfp4-bf16-prompt";
+    case FastPath::Mxfp4Bf16ShortPrompt: return "mxfp4-bf16-short-prompt";
     case FastPath::AttentionA4Residual: return "attention-a4-residual";
     case FastPath::HeadA4Residual3: return "head-a4-residual-3";
     case FastPath::ReplyMlpA4Residual: return "reply-mlp-a4-residual";
     case FastPath::ReplyMlpBf16: return "reply-mlp-bf16";
     case FastPath::BlockCopies: return "block-copies";
+    case FastPath::PromptHeaders: return "prompt-headers";
     }
     return "unknown";
 }

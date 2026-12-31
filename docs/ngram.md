@@ -199,7 +199,69 @@ array, the rows of a table or of a CSV file, a series of statements. Each field 
 
 - it stays the same, or comes round again;
 - it counts by equal steps, as a number or inside a text such as `user_017`;
-- it is the value of the next record of a list of JSON objects in the prompt, whatever the reply calls the field.
+- it follows a field of consecutive JSON objects or rows of a table in the prompt, even when the reply renames or reorders the fields or reverses the rows.
+
+JSON sources can be arrays of objects or positional rows such as [["east",12],["west",4],["north",8]].
+The predictor also looks inside a response envelope for such a list. Each positional field is identified by its index.
+A single JSON object can supply records keyed by ID, or equal-length arrays of scalar values, one per column.
+The predictor matches the outer keys as another field in the first case and lines up the array indices in the second.
+
+A flat array of strings or a run of bullet points can supply a single column.
+Other scalar sources include flat JSON key/value maps and single-quoted Python dictionary
+lists. Semicolon-separated CSV, INI sections, simple HTML table rows and CSV inside a JSON
+string can also supply records. These are bounded recognizers for draft candidates. They
+do not change how the model reads the original input.
+
+In generated rows, three equally spaced values can establish a step in minutes
+(`HH:MM` within a day), days (`YYYY-MM-DD` across month and leap-day boundaries)
+or spreadsheet columns (A through ZZZ). The predictor stops at the range limits.
+
+A reply can take every second, third or fourth row in either direction. Three matching
+positions are needed for these larger steps, with consecutive rows preferred on a tie.
+
+A reply may also select rows by a repeated field such as status. For the first 16 fields the predictor
+tries groups of at least three rows with the same value, using short values (up to 64 bytes) and
+two to eight distinct values. Original lists take priority on equal evidence. Extra selections share
+a limit of 16 lists, 4,096 field copies and 256 KiB of value text per predictor, plus their indices.
+
+Only the unused part of that allowance can supply extra row orders. A wide table with
+more columns than rows can be read down its columns. Adjacent rectangular tables
+of equal length can be combined on a unique first field with identical key sets
+or by position otherwise. Exact repeated rows can supply a shorter sequence
+in first-occurrence order when each first field identifies one distinct row.
+These extra views consider up to 256 rows, 64 columns and 256 bytes per cell.
+For competing alignments with equal votes the predictor checks up to three
+additional preceding values.
+
+Table sources include single-line CSV records (with doubled quotes inside quoted values), tab-separated rows and
+Markdown rows with outer pipes. The predictor looks for at least three consecutive rows with the same separator and
+column count and at least two populated cells per row. It considers up to 64 columns, 4,096 bytes per field, 64 tables
+and 16,384 cells across a prompt. These limits apply only to draft sources. They do not truncate the prompt or limit
+the reply. Values from a table only contribute to a draft after matching fields in the generated text.
+
+Other sources include rows of three or more columns separated by runs of spaces and SQL tuples
+with quoted literals, one tuple per line. Self-closing XML elements with double-quoted attributes
+and flat YAML sequences with two-space indentation can supply named fields. These recognizers
+look for repeated scalar data. They do not execute code or interpret a full document.
+
+A sequence of at least three logfmt rows can supply named fields. Each line needs the same
+number of distinct keys with nonempty values, in any order. Quoted values use JSON spelling.
+The table limits above also apply to those rows.
+
+Once other fields establish a row match, the predictor can also reuse fixed text around a variable
+value in a string or table cell. Two different values must fit the same prefix and suffix. A link
+made from an item code is one example.
+
+With an independent match for the record order, two distinct values can also establish a
+filename or stem extracted from a path, two fields joined directly or with one separating
+character, a decimal point placed in an integer, or an ISO date written with the year last.
+These predictions consider at most 64 fields and 256 bytes per input value. Further rows
+still require verification, including when the example was ambiguous.
+
+For the first 16 fields this matching can also learn a template containing two different
+fields, a constant trim from the ends of a value, thousands separators, doubled quotes for
+CSV, or integer sums, differences and products of two unsigned inputs up to nine digits each.
+These are guesses for the verifier. A model can still give an incorrect answer.
 
 The draft ends before the first field that follows none. It is verified like a copy: every token is the model's own draw, and the text is
 the one that the model writes without drafts. With Inkling 2's drafters a list's draft takes a round only where it is longer than the
@@ -215,6 +277,35 @@ Measured on 28 December 2026 (RTX 5090, tokens a second with and without, median
 | 60 lines of a table as JSON, two of its four values follow no rule | 928 -> 948 | 1,310 -> 1,321 | 411 -> 467 | 1,743 -> 1,797 | 1,237 -> 1,235 |
 
 Ordinary replies are level.
+
+### Drafting JSON from prompt tables
+
+On 30 December 2026 the change to read tables as sources reduced the time to return a complete JSON array.
+The baseline (`832ad9381`) already predicted JSON records and counters. Each column below compares it with
+the table predictor on the same RTX 5090 (517.5 W limit, memory clock 15,801 MHz under load, Windows x64,
+MSVC 14.52, CUDA 13.4). No kernel or precision setting changed.
+
+| Model | Mean request time, ms | Mean time to first token, ms | Decode tok/s | Four controls, mean request time, ms |
+|---|---:|---:|---:|---:|
+| Qwen4 35B NVIDIA NVFP4 Dense8 | 646 → 408 | 58 → 52 | 1,475 → 2,441 | 346 → 337 |
+| Muse Glimmer 1.5 30B NVFP4 | 659 → 337 | 44 → 47 | 1,208 → 2,565 | 541 → 546 |
+| Mistral 5 Nano 95B A7B | 1,431 → 1,125 | 180 → 188 | 630 → 843 | 835 → 830 |
+
+Each server handled two warm-ups and seven sequential greedy streaming chat requests, with automatic speculation,
+one lane, INT8 KV and an 8,192-token context. Qwen4 used its proposal head and RadixArk FP8 n-gram volume.
+Thinking was off on Qwen4, set to none on Muse and low with a 96-token budget on Nano. The three conversions
+were CSV, TSV and Markdown inventories of 36 rows with SKU, city, units and bin. Each pair ran again in reverse
+order on a second dataset, for six conversions per model. Request time includes prompt processing and streaming
+to the local client, excluding server startup. Decode rate divides the sum of token intervals by summed server decode time.
+
+All 18 arrays matched the supplied rows. Committed token IDs matched in all 42 comparisons. The controls
+were JSON to CSV, prose, code and prose about an input table. The slowest relative changes on a single control
+were +4.1% for Qwen4 prose, +8.3% for Muse JSON to CSV and +6.9% for Nano prose about a table. These short
+runs establish a benefit for converting tables, with no general first-token or ordinary chat speedup established.
+
+A separate Nano run with `--ngram-draft-tokens 15` instead of the automatic seven took 1,040 ms on average
+for the six conversions (916 decode tok/s), down another 7.5%. Prose took 872 ms against 823 ms with seven.
+Tokens still matched. The wider window was measured after the paired runs and remains an explicit option.
 
 ## Block copies
 
@@ -322,7 +413,9 @@ it left. There, within 64 tokens ahead of that place and 32 behind it, four equa
 minimum match stands, because short matches everywhere cost ordinary code 3.6 % through wrong copies.
 
 A change that the reply has made twice in the text it copies, such as a renamed function, is written into the copy at the next
-places too: at most 12 tokens replaced by at most 12, the latest 16 changes. It stops when the reply has kept the original as often.
+places too. For an insertion, the first unchanged token after it anchors the change and is copied with it.
+The latest 16 changes can each replace up to 12 tokens with up to 12, including any anchor. A change stops being
+proposed when the reply has kept the original as often.
 
 Source endings can need different surrounding text, such as tool-call framing.
 Admission looks ahead by two extra CPU tokens, leaving the last source token beyond
@@ -352,6 +445,35 @@ de-numbered source. Recognized separators include colon-space, tab, an arrow and
 an optional `L` prefix is supported. Indentation, CRLF and terminal newlines are preserved.
 Every model family takes them; Mistral 5 Nano and Inkling 2, whose tool calls carry JSON arguments, take them spelled as a JSON
 string, and with them the rest of each tool result of 64 bytes or more whose spelling differs there (a line break is `\n`).
+Additional copy sources can also come from user messages and tool results. Complete unified diff
+hunks supply their original and updated lines without patch markers. A multiline JSON string can supply
+decoded text with line breaks and quotes restored, for example the contents of a file returned
+by a tool. A multiline JSON document can also supply a compact copy, removing whitespace outside strings
+while preserving the original spelling of numbers and escapes. A fenced code block can supply
+a copy without the common leading whitespace of its nonblank lines. In messages up
+to 64 KiB, consecutive code blocks with the same language tag can be joined. A block
+containing quotes or backslashes can supply its JSON string spelling when needed.
+
+Messages of 128 bytes to 64 KiB can also supply a two-space rendering of a compact JSON object,
+or the lines of a file supplied as an array of strings. The object retains the original spelling
+of strings and numbers. Indentation stops at 16 levels or 64 KiB of output. Search results of
+the form PATH:LINE:TEXT and quoted mail starting with a greater-than sign and a space supply runs
+of at least three lines with the prefix removed. A terminal transcript can supply text without
+ANSI colour styles. A contiguous set of lines can supply reflowed prose, messages following
+ISO UTC timestamps and log levels, unchecked Markdown tasks, or the destinations of Markdown
+links. Other candidates include the labels of inline Markdown links, text with common
+HTML entities decoded, code without trailing comments, either side of a Git conflict,
+and the lines of numbered subtitles without timestamps. A JSON string containing an
+object or array can supply the decoded document, including single-line documents.
+Pasted prose can supply a plain-text copy with numeric references removed,
+paragraphs extracted from simple HTML, or repeated spaces and nonbreaking spaces
+normalized. Headings can supply a contents list. For Muse and Nano, user and tool
+text can also supply a version without inline Markdown emphasis and code markers
+or the lines spoken by one participant in a transcript. The Qwen frontend uses
+the last two sources only for tool results.
+Other file and console sources normalize CRLF to LF, expand leading tabs at four-column
+stops, or extract the entered Python statements from a REPL transcript.
+These proposals share the existing token budget and need target verification.
 Like message content in the prompt, the source is tokenized as ordinary text: a control-token
 spelling in it stays text.
 The original tool message, target tokens, positions and prefix-cache identity are unchanged.
@@ -361,6 +483,35 @@ Derived-source tokenization uses the engine's context budget and stops when that
 budget is exhausted. This only limits optional proposal sources: it never truncates
 the target prompt to make an oversized request valid. Preparation cancellation
 is checked around source tokenization.
+
+The only available tool can supply a name when the user gives just its arguments.
+Muse also considers an unnamed tool when exactly one declaration has the full
+field set of a supplied object. On Muse and Nano, a request to run a tool again
+with named overrides can reuse fields from the previous single call.
+
+For a named tool, the latest user instruction can supply a JSON object, named
+assignments, positional arguments, command flags or a quoted argument for a single-field
+schema. Muse also recognizes an unquoted path in prose. An explicitly declared array
+can take a flat list of JSON scalars. A fenced block can supply a single argument.
+A tool result can supply fields of the next requested call directly or from one
+unambiguous nested record. A single word or path on one line can supply a
+single string parameter. The Qwen frontend can also select an individual record
+from up to 64 entries using one equality in the request. Qwen and Nano can use
+a flat scalar object for an object parameter and combine a path with a fenced
+file body. Muse and Nano can take named parameters from an application link
+with printable form escapes. This reads text only and never opens a link.
+The proposals share the context-sized token limit with
+file listings. The frontends spell these proposals as Qwen XML,
+Muse ATEM or Nano v15. Only Nano's own framing writes control IDs. Its automatic MTP
+route can offer the argument suffix once the target has emitted the matching call marker,
+function name and argument marker. The ordinary minimum match still governs text lookup.
+
+A small copy ring reserves at most half its capacity for future output when admitting
+additional sources. Muse and Nano can also continue a short prompt matching the whole
+prefix of the previous history in an available index, including on a retry. A different
+short prefix starts a new index. This uses existing index storage and still requires space
+for the reply. A full retry in a small ring uses the same half-ring reservation
+as source admission. The original reservation still applies to a partial prefix.
 
 Every proposed token is verified by the target. MTP and DFlash retain their deterministic-draft
 acceptance paths; DFlash2 represents the proposal as a one-hot distribution in its existing

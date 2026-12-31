@@ -1,7 +1,9 @@
 #include "runtime/speculative/ngram_proposer.h"
 #include "runtime/speculative/ngram_listings.h"
+#include "models/tool_drafts.h"
 
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -13,8 +15,84 @@ static void require(bool condition, const char* message) {
     if (!condition) { throw std::runtime_error(message); }
 }
 
+static void test_tool_drafts() {
+    namespace draft = infernix::models::tool_drafts;
+    struct Tool { std::string name, schema; };
+    const std::vector<Tool> tools{{"open", R"({"properties":{"path":{"type":"string"}}})"},
+                                  {"find", R"({"properties":{"text":{"type":"string"},"count":{"type":"integer"}}})"}};
+    const auto predict = [&](std::string_view request, std::string_view result = {}) {
+        return draft::predict(request, result, tools, [](const Tool& tool) -> std::string_view { return tool.schema; },
+                              {.bare_paths = true, .infer_by_fields = true, .select_row = true, .query_fields = true});
+    };
+    const auto schema = [](const Tool& t) -> std::string_view { return t.schema; };
+    const auto implicit = predict(R"(Choose the operation for {"path":"foo.txt"})");
+    require(implicit && implicit->name == "open" && implicit->arguments["path"] == "foo.txt", "unique declaration");
+    require(!draft::predict(R"(Use {"path":"foo.txt"})", {}, std::vector<Tool>{tools.front(), {"save", tools[0].schema}}, schema, {.infer_by_fields = true}),
+            "ambiguous declaration");
+    const auto only = draft::predict(R"(Read "foo.txt".)", {}, std::vector<Tool>{tools.front()}, schema);
+    require(only && only->name == "open" && only->arguments["path"] == "foo.txt", "only available operation");
+    struct Part { std::string text; };
+    struct Previous { std::string name, arguments_json; };
+    using infernix::ChatRole;
+    struct Message { ChatRole role; std::vector<Part> parts; std::vector<Previous> tool_calls; };
+    std::vector<Message> messages{{ChatRole::Assistant, {}, {{"find", R"({"text":"one\ntwo","count":1})"}}},
+                                  {ChatRole::Tool, {{"OK"}}, {}}, {ChatRole::User, {{"find again with count=3"}}, {}}};
+    const auto update = draft::last_call(messages, tools, schema, {.update_call = true});
+    require(update && update->arguments["text"] == "one\ntwo" && update->arguments["count"] == 3, "partial update");
+    messages.front().tool_calls.push_back({"find", "{}"});
+    const auto ambiguous = draft::last_call(messages, tools, schema, {.update_call = true});
+    require(ambiguous && ambiguous->arguments.size() == 1, "mixed two prior calls");
+    const auto json = predict(R"(Use find with {"count":3,"text":"a\nb"} now)");
+    require(json && json->name == "find" && json->arguments.begin().key() == "count" &&
+            draft::scalar_text(json->arguments["text"]) == "a\nb", "user object order or text lost");
+    const auto pairs = predict(R"(find text="one = two, \"three\"" count=4)");
+    require(pairs && pairs->arguments["count"] == 4 && pairs->arguments["text"] == "one = two, \"three\"",
+            "assignment boundaries or value types");
+    const auto path = predict("Please open 'folder with spaces/item.txt'.");
+    require(path && path->arguments["path"] == "folder with spaces/item.txt", "quoted single argument");
+    const auto next = predict("find a file then open it", R"({"path":"tools/settings.ini","other":42})");
+    require(next && next->name == "open" && next->arguments.size() == 1 && next->arguments["path"] == "tools/settings.ini",
+            "result projection does not follow the declared fields");
+    const auto path_word = predict("Please open lib/client/view.cpp.");
+    require(path_word && path_word->arguments["path"] == "lib/client/view.cpp", "path punctuation");
+    const auto from_call = predict(R"(find("two, words", 7))");
+    require(from_call && from_call->arguments["text"] == "two, words" && from_call->arguments["count"] == 7,
+            "positional arguments");
+    const auto flags = predict("find --text hello --count 12");
+    require(flags && flags->arguments["text"] == "hello" && flags->arguments["count"] == 12, "command flags");
+    const auto block = predict("open\n\x60\x60\x60text\n  spaces\nnext\n\x60\x60\x60");
+    require(block && block->arguments["path"] == "  spaces\nnext", "fenced content boundaries");
+    const auto item = predict("find then open", R"({"items":[{"path":"src/lib.cpp","other":42}]})");
+    require(item && item->arguments.size() == 1 && item->arguments["path"] == "src/lib.cpp", "single result");
+    require(!predict("open", R"({"items":[{"path":"a"},{"path":"b"}]})") &&
+            !predict("find --count 3 --count 4") && !predict("find(1)") && !predict("open lib/a or lib/b"),
+            "ambiguous or partial tool data");
+    const std::vector<Tool> batch{{"read", R"({"properties":{"files":{"type":"array"}}})"}};
+    const auto chosen = predict("open where id=8.", R"({"items":[{"id":1,"path":"a"},{"id":8,"path":"b"}]})");
+    require(chosen && chosen->arguments["path"] == "b" &&
+            !predict("open where id=8", R"({"items":[{"id":8,"path":"a"},{"id":8,"path":"b"}]})"), "row selection");
+    const auto plain = predict("open", "src/b.cc\r\n");
+    require(plain && plain->arguments["path"] == "src/b.cc" && !predict("open", "a\nb\n"), "single line result");
+    const auto form = predict("find https://example.org/q?text=ask+me%2Fthree&count=42");
+    require(form && form->arguments["text"] == "ask me/three" && form->arguments["count"] == 42 &&
+            !predict("find https://example.org/q?text=%ff&count=42"), "decoded form fields");
+    const std::vector<Tool> output{{"write", R"({"properties":{"path":{"type":"string"},"content":{"type":"string"}}})"},
+                                   {"submit", R"({"properties":{"record":{"type":"object"}}})"}};
+    const auto file = draft::predict("write to 'a' \n\x60\x60\x60\n  first\nnext\n\x60\x60\x60", {}, output, schema, {.file_content = true});
+    require(file && file->arguments["path"] == "a" && file->arguments["content"] == "  first\nnext", "file path and fenced content");
+    const auto object = draft::predict(R"(submit {"record":{"count":42}})", {}, output, schema, {.object_fields = true});
+    require(object && object->arguments["record"]["count"] == 42 &&
+            !draft::predict(R"(write {"path":{"count":42}})", {}, output, schema, {.object_fields = true}), "typed object");
+    const auto files = draft::predict(R"(read {"files":["a","b"]})", {}, batch, [](const Tool& t) { return t.schema; });
+    require(files && files->arguments["files"].size() == 2 && files->arguments["files"][1] == "b", "typed array");
+    require(!predict("reopen 'x'") && !predict("find 'x'") && !predict("open path=\"unterminated") &&
+            !predict("open path=a path=b") && !predict("open", R"({"other":0})") &&
+            !predict(R"(open {"path":["nested"]})"), "ambiguous or malformed tool draft");
+}
+
 int main() {
     try {
+        test_tool_drafts();
         std::vector<int> source(128);
         std::iota(source.begin(), source.end(), 100);
         infernix::runtime::speculative::NgramProposer proposer(256, 1024);
@@ -191,7 +269,7 @@ int main() {
                 return count;
             };
             for (const bool tree : {false, true}) {
-                for (const std::vector<int>& name : {std::vector<int>{51, 52}, std::vector<int>{51}, std::vector<int>{51, 52, 53, 54}, std::vector<int>{}}) {
+                for (const std::vector<int>& name : {std::vector<int>{51, 52}, std::vector<int>{51}, std::vector<int>{51, 52, 53, 54}, std::vector<int>{}, std::vector<int>{51, 41, 42}}) {
                     // The fewest rounds that write the text (sixteen tokens each), and what two changes cost to learn: their own tokens and
                     // the few behind them that say where the copy goes on.
                     const int unchanged = kLines * 10, two = static_cast<int>(old_name.size()), changed = static_cast<int>(name.size()), learnt = 2 * (changed + 6);
@@ -199,6 +277,37 @@ int main() {
                     require(rounds(name, kLines, tree) <= fewest(unchanged + kLines * changed) + learnt, "a change seen twice is not carried to the next lines");
                     require(rounds(name, 6, tree) <= fewest(unchanged + 6 * changed + (kLines - 6) * two) + learnt, "a change that ended is still written into the drafts");
                 }
+            }
+        }
+
+        {
+            // A compact context can still admit a recent tool source.
+            NgramProposer small(8192, 4096);
+            const std::vector<int> source{11, 12, 13, 14, 15, 16, 17, 18};
+            const std::vector<std::vector<int>> sources{source};
+            small.ingest_latest(sources, 4087);
+            require(small.propose(std::span(source).first(4), 2, 4).tokens.empty(), "overcommitted listing");
+            small.ingest_latest(sources, 4086);
+            require(small.propose(std::span(source).first(4), 2, 4).tokens == std::vector<int>{15, 16}, "small-context listing lost");
+        }
+
+        {
+            // A short exact retry can copy a previous response. A changed
+            // suffix on the same short prompt must start a fresh index.
+            for (const auto capacity : {8192U, 16384U}) {
+                NgramProposer index(capacity, capacity / 2);
+                const std::vector<int> prompt{401, 402, 403, 404, 405, 406, 407, 408};
+                const std::vector<int> answer{81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92};
+                index.append(std::span<const int>(prompt));
+                index.append(std::span<const int>(answer));
+                require(index.begin(prompt, index.shared(prompt), NgramProposer::Reuse::AlsoShortRetry) == prompt.size(), "short retry dropped the prompt");
+                auto history = prompt;
+                history.insert(history.end(), answer.begin(), answer.begin() + 4);
+                index.append(std::span<const int>(answer).first(4));
+                require(index.propose(history, 5, 4).tokens == std::vector<int>(answer.begin() + 4, answer.begin() + 9),
+                        "previous answer lost after short retry");
+                history.back() = 900;
+                require(index.begin(history, index.shared(history), NgramProposer::Reuse::AlsoShortRetry) == 0 && index.shared(prompt) == 0, "unrelated short prefix retained");
             }
         }
 
@@ -459,7 +568,7 @@ int main() {
             };
             const auto spelled = [&](ListingText spelling, std::size_t most) {
                 std::vector<std::string> out;
-                for (const auto& ids : infernix::runtime::speculative::tool_listings({&result, 1}, most, spelling, bytes)) {
+                for (const auto& ids : infernix::runtime::speculative::message_listings({&result, 1}, most, spelling, bytes)) {
                     out.emplace_back(ids.begin(), ids.end());
                 }
                 return out;
@@ -482,7 +591,7 @@ int main() {
         require(ngram_numbered_sources(std::string("1: a") + '\0' + "b\n2: c\n3: d") ==
                     std::vector<std::string>{std::string("a") + '\0' + "b\nc\nd"},
                 "embedded NUL must not truncate a proposal source");
-        // tool_listings: the tool messages' numbered runs alone, in order, in the model's spelling, within a token budget.
+        // message_listings: the tool messages' numbered runs alone, in order, in the model's spelling, within a token budget.
         {
             namespace rs = infernix::runtime::speculative;
             using infernix::ChatMessage;
@@ -503,7 +612,7 @@ int main() {
             };
             const auto spelled = [&](rs::ListingText spelling, std::size_t most) {
                 std::vector<std::string> out;
-                for (const auto& tokens : rs::tool_listings(messages, most, spelling, bytes)) {
+                for (const auto& tokens : rs::message_listings(messages, most, spelling, bytes)) {
                     out.emplace_back();
                     for (const int token : tokens) { out.back().push_back(static_cast<char>(token)); }
                 }
@@ -517,6 +626,132 @@ int main() {
             require(spelled(rs::ListingText::Raw, 7) == std::vector<std::string>{first.substr(0, 2), "x\ny\nz"} &&
                         spelled(rs::ListingText::Raw, 5) == std::vector<std::string>{"x\ny\nz"} && spelled(rs::ListingText::Raw, 0).empty(),
                     "tool listings stop at the token budget, the newest result first in it");
+        }
+        {
+            namespace rs = infernix::runtime::speculative;
+            using infernix::ChatRole;
+            using rs::ListingText;
+            rs::RecordSources records;
+            const std::string csv = "label,qty\nbirch plywood,12\nbeech veneer,22\nspruce battens,42\nwallboard,81\n";
+            std::size_t budget = 256;
+            rs::append_record_text(records, R"({"stdout":"label,qty\nbirch plywood,12\nbeech veneer,22\nspruce battens,42\nwallboard,81\n"})", budget);
+            require(records.texts == std::vector<std::string>{csv} && budget + csv.size() == 256,
+                    "escaped table did not use the record byte budget");
+            const std::string pad(90, 'w');
+            const auto formatted = "{\n  \"note\": \"hello \\\"world\\\" " + pad + "\",\n  \"a\": [ 2, -3.0e5 ]\n}\n";
+            const auto compact = "{\"note\":\"hello \\\"world\\\" " + pad + "\",\"a\":[2,-3.0e5]}";
+            require(rs::listing_sources(formatted, ChatRole::User, ListingText::Raw) == std::vector<std::string>{compact},
+                    "JSON compaction changed a string or number");
+            require(rs::listing_sources(formatted + "trailing", ChatRole::User, ListingText::Raw).empty(),
+                    "invalid JSON document compacted");
+            const auto sources = [](const std::string& s) {
+                return rs::listing_sources(s, ChatRole::User, ListingText::Raw);
+            };
+            const auto obj = "{\"label\":\"" + pad + " \\\"{,}\\\"\",\"items\":[-0.3E+4,{ }],\"b\":true,\"z\":null}";
+            const auto pretty = "{\n  \"label\": \"" + pad + " \\\"{,}\\\"\",\n  \"items\": [\n    -0.3E+4,\n    {}\n  ],\n  \"b\": true,\n  \"z\": null\n}";
+            require(sources(obj) == std::vector<std::string>{pretty} && sources(obj + "]").empty(), "JSON indentation lost lexemes");
+            const auto file = "[\"a\",\"" + pad + "\",\"\",\"  " + pad + "\"]";
+            require(sources(file) == std::vector<std::string>{"a\n" + pad + "\n\n  " + pad + "\n"}, "file array lost line boundaries");
+            require(sources(file.substr(0, file.size() - 1) + ",5]").empty(), "mixed array copied");
+            const auto excerpt = pad + "\n  " + pad + "\n" + pad;
+            require(sources("> " + pad + "\n>   " + pad + "\n> " + pad) == std::vector<std::string>{excerpt},
+                    "mail quote depth");
+            const auto grep = "x.py:4:" + pad + "\nx.py:10:  " + pad + "\nx.py:21:" + pad;
+            require(sources(grep) == std::vector<std::string>{excerpt} && sources("z" + grep).empty(), "search file boundary");
+            const std::string prose = "The garden team will open the orchard before the afternoon workshop";
+            require(sources(prose + "\r\n" + prose + "\n" + prose + "\n" + prose + "\n\nAfter lunch.") ==
+                        std::vector<std::string>{prose + " " + prose + " " + prose + " " + prose}, "paragraph boundary");
+            std::string logs, tasks, links, messages, targets;
+            for (int i = 0; i < 4; ++i) {
+                const auto task = "Prepare the inventory for site " + std::to_string(i);
+                const auto url = "https://example.org/schedules/" + std::to_string(i);
+                messages += task + "\n";
+                targets += url + "\n";
+                logs += "2024-05-02T13:45:27.343Z INFO " + task + "\r\n";
+                tasks += "- [x] old item\n- [ ] " + task + "\n";
+                links += "- [schedule](" + url + ")\n";
+            }
+            const auto transcript = sources(logs);
+            require(std::ranges::find(transcript, messages) != transcript.end(), "log prefix");
+            const auto repeated = pad + "\n" + pad + "\n" + pad + "\n" + pad + "\n";
+            const auto windows = pad + "\r\n" + pad + "\r\n" + pad + "\r\n" + pad + "\r\n";
+            require(sources(windows) == std::vector<std::string>{repeated}, "CRLF conversion");
+            const auto indented = " \t" + pad + "\n\t\t" + pad + "\n  \t" + pad + " = '\t'\n";
+            require(sources(indented) == std::vector<std::string>{"    " + pad + "\n        " + pad + "\n    " + pad + " = '\t'\n"},
+                    "indentation tab stops");
+            const auto session = ">>> " + pad + "\n20\n>>> " + pad + "\n... " + pad + "\n>>> " + pad + "\n";
+            require(sources(session) == std::vector<std::string>{repeated}, "interpreter transcript");
+            const std::string marker(3, static_cast<char>(96));
+            const auto fragment = marker + "py\n" + pad + "\n" + pad + "\n" + marker;
+            require(sources(fragment + "\nexample\n" + fragment) == std::vector<std::string>{repeated}, "joined fragments");
+            const auto literal = marker + "py\none = \"two\"\n" + pad + "\nthree\n" + marker;
+            require(sources(literal) == std::vector<std::string>{"one = \\\"two\\\"\\n" + pad + "\\nthree"}, "quoted block");
+            require(sources(tasks) == std::vector<std::string>{messages}, "completed tasks included");
+            require(sources(links) == std::vector<std::string>{targets}, "link target extraction");
+            const std::string config = "host = \"https://site/ #local\"\nport = 123\nname = \"" + pad + "\"\n";
+            const auto commented = "host = \"https://site/ #local\" # host\nport = 123   # port\nname = \"" + pad + "\" # name\n";
+            require(sources(commented) == std::vector<std::string>{config}, "quoted comment marker removed");
+            const auto linked = "See [winter](https://site/a), [summer](https://site/b) or [spring](https://site/c) " + pad;
+            require(sources(linked) == std::vector<std::string>{"See winter, summer or spring " + pad}, "inline link text lost");
+            require(sources("x &lt; y &amp; z &gt; 0 &amp; &unknown; " + pad + pad) ==
+                        std::vector<std::string>{"x < y & z > 0 & &unknown; " + pad + pad}, "HTML entity copying");
+            const auto conflict = "header\n<<<<<<< left\n" + pad + "\n=======\n" + pad + "2\n>>>>>>> right\nfooter\n";
+            require(sources(conflict) == std::vector<std::string>{"header\n" + pad + "\nfooter\n", "header\n" + pad + "2\nfooter\n"},
+                    "conflict sides mixed");
+            require(sources(conflict.substr(0, conflict.find(">>>>>>>"))).empty(), "incomplete conflict");
+            const auto nested = "{\"payload\":\"{\\\"name\\\":\\\"" + pad + "\\\"}\"}";
+            require(sources(nested) == std::vector<std::string>{"{\"name\":\"" + pad + "\"}"}, "embedded JSON");
+            std::string subtitles;
+            for (int i = 1; i <= 4; ++i) {
+                subtitles += std::to_string(i) + "\n00:00:01,000 --> 00:00:02,000\n" + pad + "\n\n";
+            }
+            require(sources(subtitles) == std::vector<std::string>{pad + "\n" + pad + "\n" + pad + "\n" + pad + "\n"},
+                    "subtitle timing leaked");
+            const auto styled = "\x1b[1;33m" + pad + "\x1b[0m:\x1b[31m" + pad + "\x1b[m";
+            require(sources(styled) == std::vector<std::string>{pad + ":" + pad} && sources(styled + "\x1b[2J").empty(),
+                    "terminal style extraction");
+            const auto offers = [&](const std::string& input, const std::string& expected) {
+                const auto choices = sources(input);
+                return std::ranges::find(choices, expected) != choices.end();
+            };
+            require(offers("**Winter** and *summer* in \x60Paris\x60. " + pad + pad, "Winter and summer in Paris. " + pad + pad),
+                    "paired emphasis");
+            require(offers("<p>" + prose + "</p><p><em>" + prose + "</em></p>", prose + "\n\n" + prose), "paragraph text");
+            require(offers("Alpha [2], beta [11] and gamma [31]. " + pad + pad, "Alpha, beta and gamma. " + pad + pad), "numeric citations");
+            require(offers("One  two   three    four\xc2\xa0" "five " + pad + pad, "One two three four five " + pad + pad),
+                    "spaces in running text");
+            std::string document, titles, script, turns;
+            for (int i = 0; i < 4; ++i) {
+                const auto title = "Chapter on gardening " + std::to_string(i) + "\n";
+                document += "## " + title + "\x60\x60\x60\n# skip\n\x60\x60\x60\n";
+                titles += title;
+                script += "Host: Where?\nGuide: " + prose + std::to_string(i) + "\n";
+                turns += prose + std::to_string(i) + "\n";
+            }
+            require(offers(document, titles), "heading inside a code block");
+            require(offers(script, turns), "interleaved speakers");
+            const auto removed = "@@ -8,3 +8,0 @@\n-" + pad + "\n-  " + pad + "\n-" + pad;
+            require(sources(removed) == std::vector<std::string>{excerpt} && sources(removed.substr(0, 9)).empty(),
+                    "previous version of a deleted hunk");
+            const auto block = "```python\n    if ok:\n        " + pad + "\n\n    done()\n```";
+            require(rs::listing_sources(block, ChatRole::User, ListingText::Raw) ==
+                        std::vector<std::string>{"if ok:\n    " + pad + "\n\ndone()\n"}, "dedent lost relative spacing");
+            require(rs::listing_sources(block.substr(0, block.size() - 3), ChatRole::Tool, ListingText::Raw).empty(),
+                    "unclosed fence yielded code");
+            const std::string hunk = "@@ -8,3 +8,3 @@ title\n first\n-old\n+  " + pad + "\n last\n";
+            const std::string after = "first\n  " + pad + "\nlast\n";
+            require(rs::listing_sources(hunk + hunk, ChatRole::User, ListingText::Raw) ==
+                        std::vector<std::string>{after, after}, "patch hunks did not stay separate");
+            require(rs::listing_sources(hunk.substr(0, hunk.size() - 6), ChatRole::Tool, ListingText::Raw).empty(),
+                    "incomplete patch hunk");
+            const auto result = "{\"text\":\"file\\n\\t\\\"name\\\"\\n" + pad + "\"}";
+            require(rs::listing_sources(result, ChatRole::Tool, ListingText::Raw) ==
+                        std::vector<std::string>{"file\n\t\"name\"\n" + pad}, "multiline JSON escapes lost");
+            require(rs::listing_sources("Read the file\n  " + result, ChatRole::User, ListingText::Raw) ==
+                        std::vector<std::string>{"file\n\t\"name\"\n" + pad}, "instruction before JSON source");
+            require(rs::listing_sources("[" + result.substr(9), ChatRole::User, ListingText::Raw).empty(),
+                    "unquoted text extracted");
+            require(rs::listing_sources(result, ChatRole::Assistant, ListingText::Raw).empty(), "assistant listing duplicated");
         }
         // ingest_latest: the latest sources that leave room for the history and the output, and a copy runs through them.
         {

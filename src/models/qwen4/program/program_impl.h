@@ -845,6 +845,31 @@ public:
     };
     static std::vector<VerifiedShape> verified_shapes(const ProgramOptions& o, const DeviceLayout& d,
                                                       std::int32_t lanes);
+    // The canonical Qwen4-35B thinking close is 23 tokens. Other
+    // spellings of that length use exactly the same device inputs.
+    static constexpr int kCloseWidth = 23;
+    static constexpr int kCloseContext = 2048;
+    static bool captures_close(const ProgramOptions& o, const DeviceLayout& d) noexcept {
+        return o.resident_experts && d.lanes == 1 && d.dflash2 && !d.dspine2 && !d.mtp &&
+               !o.ablation_gate && d.chunk >= kCloseWidth && d.static_columns >= kCloseWidth;
+    }
+    static constexpr int kFirstPromptWidth = 16;
+    static constexpr int kLastPromptWidth = 56;
+    static constexpr int kPromptContext = 4096;
+    static constexpr int kDenseContext = 1024;
+    // Short single-lane verification only. Keep full-context graphs
+    // for the remainder of the request and all wider copies.
+    static int dense_widths(const ProgramOptions& o, const DeviceLayout& d, int widest) noexcept {
+        return captures_close(o, d) && o.max_context > kDenseContext && !o.causal_scoring ?
+            std::max(0, std::min(widest, 8) - 1) : 0;
+    }
+    static int prompt_graph_count(const ProgramOptions& o, const DeviceLayout& d) noexcept {
+        const auto last = std::min({kLastPromptWidth, d.chunk, d.static_columns});
+        // Capture a single prompt for lane zero even on multi-lane
+        // servers. GDN prompt state is fixed at capture (see run).
+        return o.resident_experts && d.dflash2 && !d.dspine2 && !d.mtp && !o.ablation_gate &&
+               !o.causal_scoring && last >= 48 ? last - kFirstPromptWidth + 1 : 0;
+    }
     // The CUDA graph executables a Program of `lanes` lanes can instantiate: the startup capture's, walked over the
     // same shapes, and the one-row copy widths it leaves to their first use (graph_first_use.h). The fixed pool's
     // reserve and the KV top-up price them (candidates RX-186, 2026-12-14: the plan counted every batch size and
@@ -1043,8 +1068,7 @@ public:
         }
         const std::size_t held = lane.proposer->begin(lane.history);
         lane.proposer->append(std::span<const std::int32_t>(lane.history).subspan(held));
-        // Then the prompt's numbered tool listings without their numbers (PreparedPromptData::ngram_sources), at which a
-        // copy of listed code would end line by line.
+        // Extra spellings from messages, such as code without line numbers.
         if (lane.prompt) {
             const auto& prompt = qwen3_5::PreparedPromptAccess::view(*lane.prompt);
             lane.proposer->ingest_latest(prompt.ngram_sources, lane.history.size());
@@ -2738,7 +2762,7 @@ private:
     // gate's word is published.
     void run(std::int32_t batch, std::int32_t width, std::int32_t logit_columns,
              const execution::MtpChunk* chunk = nullptr, const execution::VisionInput* vision = nullptr,
-             bool streamed = false, const execution::NgramRowGate* gate = nullptr);
+             bool streamed = false, const execution::NgramRowGate* gate = nullptr, bool control = false);
 
     // A prompt call enqueued while the call before it runs (prefill's overlap_next) gathers its token embeddings at
     // once on overlap_.embed_stream, beside that call. The table is in pinned host memory, so the gather is PCIe reads
@@ -3159,10 +3183,10 @@ private:
         return (screened ? screened_verify_graphs_ : verify_graphs_)[at];
     }
     // A verification round's forward over batch x W columns.
-    void verify_graph_body(std::int32_t batch, std::int32_t W, bool screened) {
+    void verify_graph_body(std::int32_t batch, std::int32_t W, bool screened, bool dense = false) {
         const execution::NgramRowGate gate  = row_gate();
         const execution::ForwardVerify view = verify_view(batch, W);
-        forward_call(batch, W, batch * W, &view, nullptr, nullptr, &gate, false, /*decode_round=*/true, screened);
+        forward_call(batch, W, batch * W, &view, nullptr, nullptr, &gate, false, /*decode_round=*/true, screened, dense);
     }
     // A packed round's graphs (packed_round.h), one a number of requests and total: its forward and its commit read how the
     // columns divide from the device (packed_rows).
@@ -3299,7 +3323,7 @@ private:
     void forward_call(std::int32_t batch, std::int32_t width, std::int32_t logit_columns,
                       const execution::ForwardVerify* verify = nullptr, const execution::MtpChunk* chunk = nullptr,
                       const execution::VisionInput* vision = nullptr, const execution::NgramRowGate* gate = nullptr,
-                      bool streamed = false, bool decode_round = false, bool screened_head = false);
+                      bool streamed = false, bool decode_round = false, bool screened_head = false, bool dense = false);
 
     // YC-01's trim of the last layer (ForwardBatch::trim_last_layer) where a call's final residuals are read only for
     // its logits: not with MTP (its cells read every column) or a scored prompt (it exports them).
@@ -4778,6 +4802,9 @@ private:
     // The wide arena's planner (Forward::planner; candidates QG-01): null on the lossless route.
     std::unique_ptr<execution::Forward> planner_;
     std::array<DecodeGraph, kMaximumConcurrency> graphs_;
+    DecodeGraph close_graph_;
+    std::vector<DecodeGraph> prompt_graphs_;
+    std::vector<DecodeGraph> dense_verify_, dense_screened_;
     std::vector<DecodeGraph> mtp_draft_graphs_; // (batch - 1) * mtp_k_ + steps - 1
     // With sampled drafts, the same for rounds with a sampled row (greedy rounds keep the argmax).
     std::vector<DecodeGraph> mtp_sampled_graphs_;

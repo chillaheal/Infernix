@@ -26,11 +26,13 @@
 #include "resident_experts.h"
 #include "kv_cache_storage.h"
 #include "models/qwen4/program/ngram_tree_testing.h"
+#include "models/qwen4/program/prefix/test_taps.h"
 #include "dflash2_drafter.h"
 #include "models/engine_host.h"
 #include "infernix/engine.h"
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -86,16 +88,20 @@ struct ArmOptions {
     const char* name;
     Drafter drafter         = Drafter::None;
     const char* draft_model = nullptr;
-    bool message            = true;
+    const char* message     = kMessage; // null: default guidance, empty: bare marker
+    bool reproducible       = false;
     std::uint32_t lanes     = 1;
     bool trees              = false;
+    bool short_prompts      = false;
 };
 
 constexpr std::array<std::uint32_t, 4> kThinkingOnly{15, 22, 30, 39};
 
 struct Arm {
+    std::vector<Tokens> replies;
     std::vector<infernix::GenerationResult> results;       // by kBudgets entry
     std::vector<infernix::GenerationResult> thinking_only; // trees arm: by kThinkingOnly entry
+    std::uint32_t reused = 0;
     Tokens control;                                        // the control's tokens as this Engine encodes them
     infernix::TokenId close = 0;                           // the </think> token
 };
@@ -109,7 +115,9 @@ Arm run(const char* artifact, const char* ngram, const ArmOptions& arm_options) 
     options.max_context     = 4096;
     options.max_concurrency = arm_options.lanes;
     options.kv_capacity     = infernix::KvCapacityPolicy::explicit_capacity(arm_options.lanes * 4096U); // each lane's context
-    if (arm_options.message) { options.thinking_budget_message = kMessage; }
+    if (arm_options.short_prompts) { options.prefill_chunk = 2048; }
+    if (arm_options.reproducible) { options.fast_paths = false; }
+    if (arm_options.message) { options.thinking_budget_message = *arm_options.message ? arm_options.message : "</think>"; }
     if (arm_options.drafter == Drafter::Mtp) {
         options.speculative.backend           = infernix::SpeculativeBackend::Mtp;
         options.speculative.draft_tokens      = 0; // --draft-tokens auto: the Engine's block of 7
@@ -141,7 +149,7 @@ Arm run(const char* artifact, const char* ngram, const ArmOptions& arm_options) 
     // thinking_close_tokens (Qwen4-35B-A3B closes tight, the Qwen3.5 template with newlines around it).
     const infernix::PreparedPrompt probe = turn(engine);
     for (const char* spelling : {"</think>", "\n</think>\n\n"}) {
-        Tokens tokens = engine.tokenize_text(std::string(arm_options.message ? kMessage : kGuidance) + spelling);
+        Tokens tokens = engine.tokenize_text(std::string(arm_options.message ? arm_options.message : kGuidance) + spelling);
         if (tokens.size() + 1U == probe.summary().thinking_close_tokens) {
             arm.control = std::move(tokens);
             break;
@@ -173,6 +181,74 @@ Arm run(const char* artifact, const char* ngram, const ArmOptions& arm_options) 
         request.execution.allow_prefix_reuse      = false;
         request.execution.thinking.budget         = budget;
         arm.thinking_only.push_back(engine.submit(turn(engine), request).wait());
+    }
+    if (arm_options.short_prompts) {
+        for (const int width : {15, 16, 32, 48, 49, 56, 57, 1018, 1024, 2049, 2080}) {
+            infernix::RequestOptions request;
+            // Reproducible generation resumes at chunk taps, not endpoints.
+            // Prime the drafted arm with a tap inside the 2049-token input.
+            // The next call has 32 new tokens. Keep the plain reference cold.
+            request.execution.allow_prefix_reuse = width >= 2049 && arm_options.drafter == Drafter::DFlash2;
+            struct Tap {
+                explicit Tap(bool active) {
+                    if (active) { infernix::models::qwen4::testing::set_forced_tap(2048); }
+                }
+                ~Tap() { infernix::models::qwen4::testing::set_forced_tap(std::nullopt); }
+            } tap(width == 2049 && request.execution.allow_prefix_reuse);
+            request.execution.sampling.temperature = 0.0F;
+            request.execution.requested_output_tokens = 16;
+            const auto ids = probe.token_ids();
+            if (ids.size() < 57) { break; }
+            // The 1018 and 1024 token inputs also exercise verification across
+            // the transition from bounded to full-context attention.
+            Tokens input;
+            while (input.size() < static_cast<std::size_t>(width)) {
+                const auto take = std::min<std::size_t>(ids.size(), width - input.size());
+                input.insert(input.end(), ids.begin(), ids.begin() + take);
+            }
+            auto prompt = engine.prepare_tokens(std::move(input));
+            auto result = engine.generate(std::move(prompt), request);
+            if (width == 2080) { arm.reused = result.reused_prompt_tokens; }
+            arm.replies.push_back(std::move(result.generated_token_ids));
+        }
+        if (arm_options.lanes > 1) {
+            // Occupy the first slot with a distinct, longer prompt. The
+            // short prompt must use its own convolution and GDN state.
+            infernix::RequestOptions lead;
+            lead.execution.requested_output_tokens = kBudgets.front() + static_cast<std::uint32_t>(arm.control.size()) + kAnswer;
+            lead.execution.sampling.temperature = 0.0F;
+            lead.execution.allow_prefix_reuse = false;
+            lead.execution.thinking.budget = kBudgets.front();
+            auto short_request = lead;
+            short_request.execution.thinking.budget.reset();
+            short_request.execution.requested_output_tokens = 16;
+            const auto ids = probe.token_ids();
+            if (ids.size() < 48) { throw std::runtime_error("short Qwen prompt fixture"); }
+            const auto prepare = [&] { return engine.prepare_tokens(Tokens(ids.end() - 48, ids.end())); };
+            const auto expected = engine.generate(prepare(), short_request);
+            auto follower = prepare();
+            // Submit after the first draw so both inputs cannot be
+            // combined in a grouped prefill.
+            struct AfterDraw final : infernix::OutputSink {
+                std::function<void()> submit;
+                void start(infernix::GenerationStart) override {}
+                void progress(infernix::PromptProgress) override {}
+                void timing(infernix::GenerationTimingObservation) override {}
+                void tool_call(infernix::ToolCallDelta) override {}
+                void publish(infernix::OutputDelta) override {
+                    if (submit) { submit(); submit = {}; }
+                }
+            } sink;
+            infernix::GenerationHandle second;
+            sink.submit = [&] { second = engine.submit(std::move(follower), short_request); };
+            auto first = engine.submit(turn(engine), lead, infernix::OutputConsumerMode::Streaming);
+            const auto a = first.wait(&sink);
+            if (!second) { throw std::runtime_error("no first draw for overlapping prompts"); }
+            const auto b = second.wait();
+            if (a.generated_token_ids != arm.results.front().generated_token_ids || b.generated_token_ids != expected.generated_token_ids) {
+                throw std::runtime_error("overlapping Qwen prompt replies differ from the individual replies");
+            }
+        }
     }
     return arm;
 }
@@ -234,14 +310,14 @@ int check_arm(const ArmOptions& options, const Arm& arm) {
     return failures;
 }
 
-// Against the message arm: `require` holds the arm to its tokens, otherwise the first difference is reported.
+// Against the reference arm: `require` holds the arm to its tokens, otherwise the first difference is reported.
 int compare(const ArmOptions& options, const Arm& arm, const Arm& reference, bool require) {
     int failures = 0;
     for (std::size_t i = 0; i < kBudgets.size(); ++i) {
         const Tokens& a      = arm.results[i].generated_token_ids;
         const Tokens& b      = reference.results[i].generated_token_ids;
         const std::string what = std::string(options.name) + " budget " + std::to_string(kBudgets[i]) +
-                                 ": the message arm's tokens (first difference at " +
+                                 ": the reference arm's tokens (first difference at " +
                                  std::to_string(common_prefix(a, b)) + " of " + std::to_string(a.size()) + "/" +
                                  std::to_string(b.size()) + ")";
         if (require) {
@@ -266,7 +342,7 @@ INFERNIX_REAL_TEST(thinking_budget) {
     if (dflash2 != nullptr && *dflash2 == '\0') { dflash2 = nullptr; }
     try {
         int failures = 0;
-        const ArmOptions plain{.name = "plain", .message = false};
+        const ArmOptions plain{.name = "plain", .message = nullptr};
         const ArmOptions message{.name = "message"};
         const Arm guidance  = run(artifact, ngram, plain);
         failures += check_arm(plain, guidance);
@@ -296,4 +372,36 @@ INFERNIX_REAL_TEST(thinking_budget) {
         std::printf("FAIL: %s\n", e.what());
         return 1;
     }
+}
+
+// Both control lengths must advance the target and drafter to the same
+// answer as plain generation, even when the budget cuts a drafted round.
+INFERNIX_REAL_TEST(thinking_close) {
+    const char* artifact = infernix::test::test_env("INFERNIX_QWEN4_ARTIFACT");
+    const char* draft = infernix::test::test_env("INFERNIX_QWEN4_DFLASH2");
+    if (!artifact || !*artifact || !draft || !*draft) { return 77; }
+    const char* ngram = infernix::test::test_env("INFERNIX_QWEN4_NGRAM");
+    int failures = 0;
+    for (const char* message : std::array<const char*, 2>{nullptr, ""}) {
+        const ArmOptions plain{.name = "plain", .message = message, .reproducible = true, .short_prompts = !message};
+        const ArmOptions drafted{.name = message ? "bare" : "guidance", .drafter = Drafter::DFlash2,
+                                 .draft_model = draft, .message = message, .reproducible = true, .short_prompts = !message};
+        const Arm reference = run(artifact, ngram, plain);
+        const Arm actual = run(artifact, ngram, drafted);
+        if (!message) {
+            failures += check(actual.reused == 2048 && reference.reused == 0, "long prefix with short suffix, reused " + std::to_string(actual.reused));
+            failures += check(actual.replies.size() == 11 && actual.replies == reference.replies, "short prompt boundaries");
+            auto paired = drafted;
+            paired.lanes = 2;
+            paired.name = "two lanes";
+            const auto multi = run(artifact, ngram, paired);
+            failures += check(multi.reused == 2048 && multi.replies == reference.replies, "two-lane prompt replay");
+            failures += check_arm(paired, multi);
+            failures += compare(paired, multi, reference, true);
+        }
+        failures += check_arm(plain, reference);
+        failures += check_arm(drafted, actual);
+        failures += compare(drafted, actual, reference, true);
+    }
+    return failures != 0;
 }
