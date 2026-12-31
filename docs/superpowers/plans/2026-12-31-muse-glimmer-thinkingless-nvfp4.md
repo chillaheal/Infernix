@@ -164,7 +164,7 @@ def test_patched_source_adds_delta_to_dequantized_read():
     # here verify the delta arithmetic directly on a synthetic inner source.
     inner = _FakeInner(torch.arange(12, dtype=torch.float32).reshape(3, 4))
     delta = torch.ones(3, 4)
-    source = ta.patched_source_from_values(inner, (3, 4), delta)
+    source = ta.patched_source_from_values(inner, "fake.leaf", (3, 4), delta)
     assert torch.equal(source.read(0, 12), torch.arange(12, dtype=torch.float32) + 1.0)
     assert torch.equal(source.read(4, 8), torch.arange(4, 8, dtype=torch.float32) + 1.0)
 
@@ -261,7 +261,7 @@ def load_adapter(root: Path) -> dict[str, torch.Tensor]:
     return deltas
 
 
-def patched_source_from_values(inner, shape, delta) -> LogicalSource:
+def patched_source_from_values(inner, leaf, shape, delta) -> LogicalSource:
     """Floating-point source: inner.read flat range plus the delta rows it covers."""
     def read(begin: int, end: int):
         values = inner.read(begin, end).reshape(-1)
@@ -272,17 +272,10 @@ def patched_source_from_values(inner, shape, delta) -> LogicalSource:
             if lo < hi:
                 shifted[lo - begin:hi - begin] += delta[row, lo - row * shape[1]:hi - row * shape[1]]
         return shifted
-    return LogicalSource(shape, f"thinkingless({inner_label(inner)})", read)
-
-
-def inner_label(inner) -> str:
-    return getattr(inner, "label", type(inner).__name__)
+    return LogicalSource(shape, f"thinkingless({leaf})", read)
 
 
 def patched_source(base, leaf, shape, delta) -> LogicalSource:
-    from .sources.modelopt import nvfp4_matrix_words, nvfp4_values
-    from .sources.modelopt import _source_matrix if False else None  # placeholder, replaced below
-    ...
 ```
 
 Stop: the last function must not import a private helper that does not exist. The real implementation reuses `muse_glimmer_nvfp4._source_matrix(base, leaf, shape, calibrated=False)` (it returns a `LogicalSource` with a working `read`). Import it as:
