@@ -20,8 +20,9 @@ from .pipeline import DEFAULT_MAX_BUFFERED_BYTES, convert
 from .rebuild import rebuild_component
 from .refresh import refresh
 from .proposal import DEFAULT_RANKING, add_official_proposal, add_token_rank
-from . import (dspine, dspine2, inkling2_loop, mistral5, muse_glimmer, muse_glimmer_assistant, muse_glimmer_nvfp4,
-               muse_glimmer_thinkingless_nvfp4, muse_glimmer_vision, qwen4)
+from . import (dspine, dspine2, inkling2_loop, mistral5, muse_glimmer, muse_glimmer_assistant,
+               muse_glimmer_atomic_uncensored_nvfp4, muse_glimmer_nvfp4, muse_glimmer_thinkingless_nvfp4,
+               muse_glimmer_vision, qwen4)
 from .screen import add_screen_heads
 from .qwen3_5 import build_model
 from .recipe import Recipe
@@ -326,6 +327,8 @@ def main(argv=None):
     muse_recipe = {muse_glimmer.RECIPE: muse_glimmer, muse_glimmer_nvfp4.RECIPE: muse_glimmer_nvfp4}.get(args.recipe)
     if args.recipe == muse_glimmer_thinkingless_nvfp4.RECIPE:
         muse_recipe = muse_glimmer_thinkingless_nvfp4
+    if args.recipe == muse_glimmer_atomic_uncensored_nvfp4.RECIPE:
+        muse_recipe = muse_glimmer_atomic_uncensored_nvfp4
     muse_assistant = args.recipe == muse_glimmer_assistant.RECIPE
     if (muse_recipe is not None or muse_assistant) and not (args.model / "model.safetensors.index.json").is_file():
         raise ValueError("Muse Glimmer: --model must be the checkpoint directory with its pinned index")
@@ -341,17 +344,22 @@ def main(argv=None):
                                  "and --source dflash2=PINNED_ASSISTANT_DIRECTORY; no overrides")
         elif muse:
             allowed = {("text",), ("text", "vision"), ("text", "dflash2"), ("text", "vision", "dflash2")}
-            if muse_recipe is muse_glimmer_thinkingless_nvfp4:
-                # The Thinkingless text is the pinned NVFP4 release plus its rank-1 adapter; the vision
+            adapter_sources = {
+                muse_glimmer_thinkingless_nvfp4: ("thinkingless", "PINNED_ADAPTER_DIRECTORY"),
+                muse_glimmer_atomic_uncensored_nvfp4: ("atomic", "PINNED_EXPORT_DIRECTORY"),
+            }
+            if muse_recipe in adapter_sources:
+                # The edited text is the pinned NVFP4 release plus its rank-1 adapter; the vision
                 # tower comes from the base, never from a separate --source.
-                expected = {"thinkingless"} | ({"dflash2"} if "dflash2" in components else set())
+                key, label = adapter_sources[muse_recipe]
+                expected = {key} | ({"dflash2"} if "dflash2" in components else set())
                 if (components not in allowed or set(paths) != expected or any((
                     overrides, graft_paths, refreshed, args.override, args.gguf, args.mmproj, args.proposal,
                     args.token_rank, args.screen_heads, args.ngram_out, args.ngram_reuse,
                 ))):
-                    raise ValueError(f"{muse_glimmer_thinkingless_nvfp4.RECIPE}: convert the pinned ModelOpt "
+                    raise ValueError(f"{muse_recipe.RECIPE}: convert the pinned ModelOpt "
                                      "NVFP4 release with --components text[,vision][,dflash2] and "
-                                     "--source thinkingless=PINNED_ADAPTER_DIRECTORY (plus "
+                                     f"--source {key}={label} (plus "
                                      "--source dflash2=PINNED_ASSISTANT_DIRECTORY when dflash2 is selected); "
                                      "vision comes from --model; no other source, no resource, graft, refresh, "
                                      "GGUF, proposal or n-gram overrides")
@@ -470,6 +478,8 @@ def main(argv=None):
                 muse_recipe.text_config(base.config)
                 if muse_recipe is muse_glimmer_thinkingless_nvfp4:
                     model, base_provenance = muse_recipe.build_model(base, sources["thinkingless"])
+                elif muse_recipe is muse_glimmer_atomic_uncensored_nvfp4:
+                    model, base_provenance = muse_recipe.build_model(base, sources["atomic"])
                 else:
                     model, base_provenance = muse_recipe.build_model(base)
                 muse_provenance = {"base": base_provenance}
