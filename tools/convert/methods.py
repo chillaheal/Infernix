@@ -643,6 +643,26 @@ def nvfp4_mul_mse(request: PrepareRequest) -> PreparedMethod:
     if len(multiplier) != 4 or not valid_positive_fp32_word(struct.unpack("<I", multiplier)[0]):
         raise ValueError("nvfp4_mul_mse: weight multiplier must be one finite positive FP32 word")
     divisor = struct.unpack("<f", struct.pack("<f", 1.0 / struct.unpack("<f", multiplier)[0]))[0]
+    # An AllowA4 input keeps the source's static FP32 input_scale, exactly as import_encoded
+    # records it: dropping it leaves the Use without the calibrated scale the engine requires.
+    auxiliaries = {}
+    input_scale = None
+    for item in request.inputs:
+        for parameter, input_name in item.uses:
+            key = (parameter, input_name, "activation_input_scale")
+            if key in request.auxiliary_overrides:
+                value = request.auxiliary_overrides[key]
+            elif request.policies[(parameter, input_name)] == "AllowA4":
+                if item.source.input_scale is None:
+                    raise ValueError(f"{parameter}: an AllowA4 nvfp4_mul input needs the matrix's input_scale")
+                value = AuxiliaryValue.activation_scale(item.source.input_scale())
+            else:
+                continue
+            if input_scale is None:
+                input_scale = value.data
+            elif value.data != input_scale:
+                raise ValueError(f"{parameter}: fused NVFP4 inputs need one activation scale; separate the parents")
+            auxiliaries[key] = value
     n, k = request.target.shape
     rows = max(128, request.rows_per_chunk // 128 * 128)
 
@@ -655,7 +675,7 @@ def nvfp4_mul_mse(request: PrepareRequest) -> PreparedMethod:
             words = quantize_nvfp4_mse(values.to(request.device), divisor)
             output.write_codes(begin, words.codes, words.scales, weight_multiplier=multiplier)
 
-    return request.job(produce=produce)
+    return request.job(produce=produce, auxiliaries=auxiliaries)
 
 
 METHODS: dict[str, Method] = {

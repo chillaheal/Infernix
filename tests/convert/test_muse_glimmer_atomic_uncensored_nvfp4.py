@@ -182,3 +182,8 @@ def test_dispatch_builds_with_atomic_source(tmp_path, monkeypatch):
     assert list(adapter["excluded_sites"]) == [au.EMBEDDING_SITE]
     with Artifact(out) as artifact:
         assert artifact.directory.components["text"]["config"]["weight_precision"] == t.PRECISION
+        # The patched MLP matrix is re-quantized by nvfp4_mul_mse, which must keep the source's
+        # static input_scale as the Use's activation_input_scale, or the engine refuses the artifact.
+        uses = {u["parameter"]: u for u in artifact.directory.uses}
+        assert uses["text/layers/0/mlp/down"]["auxiliaries"]["activation_input_scale"]["object"]
+        assert "activation_input_scale" not in uses["text/layers/0/attention/output"].get("auxiliaries", {})
