@@ -37,7 +37,7 @@ ATTENTION_SHAPE = (6656, 4096)   # (hidden, heads * head_dim)
 MLP_DOWN_SHAPE = (6656, 19968)   # (hidden, intermediate_size)
 
 # SHA-256 of the recovered safetensors export.
-ADAPTER_SHA256 = "76eab1b19011088923c27784e7ee83537a9d7048303ccdf0e21f4814d7a4e3f4"
+ADAPTER_SHA256 = "565fbb2f9dd05a983724b0b8eb7d339c99af20105525d3d12dbea12d62a93860"
 
 EMBEDDING_SITE = "model.language_model.embed_tokens.weight"
 EXCLUDED_SITES = {
