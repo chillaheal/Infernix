@@ -108,6 +108,21 @@ CudaTowerWeights bind_cuda_tower(const TowerBindings& b, const artifact::Materia
     return weights;
 }
 
+// The `planes` place over the attention's output: the fc1's activation workspace under the policy the call
+// takes. At kTermsRows and above that is three NVFP4 terms over tokens padded to whole 128-tiles, which for a
+// row count just past a tile boundary needs more than the rows' own BF16 place (520 rows pad to 640 and need
+// 1,658,880 bytes against the place's 1,597,440); below it the A16 route takes no workspace. The scratch
+// layout reserves the reported need, rounded up to 128 elements.
+std::size_t attended_elements(std::uint32_t rows) {
+    const std::size_t h = std::size_t{rows} * H;
+    if (rows < kTermsRows) { return h; }
+    const std::size_t bytes = ops::linear_workspace_capacity_bytes(QType::NVFP4, dim(F), dim(H),
+                                                                   ops::LinearPolicy::AllowA4Residual,
+                                                                   dim(rows), dim(rows));
+    const std::size_t need  = (bytes + sizeof(std::uint16_t) - 1) / sizeof(std::uint16_t);
+    return std::max(h, (need + 127) / 128 * 128);
+}
+
 CudaLayerScratchSize cuda_layer_scratch_size(const CudaTowerLayer& l, std::uint32_t rows, MxActivation mx) {
     (void)dim(rows);
     if (l.qkv.matrix.n != 3 * H || l.qkv.matrix.k != H || l.attention_out.matrix.n != H ||
@@ -118,13 +133,16 @@ CudaLayerScratchSize cuda_layer_scratch_size(const CudaTowerLayer& l, std::uint3
     const auto cap = std::max({packed_linear_cuda_workspace(l.qkv.matrix, rows, mx),
                               packed_linear_cuda_workspace(l.attention_out.matrix, rows, mx),
                               packed_linear_cuda_workspace(l.fc2.matrix, std::min(rows, kMlpRows), mx)});
-    return {std::size_t(rows) * (3 * H) + std::max(std::size_t(rows) * (3 * H), std::size_t(std::min(rows, kMlpRows)) * F), cap};
+    return {std::size_t{rows} * (2 * H) + std::max(std::size_t(rows) * (3 * H), std::size_t(std::min(rows, kMlpRows)) * F) +
+                attended_elements(rows),
+            cap};
 }
 
 CudaLayerScratchSize cuda_tower_capacity(std::uint32_t rows, MxActivation mx) {
     const std::size_t n = rows, slice = std::min(rows, kMlpRows);
     const auto codec    = [&](std::size_t elements) { return mx == MxActivation::DynamicE4M3 ? elements + elements / 32 : 0; };
-    return {std::max({n * (3 * H) + std::max(n * (3 * H), slice * F), n * (2 * H), cuda_projector_scratch_elements(rows, rows / 4)}),
+    return {std::max({n * (2 * H) + std::max(n * (3 * H), slice * F) + attended_elements(n), n * (2 * H),
+                      cuda_projector_scratch_elements(rows, rows / 4)}),
             std::max(codec(n * H), codec(slice * F))};
 }
 
@@ -147,7 +165,7 @@ void cuda_tower_layer(const CudaTowerLayer& l, std::uint16_t* residual, const Cu
     auto* normed = scratch.data();
     auto* qkv_or_ff = normed + h;
     auto* attended = qkv_or_ff + std::max(std::size_t(rows) * (3 * H), std::size_t(std::min(rows, kMlpRows)) * F);
-    auto* out = attended + h;
+    auto* out = attended + attended_elements(rows);
     auto x = matrix(residual, H, rows), normed_t = matrix(normed, H, rows), out_t = matrix(out, H, rows);
     norm_cuda(l.norm1, x, normed_t, stream);
     launch_mx(l.qkv, normed, qkv_or_ff, rows, mx, codec, stream);
@@ -174,7 +192,7 @@ void cuda_tower_layer(const CudaTowerLayer& l, std::uint16_t* residual, const Cu
     for (std::uint32_t at = 0; at < rows; at += kMlpRows) {
         const auto n = std::min(kMlpRows, rows - at);
         auto mid     = matrix(qkv_or_ff, F, n);
-        WorkspaceArena planes(DeviceSpan{attended, h * sizeof(std::uint16_t)});
+        WorkspaceArena planes(DeviceSpan{attended, attended_elements(rows) * sizeof(std::uint16_t)});
         ops::linear(matrix(normed + std::size_t(at) * H, H, n), l.fc1.matrix, mid, terms ? ops::LinearPolicy::AllowA4Residual : ops::LinearPolicy::A16Only, planes, stream);
         cuda_vision_bias_gelu(qkv_or_ff, l.fc1.bias, n, F, stream);
         launch_mx(l.fc2, qkv_or_ff, out + std::size_t(at) * H, n, mx, codec, stream);

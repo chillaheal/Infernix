@@ -402,6 +402,41 @@ int main() {
                 }
             }
         }
+        // 520 patch rows (130 tokens): just past a 128-tile, so the fc1's three NVFP4 terms pad to 640
+        // tokens and need more than the rows' own BF16 place. The planes arena used to be sized rows*H*2
+        // and this call died with "workspace arena exhausted: 184320 bytes asked at offset 1474560 of a
+        // 1597440-byte arena".
+        {
+            auto media520 = std::make_shared<std::vector<PromptMedia>>();
+            PromptMedia image520;
+            image520.layout = v::Layout{v::Kind::Image, 140, 728, 1, 1, 10, 52, 130};
+            require(image520.layout.patch_rows() == 520 && image520.layout.projected_tokens() == 130,
+                    "the 520-patch-row fixture is not the layout it claims");
+            std::vector<std::uint8_t> frame(140U * 728U * 3U);
+            for (std::size_t i = 0; i < frame.size(); ++i) { frame[i] = static_cast<std::uint8_t>((i * 37 + 11) % 256); }
+            std::vector<std::uint8_t> patches(image520.layout.packed_bytes());
+            const std::vector<std::span<const std::uint8_t>> views{std::span<const std::uint8_t>{frame}};
+            v::pack_resized_rgb24(image520.layout, views, patches);
+            image520.patches   = std::make_shared<const std::vector<std::uint8_t>>(std::move(patches));
+            for (std::uint32_t row = 0; row < 130; ++row) { image520.positions.push_back(row); }
+            media520->push_back(std::move(image520));
+            VisionTower tower520(bindings, store, 1024);
+            DeviceBuffer rows520(std::size_t{130} * kTargetHiddenSize * sizeof(std::uint16_t));
+            CUDA_CHECK(cudaMemset(rows520.p, 0, rows520.bytes));
+            tower520.overlay(media520, 0, 130, static_cast<std::uint16_t*>(rows520.p), device.stream);
+            CUDA_CHECK(cudaStreamSynchronize(device.stream));
+            std::vector<std::uint16_t> got(std::size_t{130} * kTargetHiddenSize);
+            CUDA_CHECK(cudaMemcpy(got.data(), rows520.p, rows520.bytes, cudaMemcpyDeviceToHost));
+            const auto want = reference(bindings, store, (*media520)[0], false);
+            std::vector<float> got_f;
+            for (const std::uint16_t w : got) { got_f.push_back(bf16(w)); }
+            const double end = relative_distance(got_f, want.projected);
+            std::cout << "520-patch-row image: projected rows' distance from the reference " << end << "\n";
+            if (!(end < 1.0)) {
+                std::cerr << "FAILED: the 520-patch-row image's rows differ from the reference\n";
+                ok = false;
+            }
+        }
         // The largest image, four encodes; the first also loads kernels. Reported, not checked.
         for (const bool from_ram : {false, true}) {
             VisionTower large(from_ram ? pinned_bindings : bindings, from_ram ? pinned_store : store, kVisionPatchRows, device.transfer_stream);
